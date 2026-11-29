@@ -11,6 +11,7 @@ import frappe
 from frappe import defaults
 from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils.background_jobs import is_job_enqueued
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
@@ -349,7 +350,7 @@ def save_manual_product(product):
 		grouped = previous_groups
 	doc.image_groups = json.dumps(grouped)
 	doc.save()
-	return {"name": doc.name}
+	return {"name": doc.name, "modified": doc.modified, "image_ids": grouped["main"]}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -366,7 +367,7 @@ def list_captures(search=None, platform=None, page=1):
 	page = max(1, min(cint(page), 10000))
 	rows = frappe.get_list(
 		DOCTYPE, fields=["name", "source_title", "source_title_zh", "platform", "market", "source_product_id", "product_category",
-			"shopify_category_id", "captured_at", "push_status", "image_groups"],
+			"shopify_category_id", "captured_at", "push_status", "push_requested_at", "push_task", "shopify_state", "image_groups"],
 		filters=filters, or_filters=or_filters, limit_start=(page - 1) * 30, limit_page_length=31,
 		order_by="creation desc, name desc",
 	)
@@ -380,6 +381,10 @@ def list_captures(search=None, platform=None, page=1):
 			files[file.name] = file
 			first_images.setdefault(file.attached_to_name, file.file_url)
 	for row in page_rows:
+		row.shopify_push_label = shopify_push_label(row)
+		row.pop("shopify_state", None)
+		row.pop("push_requested_at", None)
+		row.pop("push_task", None)
 		main = (frappe.parse_json(row.pop("image_groups") or "{}").get("main") or [])
 		row.thumbnail = next((files[name].file_url for name in main
 			if name in files and files[name].attached_to_name == row.name), None)
@@ -405,6 +410,7 @@ def get_capture(name):
 	)
 	record = {field: doc.get(field) for field in fields}
 	record["shopify_locked"] = bool(active_shopify_links(doc))
+	record["shopify_push_label"] = shopify_push_label(doc)
 	record["can_delete"] = capture_can_delete(doc) and doc.has_permission("delete")
 	if doc.shopify_category_id:
 		record["product_category"] = category_paths("zh-CN").get(doc.shopify_category_id, doc.product_category)
@@ -538,13 +544,30 @@ def workbench_options():
 
 
 def push_active(doc):
-	return bool(doc.push_status in PUSH_BUSY and doc.push_requested_at
-		and get_datetime(doc.push_requested_at) > now_datetime() - PUSH_STALE_AFTER)
+	if doc.push_status not in PUSH_BUSY:
+		return False
+	if doc.push_requested_at and get_datetime(doc.push_requested_at) > now_datetime() - PUSH_STALE_AFTER:
+		return True
+	return bool(doc.push_task and is_job_enqueued(f"product-capture-{doc.push_task}"))
 
 
 def active_shopify_links(doc):
 	return {store: link for store, link in json.loads(doc.shopify_state or "{}").items()
 		if link.get("product_id") and not link.get("deleted_at")}
+
+
+def shopify_push_label(doc):
+	if push_active(doc):
+		return doc.push_status
+	if active_shopify_links(doc):
+		return "已推送"
+	if any(link.get("deleted_at") for link in json.loads(doc.shopify_state or "{}").values()):
+		return "Shopify 已删除"
+	if doc.push_status == "成功":
+		return "已推送"
+	if doc.push_status in PUSH_BUSY or doc.push_status == "失败":
+		return "推送失败"
+	return "未推送"
 
 
 def capture_can_delete(doc):

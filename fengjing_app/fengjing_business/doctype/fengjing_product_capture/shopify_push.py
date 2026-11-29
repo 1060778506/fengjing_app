@@ -610,7 +610,9 @@ def run_push(name, task, store, domain, image_ids, location=""):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	if doc.push_task != task or doc.push_status != "排队中":
 		return
-	frappe.db.set_value(DOCTYPE, name, "push_status", "推送中", update_modified=False)
+	frappe.db.set_value(DOCTYPE, name, {
+		"push_status": "推送中", "push_requested_at": now_datetime(),
+	}, update_modified=False)
 	frappe.db.commit()
 	try:
 		shop = _store(store)
