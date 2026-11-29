@@ -8,15 +8,18 @@ from uuid import uuid4
 
 import frappe
 import requests
-from frappe.utils import get_datetime, now_datetime
+from frappe.utils import cint, get_datetime, now_datetime
 
-from .fengjing_product_capture import DOCTYPE, MAX_IMAGES, _amount, _images, push_active
+from .fengjing_product_capture import DOCTYPE, MAX_IMAGES, _amount, _images, manual_sku_rows, push_active
+from .shopify_taxonomy import category_page
 
 
 CONFIGURATION = "Fengjing - Product Corresponding Platform - Configuration"
 API_VERSION = "2026-10"
 TIMEOUT = 480
 PRODUCT_FIELDS = "id handle status variants(first: 2) { nodes { id } }"
+LOCATION_ID = re.compile(r"gid://shopify/Location/[0-9]+")
+VARIANT_OPTION = "Pack"
 
 
 class ShopifyPushError(Exception):
@@ -38,7 +41,8 @@ def shopify_stores():
 	if not frappe.has_permission(CONFIGURATION, "read"):
 		return []
 	config = frappe.get_single(CONFIGURATION)
-	return [{"id": row.name, "domain": row.shop_domain, "available": bool(_domain(row.shop_domain))}
+	return [{"id": row.name, "domain": row.shop_domain, "alias": str(row.get("shop_alias") or "").strip(),
+		"available": bool(_domain(row.shop_domain))}
 		for row in config.shopify_configurations]
 
 
@@ -103,15 +107,35 @@ class ShopifyClient:
 			{"id": identifier}, "productByIdentifier",
 		)
 
-	def put_product(self, identifier, values):
+	def product_variants(self, identifier):
+		return self.graphql(
+			"query($id: ProductIdentifierInput!) { productByIdentifier(identifier: $id) { "
+			"id status options { name } variants(first: 101) { nodes { id sku title } pageInfo { hasNextPage } } } }",
+			{"id": identifier}, "productByIdentifier",
+		)
+
+	def put_product(self, identifier, values, fields=PRODUCT_FIELDS):
 		data = self.graphql(
 			"mutation($id: ProductSetIdentifiers!, $input: ProductSetInput!) { "
-			"productSet(identifier: $id, input: $input, synchronous: true) { product {" + PRODUCT_FIELDS +
+			"productSet(identifier: $id, input: $input, synchronous: true) { product {" + fields +
 			"} userErrors { message } } }", {"id": identifier, "input": values}, "productSet",
 		)
 		if not data or not data.get("product"):
 			raise ShopifyPushError("Shopify 没有返回商品，请重新推送。")
 		return data["product"]
+
+	def join_collection(self, product_id, collection_id):
+		collection = self.graphql(
+			"query($collection: ID!, $product: ID!) { collection(id: $collection) { hasProduct(id: $product) } }",
+			{"collection": collection_id, "product": product_id}, "collection",
+		)
+		if not collection:
+			raise ShopifyPushError("找不到所选 Shopify 产品系列，请重新选择。")
+		if not collection["hasProduct"]:
+			self.graphql(
+				"mutation($product: ProductUpdateInput!) { productUpdate(product: $product) { userErrors { message } } }",
+				{"product": {"id": product_id, "collectionsToJoin": [collection_id]}}, "productUpdate",
+			)
 
 	def set_price(self, product, sku, price):
 		variants = product["variants"]["nodes"]
@@ -128,7 +152,7 @@ class ShopifyClient:
 
 	def _file(self, filename):
 		result = self.graphql(
-			"query($query: String!) { files(first: 1, query: $query) { nodes { id fileStatus } } }",
+			"query($query: String!) { files(first: 1, query: $query) { nodes { id fileStatus ... on MediaImage { image { url } } } } }",
 			{"query": f"filename:{filename}"}, "files",
 		)
 		return next(iter(result["nodes"]), None)
@@ -159,9 +183,8 @@ class ShopifyClient:
 			raise ShopifyPushError("Shopify 没有返回图片记录。")
 		return uploaded
 
-	def attach_images(self, doc, product, images):
-		ready = []
-		files = []
+	def upload_images(self, doc, images):
+		files = {}
 		for image in images:
 			file = frappe.get_doc("File", image["name"])
 			suffix = file.file_name.rsplit(".", 1)[-1].lower()
@@ -170,36 +193,241 @@ class ShopifyClient:
 				raise ShopifyPushError("图片记录无效，请重新上传。")
 			filename = f"fj-{doc.name[:12]}-{digest}.{suffix}"
 			remote = self._file(filename) or self._upload_file(file, filename, doc.publish_title)
-			files.append(remote)
+			files[image["name"]] = remote
 		for _ in range(12):
-			if not files:
-				break
-			for file in files:
-				if file["fileStatus"] == "FAILED":
-					raise ShopifyPushError("Shopify 图片处理失败，请检查图片。")
-				if file["fileStatus"] == "READY":
-					ready.append(file["id"])
-			files = [file for file in files if file["fileStatus"] != "READY"]
-			if not files:
-				break
+			if any(file["fileStatus"] == "FAILED" for file in files.values()):
+				raise ShopifyPushError("Shopify 图片处理失败，请检查图片。")
+			pending = {file["id"]: name for name, file in files.items()
+				if file["fileStatus"] != "READY" or not (file.get("image") or {}).get("url")}
+			if not pending:
+				return files
 			time.sleep(1.5)
-			ids = [file["id"] for file in files]
 			nodes = self.graphql(
-				"query($ids: [ID!]!) { nodes(ids: $ids) { ... on File { id fileStatus } } }",
-				{"ids": ids}, "nodes",
+				"query($ids: [ID!]!) { nodes(ids: $ids) { ... on MediaImage { id fileStatus image { url } } } }",
+				{"ids": list(pending)}, "nodes",
 			)
-			files = [file for file in nodes if file and file.get("id")]
-		if len(ready) != len(images):
-			raise ShopifyPushError("Shopify 仍在处理图片，稍后可重试推送。")
-		if ready:
+			for file in nodes:
+				if file and file.get("id") in pending:
+					files[pending[file["id"]]] = file
+		raise ShopifyPushError("Shopify 仍在处理图片，稍后可重试推送。")
+
+	def link_images(self, product, file_ids):
+		if file_ids:
 			self.graphql(
 				"mutation($input: [FileUpdateInput!]!) { fileUpdate(files: $input) { userErrors { message } } }",
-				{"input": [{"id": fid, "referencesToAdd": [product["id"]]} for fid in ready]}, "fileUpdate",
+				{"input": [{"id": fid, "referencesToAdd": [product["id"]]} for fid in file_ids]}, "fileUpdate",
 			)
+
+	def attach_images(self, doc, product, images):
+		files = self.upload_images(doc, images)
+		self.link_images(product, [file["id"] for file in files.values()])
 
 
 @frappe.whitelist(methods=["POST"])
-def queue_push(name, store, image_ids, modified):
+def search_categories(search=None, parent=None, cursor=None):
+	if not frappe.has_permission(DOCTYPE, "read"):
+		frappe.throw("无权读取商品资料。", frappe.PermissionError)
+	search = str(search or "").strip()[:100]
+	parent = str(parent or "")
+	if parent and not re.fullmatch(r"gid://shopify/TaxonomyCategory/[a-z0-9-]+", parent):
+		frappe.throw("Shopify 类目无效，请重新选择。")
+	return category_page(search, parent, max(0, cint(cursor)))
+
+
+@frappe.whitelist(methods=["GET"])
+def list_collections(store):
+	frappe.has_permission(DOCTYPE, "read", throw=True)
+	configured_store = _store(store)
+	collections = []
+	cursor = None
+	with requests.Session() as session:
+		session.trust_env = False
+		client = ShopifyClient(session, configured_store)
+		while True:
+			page = client.graphql(
+				"query($cursor: String) { collections(first: 100, after: $cursor, sortKey: TITLE) { "
+				"nodes { id title ruleSet { appliedDisjunctively } } pageInfo { hasNextPage endCursor } } }",
+				{"cursor": cursor}, "collections",
+			)
+			collections.extend({"id": row["id"], "title": row["title"], "automatic": row["ruleSet"] is not None}
+				for row in page["nodes"])
+			if not page["pageInfo"]["hasNextPage"]:
+				return collections
+			cursor = page["pageInfo"]["endCursor"]
+
+
+@frappe.whitelist(methods=["POST"])
+def stock_locations(store):
+	if not frappe.has_permission(DOCTYPE, "read"):
+		frappe.throw("无权读取商品资料。", frappe.PermissionError)
+	with requests.Session() as session:
+		client = ShopifyClient(session, _store(store))
+		return client.graphql(
+			"query { locations(first: 100) { nodes { id name isActive } } }", {}, "locations",
+		)["nodes"]
+
+
+def _validate_skus(rows, location):
+	if not rows or any(not row["sku"] or row["price"] == "" for row in rows):
+		frappe.throw("推送前，请填写每行的 SKU 编号和售价。")
+	names = [(row["name"] or row["sku"]).casefold() for row in rows]
+	if len(set(names)) != len(rows):
+		frappe.throw("推送前，请为每个 SKU 填写不同的名称。")
+	if any(row["quantity"] != "" for row in rows) and not LOCATION_ID.fullmatch(location):
+		frappe.throw("有库存数量时，请选择 Shopify 库存地点。")
+
+
+def _state(doc, state):
+	frappe.db.set_value(DOCTYPE, doc.name, "shopify_state", json.dumps(state), update_modified=False)
+	frappe.db.commit()
+
+
+def _variant_inputs(rows, current, linked):
+	remote = current["variants"]["nodes"] if current else []
+	if current and (current["variants"]["pageInfo"]["hasNextPage"] or
+		[option["name"] for option in current["options"]] not in ([VARIANT_OPTION], ["Title"])):
+		raise ShopifyPushError("Shopify 已有其他规格结构，请先核对关联商品。")
+	by_sku = {item["sku"]: item["id"] for item in remote}
+	remote_ids = {item["id"] for item in remote}
+	saved_ids = linked.get("variants", {})
+	selected_ids = set()
+	variants = []
+	for index, row in enumerate(rows):
+		remote_id = saved_ids.get(row["id"])
+		if remote_id not in remote_ids:
+			remote_id = by_sku.get(row["sku"])
+		if not remote_id and index == 0 and len(remote) == 1 and remote[0]["title"] == "Default Title":
+			remote_id = remote[0]["id"]
+		if remote_id in selected_ids:
+			raise ShopifyPushError("本地 SKU 与 Shopify 变体存在冲突，请核对 SKU 编号。")
+		item = {"sku": row["sku"], "price": row["price"],
+			"optionValues": [{"optionName": VARIANT_OPTION, "name": row["name"] or row["sku"]}]}
+		if remote_id:
+			item["id"] = remote_id
+			selected_ids.add(remote_id)
+		inventory = {}
+		if row["country"]:
+			inventory["countryCodeOfOrigin"] = row["country"]
+		if row["weight"]:
+			inventory["measurement"] = {"weight": {"value": float(row["weight"]), "unit": "KILOGRAMS"}}
+		if row["quantity"] != "":
+			inventory["tracked"] = True
+		if inventory:
+			item["inventoryItem"] = inventory
+		variants.append(item)
+	if remote_ids - selected_ids:
+		raise ShopifyPushError("Shopify 有未匹配的 SKU，请核对两边的 SKU 列表后再推送。")
+	return variants
+
+
+def _save_stock(client, doc, row, variant_id, location):
+	item = client.graphql(
+		"query($id: ID!, $location: ID!) { productVariant(id: $id) { inventoryItem { id "
+		"inventoryLevel(locationId: $location) { quantities(names: [\"available\"]) { quantity } } } } }",
+		{"id": variant_id, "location": location}, "productVariant",
+	)["inventoryItem"]
+	quantity = int(row["quantity"])
+	level = item["inventoryLevel"]
+	if not level:
+		client.graphql(
+			"mutation($item: ID!, $location: ID!, $quantity: Int!, $key: String!) { "
+			"inventoryActivate(inventoryItemId: $item, locationId: $location, available: $quantity) "
+			"@idempotent(key: $key) { userErrors { message } } }",
+			{"item": item["id"], "location": location, "quantity": quantity, "key": uuid4().hex}, "inventoryActivate",
+		)
+	elif level["quantities"][0]["quantity"] != quantity:
+		client.graphql(
+			"mutation($input: InventorySetQuantitiesInput!, $key: String!) { "
+			"inventorySetQuantities(input: $input) @idempotent(key: $key) { userErrors { message } } }",
+			{"input": {"name": "available", "reason": "correction",
+				"referenceDocumentUri": f"erpnext://product-capture/{doc.name}",
+				"quantities": [{"inventoryItemId": item["id"], "locationId": location,
+				"quantity": quantity, "changeFromQuantity": level["quantities"][0]["quantity"]}]},
+			 "key": uuid4().hex}, "inventorySetQuantities",
+		)
+
+
+def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location):
+	_validate_skus(rows, location)
+	if doc.product_category and not doc.shopify_category_id:
+		raise ShopifyPushError("请在商品采集工作台选择 Shopify 官方类目后再推送。")
+	current = client.product_variants(identifier)
+	if linked.get("product_id") and not current:
+		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
+	variants = _variant_inputs(rows, current, linked)
+	groups = json.loads(doc.image_groups or "{}")
+	main_images = image_ids
+	detail_images = groups.get("detail", [])
+	sku_images = {row["id"]: groups.get(f"sku_{row['id']}", []) for row in rows}
+	image_names = list(dict.fromkeys([*main_images, *detail_images, *(name for images in sku_images.values() for name in images)]))
+	if set(image_names) - attached.keys():
+		raise ShopifyPushError("有商品图片已被移除，请重新打开商品检查。")
+	if image_names and not client.can_write_files:
+		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
+	remote_files = client.upload_images(doc, [attached[name] for name in image_names])
+	description = html.escape(doc.description_en or doc.description_zh or "").replace("\n", "<br>")
+	detail_html = "".join(f'<p><img src="{html.escape(remote_files[name]["image"]["url"], quote=True)}" alt=""></p>'
+		for name in detail_images)
+	values = {"title": doc.publish_title, "descriptionHtml": description + detail_html, "variants": variants,
+		"productOptions": [{"name": VARIANT_OPTION, "values": [
+			{"name": row["name"] or row["sku"]} for row in rows]}]}
+	if doc.shopify_category_id:
+		values["category"] = doc.shopify_category_id
+	if not current:
+		values.update(handle=identifier["handle"], status="DRAFT")
+	product = client.put_product({"id": current["id"]} if current else identifier, values,
+		"id variants(first: 100) { nodes { id sku } }")
+	remote_by_sku = {item["sku"]: item["id"] for item in product["variants"]["nodes"]}
+	if any(row["sku"] not in remote_by_sku for row in rows):
+		raise ShopifyPushError("Shopify 返回的 SKU 不完整，请检查后重试。")
+	product_id = product["id"]
+	stock = linked.get("stock", {})
+	state[store] = {"domain": client.domain, "product_id": product_id,
+		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
+		"variants": {row["id"]: remote_by_sku[row["sku"]] for row in rows}, "stock": stock}
+	_state(doc, state)
+	if doc.shopify_collection_id and doc.shopify_collection_store == store:
+		client.join_collection(product_id, doc.shopify_collection_id)
+	gallery = list(dict.fromkeys([*main_images, *(name for images in sku_images.values() for name in images)]))
+	client.link_images(product, [remote_files[name]["id"] for name in gallery])
+	variant_media = [{"id": remote_by_sku[row["sku"]], "mediaId": remote_files[sku_images[row["id"]][0]]["id"]}
+		for row in rows if sku_images[row["id"]]]
+	if variant_media:
+		client.graphql(
+			"mutation($id: ID!, $variants: [ProductVariantsBulkInput!]!) { "
+			"productVariantsBulkUpdate(productId: $id, variants: $variants) { userErrors { message } } }",
+			{"id": product_id, "variants": variant_media}, "productVariantsBulkUpdate",
+		)
+	if main_images:
+		client.graphql(
+			"mutation($id: ID!, $moves: [MoveInput!]!) { productReorderMedia(id: $id, moves: $moves) { userErrors { message } } }",
+			{"id": product_id, "moves": [{"id": remote_files[name]["id"], "newPosition": str(index)}
+				for index, name in enumerate(main_images)]}, "productReorderMedia",
+		)
+	measurements = [{"ownerId": remote_by_sku[row["sku"]], "namespace": "custom", "key": field,
+		"type": field_type, "value": json.dumps({"value": float(row[field]), "unit": unit})}
+		for row in rows for field, field_type, unit in (
+			("length", "dimension", "centimeters"), ("width", "dimension", "centimeters"),
+			("height", "dimension", "centimeters"), ("weight", "weight", "kilograms"),
+		) if row[field]]
+	for index in range(0, len(measurements), 25):
+		client.graphql(
+			"mutation($fields: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $fields) { userErrors { message } } }",
+			{"fields": measurements[index:index + 25]}, "metafieldsSet",
+		)
+	if location:
+		for row in rows:
+			variant_id = remote_by_sku[row["sku"]]
+			stock_key = f"{location}/{variant_id}"
+			if row["quantity"] != "" and stock.get(stock_key) != row["quantity"]:
+				_save_stock(client, doc, row, variant_id, location)
+				stock[stock_key] = row["quantity"]
+				_state(doc, state)
+	return bool(current)
+
+
+@frappe.whitelist(methods=["POST"])
+def queue_push(name, store, image_ids, modified, location=""):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
 	shop = _store(store)
@@ -207,7 +435,11 @@ def queue_push(name, store, image_ids, modified):
 		frappe.throw("记录已更新，请刷新后再推送。", frappe.TimestampMismatchError)
 	if push_active(doc):
 		frappe.throw("这条记录已有推送任务，请等候结果。")
-	if not doc.publish_title or _amount(doc.publish_price, "Shopify 售价") is None:
+	rows = manual_sku_rows(doc)
+	location = str(location or "")
+	if rows is not None:
+		_validate_skus(rows, location)
+	elif not doc.publish_title or _amount(doc.publish_price, "Shopify 售价") is None:
 		frappe.throw("请先保存发布标题和 Shopify 售价。")
 	ids = frappe.parse_json(image_ids)
 	if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids) or len(ids) > MAX_IMAGES:
@@ -221,12 +453,12 @@ def queue_push(name, store, image_ids, modified):
 	}, update_modified=False)
 	frappe.enqueue(
 		run_push, queue="long", timeout=TIMEOUT, enqueue_after_commit=True, job_id=f"product-capture-{task}",
-		name=name, task=task, store=store, domain=_domain(shop.shop_domain), image_ids=list(dict.fromkeys(ids)),
+		name=name, task=task, store=store, domain=_domain(shop.shop_domain), image_ids=list(dict.fromkeys(ids)), location=location,
 	)
 	return {"status": "排队中"}
 
 
-def run_push(name, task, store, domain, image_ids):
+def run_push(name, task, store, domain, image_ids, location=""):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	if doc.push_task != task or doc.push_status != "排队中":
 		return
@@ -239,9 +471,7 @@ def run_push(name, task, store, domain, image_ids):
 		attached = {row.name: row for row in _images(name)}
 		if set(image_ids) - attached.keys():
 			raise ShopifyPushError("选中的图片已变化，请重新选择。")
-		price = _amount(doc.publish_price, "Shopify 售价")
-		if price is None:
-			raise ShopifyPushError("请先保存 Shopify 售价。")
+		rows = manual_sku_rows(doc)
 		state = json.loads(doc.shopify_state or "{}")
 		linked = state.get(store) or {}
 		if linked.get("domain") and linked["domain"] != domain:
@@ -251,27 +481,10 @@ def run_push(name, task, store, domain, image_ids):
 		with requests.Session() as session:
 			session.trust_env = False
 			client = ShopifyClient(session, shop)
-			if image_ids and not client.can_write_files:
-				raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
-			current = client.product(identifier)
-			if linked.get("product_id") and not current:
-				raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
-			values = {"title": doc.publish_title, "descriptionHtml": html.escape(doc.publish_description or "").replace("\n", "<br>")}
-			if not current:
-				values.update(
-					handle=handle, status="DRAFT",
-					productOptions=[{"name": "Title", "values": [{"name": "Default Title"}]}],
-					variants=[{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "price": format(price, "f")}],
-				)
-			elif len(current["variants"]["nodes"]) != 1:
-				raise ShopifyPushError("Shopify 商品已有多个规格，请到 Shopify 后台维护。")
-			product = client.put_product({"id": current["id"]} if current else {"handle": handle}, values)
-			product_id = product["id"]
-			state[store] = {"domain": domain, "product_id": product_id, "admin_url": f"https://{domain}/admin/products/{product_id.rsplit('/', 1)[-1]}"}
-			frappe.db.set_value(DOCTYPE, name, "shopify_state", json.dumps(state), update_modified=False)
-			frappe.db.commit()
-			client.set_price(product, doc.publish_sku, price)
-			client.attach_images(doc, product, [attached[fid] for fid in image_ids])
+			if rows is not None:
+				current = _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location)
+			else:
+				current = _push_single(client, doc, image_ids, attached, state, store, linked, identifier)
 		message = "已创建 Shopify 草稿。" if not current else "Shopify 商品已更新。"
 		status = "成功"
 	except ShopifyPushError as error:
@@ -282,3 +495,31 @@ def run_push(name, task, store, domain, image_ids):
 	if frappe.db.get_value(DOCTYPE, name, "push_task", for_update=True) == task:
 		frappe.db.set_value(DOCTYPE, name, {"push_status": status, "push_message": message}, update_modified=False)
 	frappe.db.commit()
+
+
+def _push_single(client, doc, image_ids, attached, state, store, linked, identifier):
+	price = _amount(doc.publish_price, "Shopify 售价")
+	if price is None:
+		raise ShopifyPushError("请先保存 Shopify 售价。")
+	if image_ids and not client.can_write_files:
+		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
+	current = client.product(identifier)
+	if linked.get("product_id") and not current:
+		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
+	values = {"title": doc.publish_title, "descriptionHtml": html.escape(doc.publish_description or "").replace("\n", "<br>")}
+	if not current:
+		values.update(
+			handle=identifier["handle"], status="DRAFT",
+			productOptions=[{"name": "Title", "values": [{"name": "Default Title"}]}],
+			variants=[{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "price": format(price, "f")}],
+		)
+	elif len(current["variants"]["nodes"]) != 1:
+		raise ShopifyPushError("Shopify 商品已有多个规格，请到 Shopify 后台维护。")
+	product = client.put_product({"id": current["id"]} if current else identifier, values)
+	product_id = product["id"]
+	state[store] = {"domain": client.domain, "product_id": product_id,
+		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}"}
+	_state(doc, state)
+	client.set_price(product, doc.publish_sku, price)
+	client.attach_images(doc, product, [attached[fid] for fid in image_ids])
+	return bool(current)

@@ -3,11 +3,18 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "shop_alias",
   "shop_domain",
   "client_id",
   "client_secret"
  ],
  "fields": [
+  {
+   "fieldname": "shop_alias",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "店铺别名"
+  },
   {
    "fieldname": "shop_domain",
    "fieldtype": "Data",

@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "autoname": "field:identity_key",
  "title_field": "source_title",
- "search_fields": "platform,market,source_product_id,source_title",
+ "search_fields": "platform,market,source_product_id,source_title,source_title_zh,product_category",
  "sort_field": "captured_at",
  "sort_order": "DESC",
  "track_changes": 0,
@@ -63,6 +63,11 @@
    "in_list_view": 1
   },
   {
+   "fieldname": "source_title_zh",
+   "label": "中文标题",
+   "fieldtype": "Data"
+  },
+  {
    "fieldname": "source_url",
    "label": "商品链接",
    "fieldtype": "Data",
@@ -94,6 +99,74 @@
    "label": "图片文件夹",
    "fieldtype": "Link",
    "options": "File",
+   "read_only": 1
+  },
+  {
+   "fieldname": "product_category",
+   "label": "类目",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "shopify_category_id",
+   "label": "Shopify 类目 ID",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "shopify_collection_title",
+   "label": "英文产品系列",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "collection_title_zh",
+   "label": "中文产品系列",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "shopify_collection_id",
+   "label": "Shopify 产品系列 ID",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "shopify_collection_store",
+   "label": "产品系列所属店铺",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "description_zh",
+   "label": "中文描述",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "description_en",
+   "label": "英文描述",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "natural_language",
+   "label": "自然语言",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "image_groups",
+   "label": "主图及详情图",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "sku_rows",
+   "label": "SKU 明细",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "hidden": 1,
    "read_only": 1
   },
   {
@@ -178,11 +251,23 @@
   "market",
   "source_product_id",
   "source_title",
+  "source_title_zh",
   "source_url",
   "source_price",
   "source_currency",
   "captured_at",
   "image_folder",
+  "product_category",
+  "shopify_category_id",
+  "shopify_collection_title",
+  "collection_title_zh",
+  "shopify_collection_id",
+  "shopify_collection_store",
+  "description_zh",
+  "description_en",
+  "natural_language",
+  "image_groups",
+  "sku_rows",
   "draft_section",
   "publish_title",
   "publish_description",
