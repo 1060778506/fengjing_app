@@ -29,6 +29,7 @@
   "next_sync_at",
   "last_error",
   "last_result",
+  "pending_performance_dates",
   "task_id",
   "last_incremental_at",
   "recheck_7_section",
@@ -214,6 +215,14 @@
    "fieldtype": "Code",
    "read_only": 1,
    "options": "JSON",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "pending_performance_dates",
+   "label": "待补店铺日期",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "read_only": 1,
    "no_copy": 1
   },
   {

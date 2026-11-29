@@ -1,0 +1,38 @@
+{
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "shop_domain",
+  "client_id",
+  "client_secret"
+ ],
+ "fields": [
+  {
+   "fieldname": "shop_domain",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "店铺域名",
+   "description": "填写 Shopify 的 myshopify.com 店铺域名。",
+   "reqd": 1
+  },
+  {
+   "fieldname": "client_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "客户端 ID",
+   "reqd": 1
+  },
+  {
+   "fieldname": "client_secret",
+   "fieldtype": "Data",
+   "label": "客户端密钥",
+   "no_copy": 1,
+   "reqd": 1
+  }
+ ],
+ "istable": 1,
+ "module": "Fengjing Business",
+ "name": "Fengjing - Shopify Configuration",
+ "permissions": []
+}

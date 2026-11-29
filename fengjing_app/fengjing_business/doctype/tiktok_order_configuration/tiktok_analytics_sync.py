@@ -1,10 +1,14 @@
 from datetime import date, timedelta
 
+import frappe
+
 from .tiktok_api import TikTokAPIError
 from .tiktok_storage import amount, save_record, source_id
 
 
 INVALID_DATE_RANGE = 28001022
+PERFORMANCE_DOCTYPE = "TikTok Shop Performance Record"
+PENDING_RETRY_LIMIT = 7
 
 
 def _request_performance(client, start, end):
@@ -46,20 +50,68 @@ def find_earliest_performance_date(client, rejected_start, today):
 	return earliest
 
 
-def sync_shop_performance(client, window, counts):
-	data = _request_performance(client, window.start_date, window.end_date)
+def _performance_rows(client, start, end, counts):
+	data = _request_performance(client, start, end)
+	counts["pages"] += 1
 	performance = data.get("performance")
 	intervals = performance.get("intervals") if isinstance(performance, dict) else None
 	if not isinstance(intervals, list):
 		raise TikTokAPIError("TikTok 店铺表现缺少每日明细。")
+	rows = {}
 	for row in intervals:
-		report_date = date.fromisoformat(source_id(row, "start_date"))
-		sales = row.get("sales") or {}
-		total, currency = amount(sales.get("gmv"))
-		counts[save_record("TikTok Shop Performance Record", client.store.name, report_date.isoformat(), row, {
-			"report_date": report_date,
-			"amount": total,
-			"currency": currency,
-			"order_count": sales.get("orders_count", sales.get("orders", sales.get("order_count"))),
-		})] += 1
-	counts["pages"] += 1
+		day = date.fromisoformat(source_id(row, "start_date"))
+		if start <= day < end:
+			rows[day] = row
+	return rows
+
+
+def _save_performance_day(client, day, row, counts):
+	sales = row.get("sales") or {}
+	total, currency = amount(sales.get("gmv"))
+	counts[save_record(PERFORMANCE_DOCTYPE, client.store.name, day.isoformat(), row, {
+		"report_date": day,
+		"amount": total,
+		"currency": currency,
+		"order_count": sales.get("orders_count", sales.get("orders", sales.get("order_count"))),
+	})] += 1
+
+
+def missing_performance_dates(store, days):
+	if not days:
+		return []
+	iso_days = [day.isoformat() for day in days]
+	existing = frappe.get_all(
+		PERFORMANCE_DOCTYPE, filters={"tiktok_store": store, "report_date": ["in", iso_days]},
+		pluck="report_date",
+	)
+	known = {str(day) for day in existing}
+	return [day for day in days if day.isoformat() not in known]
+
+
+def retry_performance_dates(client, days, counts):
+	pending = []
+	for day in days:
+		try:
+			rows = _performance_rows(client, day, day + timedelta(days=1), counts)
+		except TikTokAPIError as error:
+			# Preserve days the platform does not currently accept for the next check.
+			if error.code != INVALID_DATE_RANGE:
+				raise
+			rows = {}
+		if day in rows:
+			_save_performance_day(client, day, rows[day], counts)
+		else:
+			pending.append(day)
+	return pending
+
+
+def sync_shop_performance(client, window, counts):
+	start, end = window.start_date, window.end_date
+	rows = _performance_rows(client, start, end, counts)
+	days = {start + timedelta(days=i) for i in range((end - start).days)}
+	for day, row in rows.items():
+		_save_performance_day(client, day, row, counts)
+	missing = missing_performance_dates(client.store.name, sorted(days - rows.keys()))
+	# A one-day window already is the fallback request.
+	pending = retry_performance_dates(client, missing, counts) if len(days) > 1 else missing
+	return days, pending

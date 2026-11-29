@@ -10,7 +10,14 @@ from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, getdate, now_datetime
 
 from .tiktok_aftersales_sync import sync_aftersales
-from .tiktok_analytics_sync import INVALID_DATE_RANGE, find_earliest_performance_date, sync_shop_performance
+from .tiktok_analytics_sync import (
+	INVALID_DATE_RANGE,
+	PENDING_RETRY_LIMIT,
+	find_earliest_performance_date,
+	missing_performance_dates,
+	retry_performance_dates,
+	sync_shop_performance,
+)
 from .tiktok_api import STORE_DOCTYPE, TikTokAPIError, TikTokClient
 from .tiktok_finance_sync import sync_payouts, sync_statement_transactions, sync_statements
 from .tiktok_order_sync import sync_orders
@@ -232,8 +239,8 @@ def _windows(kind, config, mode, zone, now, earliest=None):
 		start = end
 
 
-def _fetch_sync_windows(kind, config, zone, now, client, counts):
-	fetch = SYNC_TYPES[kind].fetch
+def _fetch_sync_windows(kind, config, zone, now, client, counts, fetch=None):
+	fetch = fetch or SYNC_TYPES[kind].fetch
 	windows = _windows(kind, config, config.task_mode, zone, now)
 	first = next(windows, None)
 	if not first:
@@ -267,6 +274,28 @@ def _fetch_sync_windows(kind, config, zone, now, client, counts):
 	return end_date, adjusted_start
 
 
+def _sync_performance_windows(config, zone, now, client, counts):
+	previous = [date.fromisoformat(day) for day in json.loads(config.pending_performance_dates or "[]")]
+	pending = dict.fromkeys(previous)
+	checked = set()
+
+	def fetch(client, window, counts):
+		days, missing = sync_shop_performance(client, window, counts)
+		checked.update(days)
+		for day in days:
+			pending.pop(day, None)
+		pending.update(dict.fromkeys(missing))
+
+	end, adjusted_start = _fetch_sync_windows("shop_performance", config, zone, now, client, counts, fetch)
+	if config.task_mode != HISTORY:
+		retry = [day for day in previous if day not in checked][:PENDING_RETRY_LIMIT]
+		for day in retry:
+			pending.pop(day, None)
+		retry = missing_performance_dates(client.store.name, retry)
+		pending.update(dict.fromkeys(retry_performance_dates(client, retry, counts)))
+	return end, adjusted_start, json.dumps([day.isoformat() for day in pending])
+
+
 def execute_sync(kind, name, task_id):
 	spec = SYNC_TYPES[kind]
 	config = frappe.get_doc(spec.configuration, name, for_update=True)
@@ -288,11 +317,17 @@ def execute_sync(kind, name, task_id):
 		counts = Counter(created=0, updated=0, unchanged=0, older=0, pages=0)
 		if recheck_days and config.last_result:
 			counts.update(json.loads(config.last_result))
-		end_date, adjusted_start = _fetch_sync_windows(kind, config, zone, now, client, counts)
+		pending_dates = None
+		if kind == "shop_performance":
+			end_date, adjusted_start, pending_dates = _sync_performance_windows(config, zone, now, client, counts)
+		else:
+			end_date, adjusted_start = _fetch_sync_windows(kind, config, zone, now, client, counts)
 		if (historical or recheck_days) and end_date is None:
 			raise TikTokAPIError("任务没有有效的日期区间。")
 		finished = now_datetime()
 		updates = {"task_status": "成功", "last_success_at": finished, "last_result": json.dumps(counts, ensure_ascii=False)}
+		if pending_dates is not None:
+			updates["pending_performance_dates"] = pending_dates
 		if historical:
 			updates.update(
 				history_cursor=end_date,
@@ -398,7 +433,10 @@ def get_overview(tiktok_store=None):
 			"history_cursor", "history_until", "last_success_at", "next_sync_at", "last_error", "last_result",
 			"recheck_cursor", "recheck_until",
 			*(f"recheck_{days}_{suffix}_at" for days in RECHECK_DAYS for suffix in ("last", "next")),
+			*(["pending_performance_dates"] if kind == "shop_performance" else []),
 		], limit_page_length=1) if store else []
+		if kind == "shop_performance" and settings:
+			settings[0].pending_performance_dates = json.loads(settings[0].pending_performance_dates or "[]")
 		tasks.append({
 			"kind": kind, "label": spec.label, "configuration": spec.configuration,
 			"storage": spec.storage, "settings": settings[0] if settings else None,

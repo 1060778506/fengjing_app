@@ -258,6 +258,7 @@ class TikTokConfigurationCenter {
 			<form class="tt-editor-form">
 				<div class="tt-scroll">
 					${settings?.last_error ? `<div class="tt-alert"><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span>${this.escape(settings.last_error)}</span></div>` : ""}
+					${settings?.pending_performance_dates?.length ? `<div class="tt-alert" role="status"><i class="bi bi-calendar-x" aria-hidden="true"></i><span>店铺表现待补 ${settings.pending_performance_dates.length} 天，下次增量或核对会重试。<br>${this.escape([...settings.pending_performance_dates].sort().join("、"))}</span></div>` : ""}
 					<section class="tt-card">
 						<header><h4>日常同步</h4>${settings ? this.button("增量同步", "incremental", "arrow-repeat", "tt-soft", busy) : ""}</header>
 						<div class="tt-fields">
