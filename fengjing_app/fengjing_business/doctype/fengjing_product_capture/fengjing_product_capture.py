@@ -20,6 +20,7 @@ from .shopify_taxonomy import CHINESE, category_paths, search_category_ids
 DOCTYPE = "Fengjing Product Capture"
 MAX_IMAGES = 20
 MAX_SKUS = 100
+MAX_SKU_DESCRIPTION = 1000
 PUSH_BUSY = {"排队中", "推送中"}
 PUSH_STALE_AFTER = timedelta(minutes=30)
 FOLDER_ROOT = "商品采集图片"
@@ -46,6 +47,8 @@ class FengjingProductCapture(Document):
 			frappe.throw("URL 名称只可使用小写英文字母、数字及单个连字符。请填写名称，不要填写完整网址。")
 		if len(self.seo_title or "") > 70 or len(self.seo_description or "") > 160:
 			frappe.throw("SEO 页面标题最多 70 字符，元描述最多 160 字符。")
+		if len(self.seo_title_zh or "") > 70 or len(self.seo_description_zh or "") > 160:
+			frappe.throw("SEO 中文页面标题最多 70 字符，中文元描述最多 160 字符。")
 
 	def on_trash(self):
 		if not capture_can_delete(self):
@@ -180,7 +183,9 @@ def _sku_rows(rows, doc):
 		if previous_rows is None and index == 0:
 			saved = {"sku": doc.publish_sku}
 		entry = {"id": key, "name": _text(row.get("name"), 140),
-			"name_zh": _text(row.get("name_zh", saved.get("name_zh")), 140), **_fixed_sku_fields(key, saved)}
+			"name_zh": _text(row.get("name_zh", saved.get("name_zh")), 140),
+			"natural_language": _text(row.get("natural_language", saved.get("natural_language")), MAX_SKU_DESCRIPTION),
+			**_fixed_sku_fields(key, saved)}
 		code = entry["sku"]
 		if code.casefold() in codes:
 			frappe.throw(f"SKU 编号重复：{code}")
@@ -193,7 +198,7 @@ def _sku_rows(rows, doc):
 			entry[field] = format(value, "f") if value is not None else ""
 		entry["initial_sku"] = (
 			row.get("initial_sku", saved.get("initial_sku")) is True
-			and not any(entry[field] for field in ("name", "name_zh", "length", "width", "height", "weight"))
+			and not any(entry[field] for field in ("name", "name_zh", "natural_language", "length", "width", "height", "weight"))
 			and not Decimal(entry["price"] or "0")
 		)
 		normalized.append(entry)
@@ -331,7 +336,9 @@ def save_manual_product(product):
 		"natural_language": _text(data.get("natural_language", doc.natural_language), 50000),
 		"publish_title": title, "publish_description": english,
 		"seo_title": str(data.get("seo_title", doc.seo_title) or "").strip(),
+		"seo_title_zh": str(data.get("seo_title_zh", doc.seo_title_zh) or "").strip(),
 		"seo_description": str(data.get("seo_description", doc.seo_description) or "").strip(),
+		"seo_description_zh": str(data.get("seo_description_zh", doc.seo_description_zh) or "").strip(),
 		"seo_handle": str(data.get("seo_handle", doc.seo_handle) or "").strip(),
 	})
 	if not name:
@@ -406,7 +413,8 @@ def get_capture(name):
 		"source_price", "source_currency", "publish_title", "publish_sku", "publish_price",
 		"publish_description", "push_status", "push_message", "product_category", "shopify_category_id",
 		"shopify_collection_id", "shopify_collection_title", "shopify_collection_store", "collection_title_zh",
-		"description_zh", "description_en", "natural_language", "seo_title", "seo_description", "seo_handle",
+		"description_zh", "description_en", "natural_language", "seo_title", "seo_title_zh",
+		"seo_description", "seo_description_zh", "seo_handle",
 	)
 	record = {field: doc.get(field) for field in fields}
 	record["shopify_locked"] = bool(active_shopify_links(doc))
@@ -486,11 +494,11 @@ def generate_ai_content(model, prompt, image_urls):
 	if not prompt or len(prompt) > 120000:
 		frappe.throw("商品提示词为空或过长。")
 	urls = frappe.parse_json(image_urls)
-	if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_SKUS + 3 or any(
+	if not isinstance(urls, list) or len(urls) > MAX_SKUS + 3 or any(
 		not isinstance(url, str) or not re.fullmatch(r"https://cdn\.shopify\.com/[^\s<>\"']{1,1000}", url)
 		for url in urls
 	):
-		frappe.throw("请先上传 Shopify 临时图片。")
+		frappe.throw("Shopify 临时图片链接无效。")
 	content = [{"type": "text", "text": prompt}]
 	for url in dict.fromkeys(urls):
 		content.extend((
@@ -507,7 +515,7 @@ def generate_ai_content(model, prompt, image_urls):
 	choices = response.get("choices") or []
 	answer = (choices[0].get("message") or {}).get("content") if choices else None
 	if not isinstance(answer, str):
-		frappe.throw("AI 没有返回商品内容，请检查所选模型是否支持识图。")
+		frappe.throw("AI 没有返回商品内容，请检查所选模型后重试。")
 	try:
 		answer = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", answer.strip())
 		result = json.loads(answer)

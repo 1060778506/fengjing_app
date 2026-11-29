@@ -187,13 +187,24 @@
   },
   {
    "fieldname": "seo_title",
-   "label": "SEO 页面标题",
+   "label": "SEO 英文页面标题",
+   "fieldtype": "Data",
+   "length": 70
+  },
+  {
+   "fieldname": "seo_title_zh",
+   "label": "SEO 中文页面标题",
    "fieldtype": "Data",
    "length": 70
   },
   {
    "fieldname": "seo_description",
-   "label": "SEO 元描述",
+   "label": "SEO 英文元描述",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "seo_description_zh",
+   "label": "SEO 中文元描述",
    "fieldtype": "Small Text"
   },
   {
@@ -290,7 +301,9 @@
   "publish_title",
   "publish_description",
   "seo_title",
+  "seo_title_zh",
   "seo_description",
+  "seo_description_zh",
   "seo_handle",
   "publish_sku",
   "publish_price",

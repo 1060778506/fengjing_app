@@ -17,7 +17,7 @@ from .fengjing_product_capture import (
 	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, active_shopify_links,
 	manual_sku_rows, push_active, require_editable_capture,
 )
-from .shopify_taxonomy import ai_category_candidates, category_page
+from .shopify_taxonomy import ai_category_candidates, category_lineage, category_page, category_paths
 
 
 CONFIGURATION = "Fengjing - Product Corresponding Platform - Configuration"
@@ -27,6 +27,7 @@ PRODUCT_FIELDS = "id handle status variants(first: 2) { nodes { id } }"
 LOCATION_ID = re.compile(r"gid://shopify/Location/[0-9]+")
 VARIANT_OPTION = "Pack"
 AI_IMAGE_WIDTH = 800
+AI_IMAGE_MANIFEST_TTL = 24 * 60 * 60
 
 
 class ShopifyPushError(Exception):
@@ -76,6 +77,7 @@ class ShopifyClient:
 			raise ShopifyPushError("Shopify 应用需要商品写入权限 write_products。")
 		self.token = token["access_token"]
 		self.can_write_files = bool(scopes & {"write_files", "write_images", "write_themes"})
+		self.can_delete_files = "write_files" in scopes
 
 	def _post(self, url, **kwargs):
 		try:
@@ -120,6 +122,18 @@ class ShopifyClient:
 			"id status options { name } variants(first: 101) { nodes { id sku title } pageInfo { hasNextPage } } } }",
 			{"id": identifier}, "productByIdentifier",
 		)
+
+	def available_category(self, category_id):
+		candidates = category_lineage(category_id)
+		nodes = self.graphql(
+			"query($ids: [ID!]!) { nodes(ids: $ids) { ... on TaxonomyCategory { id isArchived } } }",
+			{"ids": candidates}, "nodes",
+		)
+		available = {node["id"] for node in nodes if node and node.get("isArchived") is False}
+		for candidate in candidates:
+			if candidate in available:
+				return candidate
+		raise ShopifyPushError("目标 Shopify 店铺找不到商品类目及其上级类目。")
 
 	def put_product(self, identifier, values, fields=PRODUCT_FIELDS):
 		data = self.graphql(
@@ -227,6 +241,23 @@ class ShopifyClient:
 					files[pending[file["id"]]] = file
 		raise ShopifyPushError("Shopify 仍在处理图片，稍后可重试推送。")
 
+	def delete_ai_images(self, file_ids):
+		if not self.can_delete_files:
+			raise ShopifyPushError("清理 AI 临时图片需要 Shopify 的 write_files 权限。")
+		nodes = self.graphql(
+			"query($ids: [ID!]!) { nodes(ids: $ids) { ... on MediaImage { id } } }",
+			{"ids": file_ids}, "nodes",
+		)
+		existing = [node["id"] for node in nodes if node and node.get("id") in file_ids]
+		if not existing:
+			return
+		result = self.graphql(
+			"mutation($ids: [ID!]!) { fileDelete(fileIds: $ids) { deletedFileIds userErrors { message } } }",
+			{"ids": existing}, "fileDelete",
+		)
+		if not result or set(existing) - set(result.get("deletedFileIds") or []):
+			raise ShopifyPushError("Shopify 未确认清理所有 AI 临时图片。")
+
 	def link_images(self, product, file_ids):
 		if file_ids:
 			self.graphql(
@@ -256,8 +287,16 @@ def _resize_for_ai(content):
 		raise ShopifyPushError("主图无法转换成 AI 用缩图，请更换图片。") from None
 
 
+def _ai_image_manifest_key(store, run_id):
+	if not re.fullmatch(r"[0-9a-f]{32}", str(run_id or "")):
+		frappe.throw("AI 临时图片批次无效，请重新生成。")
+	batch = hashlib.sha256(f"{frappe.session.user}:{store}:{run_id}".encode()).hexdigest()[:32]
+	return f"shopify-ai-images:{batch}", batch
+
+
 @frappe.whitelist(methods=["POST"])
-def prepare_ai_images(store, sources, document=None, draft_token=None):
+def prepare_ai_images(store, sources, document=None, draft_token=None, run_id=None):
+	cache_key, batch = _ai_image_manifest_key(store, run_id)
 	sources = frappe.parse_json(sources)
 	if not isinstance(sources, list) or not 1 <= len(sources) <= 3 or any(
 		value is not None and not isinstance(value, str) for value in sources
@@ -270,13 +309,11 @@ def prepare_ai_images(store, sources, document=None, draft_token=None):
 		if doc.platform != MANUAL_PLATFORM:
 			frappe.throw("请选择手工新建的商品。")
 		attached = {image["name"] for image in _images(doc.name)}
-		record_key = doc.name
 	else:
 		frappe.has_permission(DOCTYPE, "create", throw=True)
 		if not re.fullmatch(r"[0-9a-f]{32}", str(draft_token or "")):
 			frappe.throw("草稿标识无效，请重新打开工作台。")
 		attached = set()
-		record_key = draft_token
 	if any(name is not None and name not in attached for name in sources):
 		frappe.throw("请选择当前商品的图片。")
 	shop = _store(store)
@@ -284,13 +321,17 @@ def prepare_ai_images(store, sources, document=None, draft_token=None):
 	if len(uploads) != sources.count(None):
 		frappe.throw("上传的图片数量有误，请重新选择。")
 	new_images = iter(_uploaded_images(uploads, unique=False))
-	batch = hashlib.sha256(f"{frappe.session.user}:{record_key}".encode()).hexdigest()[:16]
+	cache = frappe.cache
+	domain = _domain(shop.shop_domain)
 	try:
-		with requests.Session() as session:
+		with cache.lock(cache.make_key(cache_key + ":lock"), timeout=480, blocking_timeout=10), requests.Session() as session:
+			manifest = cache.get_value(cache_key, expires=True) or {"domain": domain, "files": {}}
+			if manifest["domain"] != domain:
+				raise ShopifyPushError("Shopify 店铺配置已更改，请重新生成。")
 			session.trust_env = False
 			client = ShopifyClient(session, shop)
-			if not client.can_write_files:
-				raise ShopifyPushError("需要 Shopify 图片写入权限。")
+			if not client.can_delete_files:
+				raise ShopifyPushError("上传和清理 AI 临时图片需要 Shopify 的 write_files 权限。")
 			files, filenames = {}, []
 			for index, name in enumerate(sources):
 				content = frappe.get_doc("File", name).get_content() if name else next(new_images)[0]
@@ -299,12 +340,43 @@ def prepare_ai_images(store, sources, document=None, draft_token=None):
 				filename = f"fj-ai-temp-{batch}-{digest}.jpg"
 				filenames.append(filename)
 				if filename not in files:
-					files[filename] = client._file(filename) or client._upload_file(image, filename, f"AI 临时图片 {index + 1}")
+					tracked_id = manifest["files"].get(filename)
+					if tracked_id:
+						files[filename] = {"id": tracked_id, "fileStatus": "PROCESSING"}
+					else:
+						file = client._upload_file(image, filename, f"AI 临时图片 {index + 1}")
+						manifest["files"][filename] = file["id"]
+						cache.set_value(cache_key, manifest, expires_in_sec=AI_IMAGE_MANIFEST_TTL)
+						files[filename] = file
 			ready = client._wait_for_images(files)
 			return {
 				"files": [{"id": ready[name]["id"], "url": ready[name]["image"]["url"], "filename": name} for name in filenames],
 				"files_page": f"{client.base}/admin/content/files",
 			}
+	except ShopifyPushError as error:
+		frappe.throw(str(error))
+
+
+@frappe.whitelist(methods=["POST"])
+def cleanup_ai_images(store, run_id):
+	if not (frappe.has_permission(DOCTYPE, "create") or frappe.has_permission(DOCTYPE, "write")):
+		frappe.throw("无权清理 AI 临时图片。", frappe.PermissionError)
+	cache_key, _ = _ai_image_manifest_key(store, run_id)
+	cache = frappe.cache
+	try:
+		with cache.lock(cache.make_key(cache_key + ":lock"), timeout=180, blocking_timeout=10):
+			manifest = cache.get_value(cache_key, expires=True)
+			if not manifest:
+				return {"cleaned": True}
+			shop = _store(store)
+			if manifest["domain"] != _domain(shop.shop_domain):
+				raise ShopifyPushError("Shopify 店铺配置已更改，无法清理本次临时图片。")
+			with requests.Session() as session:
+				session.trust_env = False
+				client = ShopifyClient(session, shop)
+				client.delete_ai_images(list(dict.fromkeys(manifest["files"].values())))
+			cache.delete_value(cache_key)
+			return {"cleaned": True}
 	except ShopifyPushError as error:
 		frappe.throw(str(error))
 
@@ -489,6 +561,7 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	_validate_skus(rows, location)
 	if doc.product_category and not doc.shopify_category_id:
 		raise ShopifyPushError("请在商品采集工作台选择 Shopify 官方类目后再推送。")
+	category_id = client.available_category(doc.shopify_category_id) if doc.shopify_category_id else None
 	current = client.product_variants(identifier)
 	if linked.get("product_id") and not current:
 		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
@@ -514,8 +587,8 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	values = {"title": doc.publish_title, "descriptionHtml": description + detail_html, "variants": variants,
 		"productOptions": [{"name": VARIANT_OPTION, "values": [
 			{"name": row["name"] or row["sku"]} for row in rows]}]}
-	if doc.shopify_category_id:
-		values["category"] = doc.shopify_category_id
+	if category_id:
+		values["category"] = category_id
 	seo = {key: value for key, value in {"title": doc.seo_title, "description": doc.seo_description}.items() if value}
 	if seo:
 		values["seo"] = seo
@@ -528,6 +601,7 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	stock = linked.get("stock", {})
 	state[store] = {"domain": client.domain, "product_id": product_id,
 		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
+		"category_id": category_id,
 		"variants": {row["id"]: remote_by_sku[row["sku"]] for row in rows if row["sku"] in remote_by_sku}, "stock": stock,
 		"previous_product_ids": _previous_product_ids(state, store)}
 	_state(doc, state)
@@ -639,6 +713,10 @@ def run_push(name, task, store, domain, image_ids, location=""):
 			else:
 				current = _push_single(client, doc, image_ids, attached, state, store, linked, identifier)
 		message = "已创建 Shopify 草稿。" if not current else "Shopify 商品已更新。"
+		category_id = state[store].get("category_id")
+		if category_id and category_id != doc.shopify_category_id:
+			path = category_paths("zh-CN").get(category_id, category_id)
+			message += f" 原类目暂不可用，已采用上级类目「{path.rsplit(' > ', 1)[-1]}」。"
 		status = "成功"
 	except ShopifyPushError as error:
 		status, message = "失败", str(error)

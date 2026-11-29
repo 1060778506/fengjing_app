@@ -30,6 +30,19 @@ def category_paths(locale):
 	return paths
 
 
+def category_lineage(category_id):
+	"""Return the requested category followed by its known parents."""
+	paths = category_paths("en")
+	lineage = [category_id]
+	while " > " in paths.get(category_id, ""):
+		parent = category_id.rsplit("-", 1)[0]
+		if paths.get(parent) != paths[category_id].rsplit(" > ", 1)[0]:
+			break
+		lineage.append(parent)
+		category_id = parent
+	return lineage
+
+
 @lru_cache(maxsize=1)
 def category_children():
 	children = defaultdict(list)
