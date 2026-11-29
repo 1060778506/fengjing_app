@@ -24,6 +24,7 @@ class ProductCaptureWorkspace {
 		this.draftSequence = 0;
 		this.categoryPages = new Map();
 		this.collectionChoices = new Map();
+		this.aiImageUploads = new WeakMap();
 		this.countryNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
 		this.root[0].addEventListener("load", event => this.showImageSize(event.target), true);
 		this.root.html(`
@@ -31,7 +32,7 @@ class ProductCaptureWorkspace {
 				<button type="button" class="btn btn-primary btn-sm" data-save-product disabled>保存商品</button>
 				<button type="button" class="btn btn-default btn-sm" data-ai-prompt>AI提示词</button>
 				<select class="form-control" data-ai-model aria-label="AI 模型"><option value="">选择 AI 模型</option></select>
-				<button type="button" class="btn btn-default btn-sm" disabled>AI填写&amp;保存</button>
+				<button type="button" class="btn btn-default btn-sm" data-ai-prepare disabled>AI填写&amp;保存</button>
 			</div>
 			<div class="pcap-grid">
 				<aside class="pcap-list">
@@ -55,6 +56,8 @@ class ProductCaptureWorkspace {
 		});
 		this.root.on("click", "[data-save-product]", () => this.currentForm()?.requestSubmit());
 		this.root.on("click", "[data-ai-prompt]", (event) => this.editAiPrompt(event.currentTarget));
+		this.root.on("click", "[data-ai-prepare]", () => this.prepareAiImages());
+		this.root.on("click", "[data-preview-prompts]", (event) => this.previewAiPrompts(event.currentTarget));
 		this.root.on("click", "[data-discard-draft]", event => this.discardDraft(Number(event.currentTarget.dataset.discardDraft)));
 		this.root.on("pointerdown focusin", "[data-product-draft], [data-detail]", (event) => {
 			if (!this.working) this.activateEditor($(event.currentTarget));
@@ -167,8 +170,8 @@ class ProductCaptureWorkspace {
 				<form>
 					<h3>AI提示词</h3>
 					<fieldset disabled>
-						<label>商品数量<textarea name="product_quantity" class="form-control" maxlength="12000" rows="6"></textarea></label>
-						<label>SKU明细<textarea name="sku_details" class="form-control" maxlength="12000" rows="6"></textarea></label>
+						<label>商品数量<textarea name="product_quantity" class="form-control" maxlength="12000"></textarea></label>
+						<label>SKU明细<textarea name="sku_details" class="form-control" maxlength="12000"></textarea></label>
 					</fieldset>
 					<p role="status">正在读取提示词…</p>
 					<div class="pcap-prompt-actions">
@@ -212,6 +215,120 @@ class ProductCaptureWorkspace {
 			form.elements.product_quantity.focus();
 		} catch {
 			status.textContent = "读取失败，请关闭后重试。";
+		}
+	}
+
+	selectedAiImages(editor) {
+		const images = this.imagesFor(editor).main || [];
+		return images.slice(0, images.length >= 3 ? 3 : 1);
+	}
+
+	preparedAiImages(editor) {
+		const upload = this.aiImageUploads.get(editor[0]);
+		if (!upload || upload.store !== this.root.find("[data-store]").val()) return null;
+		const images = this.selectedAiImages(editor);
+		return images.length === upload.sources.length && images.every((image, index) => image === upload.sources[index])
+			? upload : null;
+	}
+
+	async prepareAiImages() {
+		if (this.working) return;
+		const form = this.currentForm();
+		const store = this.root.find("[data-store]").val();
+		if (!form?.matches("[data-manual]") || !store) return;
+		const editor = this.editorFor(form);
+		const images = this.selectedAiImages(editor);
+		if (!images.length) return;
+		const draft = this.drafts.get(Number(editor.data("productDraft")));
+		const payload = new FormData();
+		payload.set("store", store);
+		if (draft) payload.set("draft_token", draft.token);
+		else payload.set("document", this.data.record.name);
+		payload.set("sources", JSON.stringify(images.map(image => image.name || null)));
+		for (const image of images) if (image.file) payload.append("images", image.file);
+
+		const status = editor.find("[data-ai-upload-status]");
+		this.working = true;
+		this.updateButtons();
+		const fields = form.querySelector("fieldset");
+		fields.disabled = true;
+		status.text(`正在上传 ${images.length} 张缩图到 Shopify…`);
+		try {
+			const reply = await fetch("/api/method/" + this.shopifyApi + "prepare_ai_images", {
+				method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: payload,
+			});
+			const { message, _server_messages } = await reply.json();
+			if (!reply.ok || message?.files?.length !== images.length ||
+				!message.files.every(file => /^https:\/\//.test(file.url))) {
+				const messages = JSON.parse(_server_messages || "[]").map(entry => JSON.parse(entry).message);
+				throw new Error(messages.join("\n") || "Shopify 没有返回完整的主图链接，请重试。");
+			}
+			this.aiImageUploads.set(editor[0], { ...message, store, sources: images });
+			frappe.show_alert({ message: `已上传 ${images.length} 张 Shopify 临时图片`, indicator: "green" });
+		} catch (error) {
+			status.text("上传失败。");
+			frappe.msgprint({ title: "Shopify 临时图片上传失败", message: this.esc(error.message) });
+		} finally {
+			this.working = false;
+			fields.disabled = false;
+			this.updateButtons();
+		}
+	}
+
+	async previewAiPrompts(button) {
+		const editor = this.editorFor(button);
+		const upload = this.preparedAiImages(editor);
+		if (!upload) return;
+		const dialog = $(`
+			<dialog class="pcap-prompt-dialog" aria-label="提示词预览">
+				<h3>提示词预览</h3>
+				<div class="pcap-prompt-columns">
+					<label>商品资料<textarea class="form-control" readonly data-product-prompt></textarea></label>
+					<label>SKU明细<textarea class="form-control" readonly data-sku-prompt></textarea></label>
+				</div>
+				<p role="status">正在拼接提示词…</p>
+				<div class="pcap-prompt-actions"><button type="button" class="btn btn-default">关闭</button></div>
+			</dialog>`).appendTo(this.root)[0];
+		dialog.querySelector("button").addEventListener("click", () => dialog.close());
+		dialog.addEventListener("close", () => {
+			dialog.remove();
+			if (button.isConnected) button.focus();
+		}, { once: true });
+		dialog.showModal();
+		const status = dialog.querySelector('[role="status"]');
+		try {
+			const form = editor.find("[data-manual]")[0];
+			const { natural_language, category, category_id } = form.elements;
+			const cachedCollections = this.collectionChoices.get(upload.store)?.rows;
+			const [{ message: prompts }, { message: categories }, { message: collections }] = await Promise.all([
+				frappe.call({ method: this.api + "get_ai_prompt", type: "GET", args: { sections: 1 } }),
+				frappe.call({ method: this.shopifyApi + "search_categories", type: "POST" }),
+				cachedCollections ? { message: cachedCollections } :
+					frappe.call({ method: this.shopifyApi + "list_collections", type: "GET", args: { store: upload.store } }),
+			]);
+			if (!dialog.open) return;
+			const product = {
+				natural_language: natural_language.value.trim() || null,
+				image_urls: upload.files.map(file => file.url),
+				selected_category: category_id.value ? { id: category_id.value, name: category.value } : null,
+				categories: categories.rows.map(({ id, fullName }) => ({ id, name: fullName })),
+				collections: collections.filter(row => !row.automatic).map(({ id, title }) => ({ id, title })),
+			};
+			const groups = this.imagesFor(editor);
+			const skuRows = [...form.querySelectorAll("[data-sku-row]")].map(row => {
+				const image = groups[`sku_${row.dataset.skuRow}`]?.[0];
+				const index = upload.sources.findIndex(source => image && (
+					image.file ? source.file === image.file : source.name === image.name
+				));
+				return { sku: row.querySelector("code").textContent, image_url: upload.files[index]?.url || null };
+			});
+			dialog.querySelector("[data-product-prompt]").value =
+				[prompts.product_quantity, "商品输入", JSON.stringify(product, null, 2)].filter(Boolean).join("\n\n");
+			dialog.querySelector("[data-sku-prompt]").value =
+				[prompts.sku_details, "SKU 输入", JSON.stringify({ skus: skuRows }, null, 2)].filter(Boolean).join("\n\n");
+			status.textContent = "";
+		} catch {
+			status.textContent = "读取提示词或 Shopify 资料失败，请关闭后重试。";
 		}
 	}
 
@@ -405,7 +522,7 @@ class ProductCaptureWorkspace {
 				main: file ? [{ file, file_url: URL.createObjectURL(file) }] : [],
 				detail: [],
 			};
-			this.drafts.set(id, { editor, images, dirty: Boolean(file) });
+			this.drafts.set(id, { editor, images, token: crypto.randomUUID().replaceAll("-", ""), dirty: Boolean(file) });
 			this.renderManual({ image_groups: images }, editor);
 			if (file) this.useMainImageForSku(editor, 0, false);
 		}
@@ -467,8 +584,12 @@ class ProductCaptureWorkspace {
 			</section>`;
 		editor.html(`
 			<header class="pcap-detail-head">
-				${id ? `<button type="button" class="btn btn-default btn-sm" data-discard-draft="${id}">移除草稿</button>`
-					: `<h3>${this.esc(record.source_title)}</h3>`}
+				<div class="pcap-actions">
+					${id ? `<button type="button" class="btn btn-default btn-sm" data-discard-draft="${id}">移除草稿</button>`
+						: `<h3>${this.esc(record.source_title)}</h3>`}
+					<button type="button" class="btn btn-default btn-sm" data-preview-prompts disabled>提示词</button>
+				</div>
+				<span role="status" class="pcap-ai-upload-status" data-ai-upload-status></span>
 			</header>
 			<form class="pcap-manual" data-manual>
 				<fieldset>
@@ -697,6 +818,7 @@ class ProductCaptureWorkspace {
 				</div>
 			</figure>`).join(""));
 		grid.find("[data-preview]").each((_, image) => this.showImageSize(image));
+		if (group === "main") this.updateButtons();
 	}
 
 	useMainImageForSku(editor, index, interactive = true) {
@@ -829,8 +951,23 @@ class ProductCaptureWorkspace {
 
 	updateButtons() {
 		const busy = ["排队中", "推送中"].includes(this.data?.record.push_status);
-		this.root.find("[data-push]").prop("disabled", this.working || busy || !this.root.find("[data-store]").val());
-		this.root.find("[data-save-product]").prop("disabled", this.working || (this.activeDraft === null && busy) || !this.currentForm());
+		const store = this.root.find("[data-store]").val();
+		const form = this.currentForm();
+		this.root.find("[data-push]").prop("disabled", this.working || busy || !store);
+		this.root.find("[data-save-product]").prop("disabled", this.working || (this.activeDraft === null && busy) || !form);
+		this.root.find("[data-ai-prepare]").prop("disabled", this.working || !store || !form?.matches("[data-manual]") ||
+			!this.selectedAiImages(this.editorFor(form)).length);
+		this.root.find("[data-preview-prompts]").each((_, button) => {
+			const editor = this.editorFor(button);
+			const upload = this.preparedAiImages(editor);
+			button.disabled = this.working || !upload;
+			const status = editor.find("[data-ai-upload-status]");
+			if (this.working) return;
+			if (upload) {
+				status.text(`已上传 ${upload.files.length} 张临时图 · `);
+				$("<a>", { href: upload.files_page, target: "_blank", rel: "noopener noreferrer", text: "Shopify 文件 ↗" }).appendTo(status);
+			} else if (status.find("a").length) status.empty();
+		});
 		this.root.find('[data-batch-create] button[type="submit"]').prop("disabled", this.working);
 	}
 

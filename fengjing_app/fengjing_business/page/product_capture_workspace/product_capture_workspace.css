@@ -10,12 +10,12 @@
 .pcap-header, .pcap-detail-head, .pcap-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .pcap-header { justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .pcap-header [data-ai-model] { width: min(240px, 100%); height: 30px; }
-.pcap-prompt-dialog { width: min(680px, calc(100% - 28px)); max-height: calc(100% - 28px); padding: 18px; border: 1px solid var(--capture-line); border-radius: 10px; background: var(--capture-surface); color: var(--capture-ink); }
+.pcap-prompt-dialog { width: min(1500px, calc(100% - 28px)); max-height: calc(100% - 28px); padding: 18px; border: 1px solid var(--capture-line); border-radius: 10px; background: var(--capture-surface); color: var(--capture-ink); }
 .pcap-prompt-dialog::backdrop { background: rgb(0 0 0 / 35%); }
 .pcap-prompt-dialog h3 { margin: 0 0 12px; font-size: 18px; }
-.pcap-prompt-dialog fieldset { display: grid; gap: 12px; min-width: 0; }
-.pcap-prompt-dialog label { margin: 0; font-weight: 600; }
-.pcap-prompt-dialog textarea { resize: vertical; max-height: 42vh; }
+.pcap-prompt-dialog fieldset, .pcap-prompt-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; min-width: 0; }
+.pcap-prompt-dialog label { min-width: 0; margin: 0; font-weight: 600; }
+.pcap-prompt-dialog textarea { height: min(68vh, 780px); min-height: 180px; resize: vertical; font-weight: 400; }
 .pcap-prompt-dialog [role="status"] { margin: 8px 0 0; color: var(--capture-muted); }
 .pcap-prompt-dialog [role="status"]:empty { display: none; }
 .pcap-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
@@ -41,6 +41,7 @@
 .pcap-row small, .pcap-detail small { color: var(--capture-muted); }
 .pcap-detail-head { padding: 15px 17px; border-bottom: 1px solid var(--capture-line); }
 .pcap-drafts .pcap-detail-head { padding: 8px 12px; }
+.pcap-ai-upload-status { color: var(--capture-muted); font-size: 12px; }
 .pcap-detail-head h3 { font-size: 17px; margin: 0 0 5px; overflow-wrap: anywhere; }
 .pcap-detail-head a { flex: none; }
 .pcap-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; padding: 14px; }

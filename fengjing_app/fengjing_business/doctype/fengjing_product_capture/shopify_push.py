@@ -1,4 +1,6 @@
+import hashlib
 import html
+import io
 import json
 import mimetypes
 import re
@@ -9,8 +11,11 @@ from uuid import uuid4
 import frappe
 import requests
 from frappe.utils import cint, get_datetime, now_datetime
+from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .fengjing_product_capture import DOCTYPE, MAX_IMAGES, _amount, _images, manual_sku_rows, push_active
+from .fengjing_product_capture import (
+	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, manual_sku_rows, push_active,
+)
 from .shopify_taxonomy import category_page
 
 
@@ -20,6 +25,7 @@ TIMEOUT = 480
 PRODUCT_FIELDS = "id handle status variants(first: 2) { nodes { id } }"
 LOCATION_ID = re.compile(r"gid://shopify/Location/[0-9]+")
 VARIANT_OPTION = "Pack"
+AI_IMAGE_WIDTH = 800
 
 
 class ShopifyPushError(Exception):
@@ -157,7 +163,7 @@ class ShopifyClient:
 		)
 		return next(iter(result["nodes"]), None)
 
-	def _upload_file(self, file, filename, title):
+	def _upload_file(self, content, filename, title):
 		mime = mimetypes.guess_type(filename)[0]
 		params = {"filename": filename, "mimeType": mime, "resource": "IMAGE", "httpMethod": "POST"}
 		staged = self.graphql(
@@ -169,7 +175,7 @@ class ShopifyClient:
 		if not target or urlsplit(target["url"]).scheme != "https":
 			raise ShopifyPushError("Shopify 没有返回有效的图片上传地址。")
 		body = {item["name"]: item["value"] for item in target["parameters"]}
-		response = self._post(target["url"], data=body, files={"file": (filename, file.get_content(), mime)})
+		response = self._post(target["url"], data=body, files={"file": (filename, content, mime)})
 		if not response.ok:
 			raise ShopifyPushError(f"Shopify 图片上传失败（HTTP {response.status_code}）。")
 		files = self.graphql(
@@ -192,8 +198,11 @@ class ShopifyClient:
 			if not digest or suffix not in {"jpg", "jpeg", "png", "webp", "gif"}:
 				raise ShopifyPushError("图片记录无效，请重新上传。")
 			filename = f"fj-{doc.name[:12]}-{digest}.{suffix}"
-			remote = self._file(filename) or self._upload_file(file, filename, doc.publish_title)
+			remote = self._file(filename) or self._upload_file(file.get_content(), filename, doc.publish_title)
 			files[image["name"]] = remote
+		return self._wait_for_images(files)
+
+	def _wait_for_images(self, files):
 		for _ in range(12):
 			if any(file["fileStatus"] == "FAILED" for file in files.values()):
 				raise ShopifyPushError("Shopify 图片处理失败，请检查图片。")
@@ -221,6 +230,75 @@ class ShopifyClient:
 	def attach_images(self, doc, product, images):
 		files = self.upload_images(doc, images)
 		self.link_images(product, [file["id"] for file in files.values()])
+
+
+def _resize_for_ai(content):
+	try:
+		with Image.open(io.BytesIO(content)) as source:
+			image = ImageOps.exif_transpose(source)
+			height = max(1, round(image.height * AI_IMAGE_WIDTH / image.width))
+			if height > 12000:
+				raise ShopifyPushError("主图比例超出范围，请更换图片。")
+			image = image.convert("RGBA").resize((AI_IMAGE_WIDTH, height), Image.Resampling.LANCZOS)
+			background = Image.new("RGB", image.size, "white")
+			background.paste(image, mask=image.getchannel("A"))
+			output = io.BytesIO()
+			background.save(output, format="JPEG", quality=83, optimize=True)
+			return output.getvalue()
+	except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+		raise ShopifyPushError("主图无法转换成 AI 用缩图，请更换图片。") from None
+
+
+@frappe.whitelist(methods=["POST"])
+def prepare_ai_images(store, sources, document=None, draft_token=None):
+	sources = frappe.parse_json(sources)
+	if not isinstance(sources, list) or len(sources) not in (1, 3) or any(
+		value is not None and not isinstance(value, str) for value in sources
+	):
+		frappe.throw("请提供 1 或 3 张主图。")
+	if document:
+		doc = frappe.get_doc(DOCTYPE, document)
+		doc.check_permission("write")
+		if doc.platform != MANUAL_PLATFORM:
+			frappe.throw("请选择手工新建的商品。")
+		attached = {image["name"] for image in _images(doc.name)}
+		record_key = doc.name
+	else:
+		frappe.has_permission(DOCTYPE, "create", throw=True)
+		if not re.fullmatch(r"[0-9a-f]{32}", str(draft_token or "")):
+			frappe.throw("草稿标识无效，请重新打开工作台。")
+		attached = set()
+		record_key = draft_token
+	if any(name is not None and name not in attached for name in sources):
+		frappe.throw("请选择当前商品的图片。")
+	shop = _store(store)
+	uploads = frappe.request.files.getlist("images")
+	if len(uploads) != sources.count(None):
+		frappe.throw("上传的主图数量有误，请重新选择。")
+	new_images = iter(_uploaded_images(uploads, unique=False))
+	batch = hashlib.sha256(f"{frappe.session.user}:{record_key}".encode()).hexdigest()[:16]
+	try:
+		with requests.Session() as session:
+			session.trust_env = False
+			client = ShopifyClient(session, shop)
+			if not client.can_write_files:
+				raise ShopifyPushError("需要 Shopify 图片写入权限。")
+			files, filenames = {}, []
+			for index, name in enumerate(sources):
+				content = frappe.get_doc("File", name).get_content() if name else next(new_images)[0]
+				image = _resize_for_ai(content)
+				digest = hashlib.sha256(image).hexdigest()[:32]
+				filename = f"fj-ai-temp-{batch}-{digest}.jpg"
+				filenames.append(filename)
+				if filename not in files:
+					files[filename] = client._file(filename) or client._upload_file(image, filename, f"AI 临时主图 {index + 1}")
+			ready = client._wait_for_images(files)
+			return {
+				"files": [{"id": ready[name]["id"], "url": ready[name]["image"]["url"], "filename": name} for name in filenames],
+				"files_page": f"{client.base}/admin/content/files",
+			}
+	except ShopifyPushError as error:
+		frappe.throw(str(error))
 
 
 @frappe.whitelist(methods=["POST"])
