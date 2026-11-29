@@ -1,7 +1,7 @@
 {
  "app": "fengjing_app",
  "charts": [],
- "content": "[{\"id\":\"zDZ9WZvvQO\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\">丰境业务APP</span>\",\"col\":12}},{\"id\":\"fHKKg56N5o\",\"type\":\"card\",\"data\":{\"card_name\":\"主配置\",\"col\":3}},{\"id\":\"1Q4JsY6yWo\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"eVXsFSF7EY\",\"type\":\"card\",\"data\":{\"card_name\":\"ozon配置\",\"col\":3}},{\"id\":\"wAmdd8UE_D\",\"type\":\"card\",\"data\":{\"card_name\":\"亚马逊配置\",\"col\":3}},{\"id\":\"x9rFy2SmvR\",\"type\":\"card\",\"data\":{\"card_name\":\"temu数据\",\"col\":3}},{\"id\":\"_rynwZclHG\",\"type\":\"card\",\"data\":{\"card_name\":\"temu分析\",\"col\":3}},{\"id\":\"zlT1AqwYD3\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"P3xiATaZlI\",\"type\":\"card\",\"data\":{\"card_name\":\"ozon数据\",\"col\":3}},{\"id\":\"GO_LfWm4a0\",\"type\":\"card\",\"data\":{\"card_name\":\"ozon分析\",\"col\":3}},{\"id\":\"Mx4pMVMBHS\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"Pm3j-1a5CI\",\"type\":\"card\",\"data\":{\"card_name\":\"亚马逊数据\",\"col\":3}},{\"id\":\"TnN8sPxIbP\",\"type\":\"card\",\"data\":{\"card_name\":\"亚马逊分析\",\"col\":3}},{\"id\":\"pNUcY93mFd\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"0ZOmBT4Klz\",\"type\":\"card\",\"data\":{\"card_name\":\"tiktok配置\",\"col\":3}},{\"id\":\"tkshopdata\",\"type\":\"card\",\"data\":{\"card_name\":\"TikTok 数据\",\"col\":3}},{\"id\":\"BhrWcQJo95\",\"type\":\"card\",\"data\":{\"card_name\":\"tiktok分析\",\"col\":3}}]",
+ "content": "[{\"id\":\"zDZ9WZvvQO\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\">丰境业务APP</span>\",\"col\":12}},{\"id\":\"fHKKg56N5o\",\"type\":\"card\",\"data\":{\"card_name\":\"主配置\",\"col\":3}},{\"id\":\"1Q4JsY6yWo\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"eVXsFSF7EY\",\"type\":\"card\",\"data\":{\"card_name\":\"ozon配置\",\"col\":3}},{\"id\":\"wAmdd8UE_D\",\"type\":\"card\",\"data\":{\"card_name\":\"亚马逊配置\",\"col\":3}},{\"id\":\"x9rFy2SmvR\",\"type\":\"card\",\"data\":{\"card_name\":\"temu数据\",\"col\":3}},{\"id\":\"_rynwZclHG\",\"type\":\"card\",\"data\":{\"card_name\":\"temu分析\",\"col\":3}},{\"id\":\"zlT1AqwYD3\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"P3xiATaZlI\",\"type\":\"card\",\"data\":{\"card_name\":\"ozon数据\",\"col\":3}},{\"id\":\"GO_LfWm4a0\",\"type\":\"card\",\"data\":{\"card_name\":\"ozon分析\",\"col\":3}},{\"id\":\"Mx4pMVMBHS\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"Pm3j-1a5CI\",\"type\":\"card\",\"data\":{\"card_name\":\"亚马逊数据\",\"col\":3}},{\"id\":\"TnN8sPxIbP\",\"type\":\"card\",\"data\":{\"card_name\":\"亚马逊分析\",\"col\":3}},{\"id\":\"pNUcY93mFd\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"0ZOmBT4Klz\",\"type\":\"card\",\"data\":{\"card_name\":\"tiktok配置\",\"col\":3}},{\"id\":\"tkshopdata\",\"type\":\"card\",\"data\":{\"card_name\":\"TikTok 数据\",\"col\":3}},{\"id\":\"BhrWcQJo95\",\"type\":\"card\",\"data\":{\"card_name\":\"tiktok分析\",\"col\":3}},{\"id\":\"prodCapture\",\"type\":\"card\",\"data\":{\"card_name\":\"商品采集\",\"col\":3}}]",
  "creation": "2026-02-04 18:27:27.827398",
  "custom_blocks": [],
  "docstatus": 0,
@@ -1261,9 +1261,38 @@
    "link_type": "Page",
    "onboard": 0,
    "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "商品采集",
+   "link_count": 2,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "商品采集工作台",
+   "link_count": 0,
+   "link_to": "product_capture_workspace",
+   "link_type": "Page",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "商品采集记录",
+   "link_count": 0,
+   "link_to": "Fengjing Product Capture",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
   }
  ],
- "modified": "2026-11-28 14:27:56.741690",
+ "modified": "2026-11-29 12:25:04.973440",
  "modified_by": "Administrator",
  "module": "Fengjing Business",
  "name": "丰境业务APP",

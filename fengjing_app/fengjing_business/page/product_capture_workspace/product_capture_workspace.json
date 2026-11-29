@@ -1,0 +1,13 @@
+{
+ "doctype": "Page",
+ "module": "Fengjing Business",
+ "name": "product_capture_workspace",
+ "page_name": "product_capture_workspace",
+ "roles": [
+  {
+   "role": "System Manager"
+  }
+ ],
+ "standard": "Yes",
+ "title": "商品采集工作台"
+}

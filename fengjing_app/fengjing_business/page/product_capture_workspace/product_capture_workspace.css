@@ -1,0 +1,40 @@
+.pcap {
+	--capture-ink: var(--text-color);
+	--capture-muted: var(--text-muted);
+	--capture-line: var(--border-color);
+	--capture-surface: var(--card-bg, var(--fg-color));
+	--capture-panel: var(--bg-color);
+	color: var(--capture-ink);
+	padding: 12px;
+}
+.pcap-header, .pcap-detail-head, .pcap-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.pcap-header { margin-bottom: 13px; padding: 18px; border-radius: 10px; background: #19374a; color: #fff; }
+.pcap-header h2 { margin: 0; color: #fff; font-size: 21px; }
+.pcap-header p { margin: 5px 0 0; color: #d7e8ec; }
+.pcap-grid { display: grid; grid-template-columns: minmax(200px, 270px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.pcap-list, .pcap-detail { border: 1px solid var(--capture-line); border-radius: 10px; background: var(--capture-surface); min-width: 0; }
+.pcap-list { padding: 11px; }
+.pcap-list > label, .pcap [data-editor] label { display: block; margin-bottom: 10px; font-weight: 600; }
+.pcap label .form-control { display: block; width: 100%; min-width: 0; margin-top: 5px; }
+.pcap-row { display: block; width: 100%; margin: 4px 0; padding: 10px; text-align: left; background: var(--capture-panel); border: 1px solid var(--capture-line); border-radius: 7px; }
+.pcap-row[aria-pressed="true"] { border-color: #13857b; box-shadow: inset 3px 0 #13857b; }
+.pcap-row strong, .pcap-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcap-row small, .pcap-detail small { color: var(--capture-muted); }
+.pcap-detail-head { padding: 15px 17px; border-bottom: 1px solid var(--capture-line); }
+.pcap-detail-head h3 { font-size: 17px; margin: 0 0 5px; overflow-wrap: anywhere; }
+.pcap-detail-head a { flex: none; }
+.pcap-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; padding: 14px; }
+.pcap-body > * { min-width: 0; }
+.pcap-body h4 { margin: 0 0 10px; font-size: 15px; }
+.pcap-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(97px, 100%), 1fr)); gap: 8px; margin-bottom: 10px; }
+.pcap-images figure { padding: 5px; margin: 0; border: 1px solid var(--capture-line); border-radius: 7px; }
+.pcap-images img { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--capture-panel); }
+.pcap-images label { display: block; padding: 5px 3px 0; margin: 0; }
+.pcap-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pcap-fields > label { min-width: 0; }
+.pcap-actions { justify-content: flex-start; flex-wrap: wrap; }
+.pcap-actions select { width: auto; max-width: 100%; }
+.pcap-status, .pcap-empty { color: var(--capture-muted); padding: 9px 0; }
+.pcap-detail > .pcap-empty { padding: 28px; }
+@media (max-width: 1100px) { .pcap-body { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .pcap-grid { grid-template-columns: minmax(0, 1fr); } .pcap-list [data-list] { max-height: 210px; overflow: auto; } }

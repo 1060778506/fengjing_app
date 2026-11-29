@@ -1,0 +1,199 @@
+{
+ "doctype": "DocType",
+ "name": "Fengjing Product Capture",
+ "module": "Fengjing Business",
+ "engine": "InnoDB",
+ "autoname": "field:identity_key",
+ "title_field": "source_title",
+ "search_fields": "platform,market,source_product_id,source_title",
+ "sort_field": "captured_at",
+ "sort_order": "DESC",
+ "track_changes": 0,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "report": 1
+  }
+ ],
+ "fields": [
+  {
+   "fieldname": "identity_key",
+   "label": "采集标识",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "unique": 1,
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "platform",
+   "label": "来源平台",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "market",
+   "label": "站点",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source_product_id",
+   "label": "商品编号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_title",
+   "label": "原商品标题",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source_url",
+   "label": "商品链接",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "options": "URL"
+  },
+  {
+   "fieldname": "source_price",
+   "label": "采集价",
+   "fieldtype": "Float",
+   "precision": "4",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_currency",
+   "label": "币种",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "captured_at",
+   "label": "最近采集时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "image_folder",
+   "label": "图片文件夹",
+   "fieldtype": "Link",
+   "options": "File",
+   "read_only": 1
+  },
+  {
+   "fieldname": "draft_section",
+   "label": "Shopify 草稿",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "publish_title",
+   "label": "发布标题",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "publish_description",
+   "label": "发布描述",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "publish_sku",
+   "label": "发布 SKU",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "publish_price",
+   "label": "目标店铺币种售价",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "shopify_state",
+   "label": "Shopify 店铺关联",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_status",
+   "label": "最近推送状态",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "push_task",
+   "label": "推送任务",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_requested_at",
+   "label": "推送时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_message",
+   "label": "推送结果",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "raw_section",
+   "label": "原始采集数据",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "raw_json",
+   "label": "原始 JSON",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "read_only": 1
+  }
+ ],
+ "field_order": [
+  "identity_key",
+  "platform",
+  "market",
+  "source_product_id",
+  "source_title",
+  "source_url",
+  "source_price",
+  "source_currency",
+  "captured_at",
+  "image_folder",
+  "draft_section",
+  "publish_title",
+  "publish_description",
+  "publish_sku",
+  "publish_price",
+  "shopify_state",
+  "push_status",
+  "push_task",
+  "push_requested_at",
+  "push_message",
+  "raw_section",
+  "raw_json"
+ ]
+}
