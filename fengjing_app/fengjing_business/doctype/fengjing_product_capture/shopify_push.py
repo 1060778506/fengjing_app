@@ -14,9 +14,10 @@ from frappe.utils import cint, get_datetime, now_datetime
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .fengjing_product_capture import (
-	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, manual_sku_rows, push_active,
+	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, active_shopify_links,
+	manual_sku_rows, push_active, require_editable_capture,
 )
-from .shopify_taxonomy import category_page
+from .shopify_taxonomy import ai_category_candidates, category_page
 
 
 CONFIGURATION = "Fengjing - Product Corresponding Platform - Configuration"
@@ -143,6 +144,12 @@ class ShopifyClient:
 				{"product": {"id": product_id, "collectionsToJoin": [collection_id]}}, "productUpdate",
 			)
 
+	def set_draft_handle(self, product_id, handle):
+		self.graphql(
+			"mutation($product: ProductUpdateInput!) { productUpdate(product: $product) { userErrors { message } } }",
+			{"product": {"id": product_id, "handle": handle, "redirectNewHandle": False}}, "productUpdate",
+		)
+
 	def set_price(self, product, sku, price):
 		variants = product["variants"]["nodes"]
 		if len(variants) != 1:
@@ -252,13 +259,14 @@ def _resize_for_ai(content):
 @frappe.whitelist(methods=["POST"])
 def prepare_ai_images(store, sources, document=None, draft_token=None):
 	sources = frappe.parse_json(sources)
-	if not isinstance(sources, list) or len(sources) not in (1, 3) or any(
+	if not isinstance(sources, list) or not 1 <= len(sources) <= 3 or any(
 		value is not None and not isinstance(value, str) for value in sources
 	):
-		frappe.throw("请提供 1 或 3 张主图。")
+		frappe.throw("每次可上传 1 至 3 张 AI 临时图片。")
 	if document:
 		doc = frappe.get_doc(DOCTYPE, document)
 		doc.check_permission("write")
+		require_editable_capture(doc)
 		if doc.platform != MANUAL_PLATFORM:
 			frappe.throw("请选择手工新建的商品。")
 		attached = {image["name"] for image in _images(doc.name)}
@@ -274,7 +282,7 @@ def prepare_ai_images(store, sources, document=None, draft_token=None):
 	shop = _store(store)
 	uploads = frappe.request.files.getlist("images")
 	if len(uploads) != sources.count(None):
-		frappe.throw("上传的主图数量有误，请重新选择。")
+		frappe.throw("上传的图片数量有误，请重新选择。")
 	new_images = iter(_uploaded_images(uploads, unique=False))
 	batch = hashlib.sha256(f"{frappe.session.user}:{record_key}".encode()).hexdigest()[:16]
 	try:
@@ -291,7 +299,7 @@ def prepare_ai_images(store, sources, document=None, draft_token=None):
 				filename = f"fj-ai-temp-{batch}-{digest}.jpg"
 				filenames.append(filename)
 				if filename not in files:
-					files[filename] = client._file(filename) or client._upload_file(image, filename, f"AI 临时主图 {index + 1}")
+					files[filename] = client._file(filename) or client._upload_file(image, filename, f"AI 临时图片 {index + 1}")
 			ready = client._wait_for_images(files)
 			return {
 				"files": [{"id": ready[name]["id"], "url": ready[name]["image"]["url"], "filename": name} for name in filenames],
@@ -310,6 +318,12 @@ def search_categories(search=None, parent=None, cursor=None):
 	if parent and not re.fullmatch(r"gid://shopify/TaxonomyCategory/[a-z0-9-]+", parent):
 		frappe.throw("Shopify 类目无效，请重新选择。")
 	return category_page(search, parent, max(0, cint(cursor)))
+
+
+@frappe.whitelist(methods=["POST"])
+def find_ai_category_candidates(text="", selected=None):
+	frappe.has_permission(DOCTYPE, "read", throw=True)
+	return ai_category_candidates(str(text or "")[:4000], str(selected or ""))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -358,6 +372,52 @@ def _validate_skus(rows, location):
 def _state(doc, state):
 	frappe.db.set_value(DOCTYPE, doc.name, "shopify_state", json.dumps(state), update_modified=False)
 	frappe.db.commit()
+
+
+@frappe.whitelist(methods=["POST"])
+def verify_product_links(name):
+	doc = frappe.get_doc(DOCTYPE, name)
+	doc.check_permission("write")
+	frappe.has_permission(CONFIGURATION, "read", throw=True)
+	active = active_shopify_links(doc)
+	result = {"present": 0, "deleted": 0, "unknown": 0}
+	missing = {}
+	for store, link in active.items():
+		try:
+			config = _store(store)
+			if _domain(config.shop_domain) != link.get("domain"):
+				raise ShopifyPushError("店铺配置与原绑定不一致。")
+			with requests.Session() as session:
+				session.trust_env = False
+				client = ShopifyClient(session, config)
+				remote = client.graphql("query($id: ID!) { product(id: $id) { id } }",
+					{"id": link["product_id"]}, "product")
+			if remote is None:
+				missing[store] = link
+			elif remote.get("id") == link["product_id"]:
+				result["present"] += 1
+			else:
+				result["unknown"] += 1
+		except (ShopifyPushError, frappe.ValidationError, frappe.PermissionError):
+			result["unknown"] += 1
+	if missing:
+		doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+		state = json.loads(doc.shopify_state or "{}")
+		for store, link in missing.items():
+			if state.get(store) != link or push_active(doc):
+				result["unknown"] += 1
+				continue
+			state[store]["deleted_at"] = str(now_datetime())
+			result["deleted"] += 1
+		if result["deleted"]:
+			_state(doc, state)
+	return result
+
+
+def _previous_product_ids(state, store):
+	link = state.get(store) or {}
+	previous = link.get("previous_product_ids") or []
+	return [*previous, link["product_id"]] if link.get("deleted_at") else previous
 
 
 def _variant_inputs(rows, current, linked):
@@ -432,6 +492,11 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	current = client.product_variants(identifier)
 	if linked.get("product_id") and not current:
 		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
+	handle = doc.seo_handle
+	if handle and handle != identifier.get("handle"):
+		existing = client.product({"handle": handle})
+		if existing and (not current or existing["id"] != current["id"]):
+			raise ShopifyPushError("这个 URL 名称已被其他 Shopify 商品使用，请更换名称后再推送。")
 	variants = _variant_inputs(rows, current, linked)
 	groups = json.loads(doc.image_groups or "{}")
 	main_images = image_ids
@@ -451,19 +516,23 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 			{"name": row["name"] or row["sku"]} for row in rows]}]}
 	if doc.shopify_category_id:
 		values["category"] = doc.shopify_category_id
+	seo = {key: value for key, value in {"title": doc.seo_title, "description": doc.seo_description}.items() if value}
+	if seo:
+		values["seo"] = seo
 	if not current:
 		values.update(handle=identifier["handle"], status="DRAFT")
 	product = client.put_product({"id": current["id"]} if current else identifier, values,
 		"id variants(first: 100) { nodes { id sku } }")
 	remote_by_sku = {item["sku"]: item["id"] for item in product["variants"]["nodes"]}
-	if any(row["sku"] not in remote_by_sku for row in rows):
-		raise ShopifyPushError("Shopify 返回的 SKU 不完整，请检查后重试。")
 	product_id = product["id"]
 	stock = linked.get("stock", {})
 	state[store] = {"domain": client.domain, "product_id": product_id,
 		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
-		"variants": {row["id"]: remote_by_sku[row["sku"]] for row in rows}, "stock": stock}
+		"variants": {row["id"]: remote_by_sku[row["sku"]] for row in rows if row["sku"] in remote_by_sku}, "stock": stock,
+		"previous_product_ids": _previous_product_ids(state, store)}
 	_state(doc, state)
+	if any(row["sku"] not in remote_by_sku for row in rows):
+		raise ShopifyPushError("Shopify 已创建商品，但返回的 SKU 不完整，请到 Shopify 后台检查。")
 	if doc.shopify_collection_id and doc.shopify_collection_store == store:
 		client.join_collection(product_id, doc.shopify_collection_id)
 	gallery = list(dict.fromkeys([*main_images, *(name for images in sku_images.values() for name in images)]))
@@ -501,6 +570,8 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 				_save_stock(client, doc, row, variant_id, location)
 				stock[stock_key] = row["quantity"]
 				_state(doc, state)
+	if handle and handle != identifier.get("handle"):
+		client.set_draft_handle(product_id, handle)
 	return bool(current)
 
 
@@ -511,8 +582,7 @@ def queue_push(name, store, image_ids, modified, location=""):
 	shop = _store(store)
 	if get_datetime(modified) != get_datetime(doc.modified):
 		frappe.throw("记录已更新，请刷新后再推送。", frappe.TimestampMismatchError)
-	if push_active(doc):
-		frappe.throw("这条记录已有推送任务，请等候结果。")
+	require_editable_capture(doc)
 	rows = manual_sku_rows(doc)
 	location = str(location or "")
 	if rows is not None:
@@ -551,10 +621,13 @@ def run_push(name, task, store, domain, image_ids, location=""):
 			raise ShopifyPushError("选中的图片已变化，请重新选择。")
 		rows = manual_sku_rows(doc)
 		state = json.loads(doc.shopify_state or "{}")
-		linked = state.get(store) or {}
+		prior = state.get(store) or {}
+		linked = prior if not prior.get("deleted_at") else {}
 		if linked.get("domain") and linked["domain"] != domain:
 			linked = {}
 		handle = f"fj-{doc.name}"
+		if prior.get("deleted_at"):
+			handle += "-" + prior["product_id"].rsplit("/", 1)[-1]
 		identifier = {"id": linked["product_id"]} if linked.get("product_id") else {"handle": handle}
 		with requests.Session() as session:
 			session.trust_env = False
@@ -596,7 +669,8 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 	product = client.put_product({"id": current["id"]} if current else identifier, values)
 	product_id = product["id"]
 	state[store] = {"domain": client.domain, "product_id": product_id,
-		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}"}
+		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
+		"previous_product_ids": _previous_product_ids(state, store)}
 	_state(doc, state)
 	client.set_price(product, doc.publish_sku, price)
 	client.attach_images(doc, product, [attached[fid] for fid in image_ids])

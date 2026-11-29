@@ -15,6 +15,7 @@
    "read": 1,
    "create": 1,
    "write": 1,
+   "delete": 1,
    "report": 1
   }
  ],
@@ -185,6 +186,23 @@
    "fieldtype": "Long Text"
   },
   {
+   "fieldname": "seo_title",
+   "label": "SEO 页面标题",
+   "fieldtype": "Data",
+   "length": 70
+  },
+  {
+   "fieldname": "seo_description",
+   "label": "SEO 元描述",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "seo_handle",
+   "label": "URL 名称",
+   "fieldtype": "Data",
+   "length": 140
+  },
+  {
    "fieldname": "publish_sku",
    "label": "发布 SKU",
    "fieldtype": "Data"
@@ -271,6 +289,9 @@
   "draft_section",
   "publish_title",
   "publish_description",
+  "seo_title",
+  "seo_description",
+  "seo_handle",
   "publish_sku",
   "publish_price",
   "shopify_state",

@@ -30,10 +30,25 @@ AI_PROMPT_KEYS = {
 	"sku_details": "fengjing_product_capture_ai_prompt",
 }
 MAX_AI_PROMPT_LENGTH = 12000
+AI_INSTRUCTIONS_KEY = "fengjing_product_capture_ai_instructions"
+SEO_HANDLE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 class FengjingProductCapture(Document):
-	pass
+	def validate(self):
+		before = self.get_doc_before_save()
+		if before:
+			require_editable_capture(before)
+			if self.has_value_changed("shopify_state"):
+				frappe.throw("Shopify 关联由推送和核验功能更新。")
+		if self.seo_handle and (len(self.seo_handle) > 140 or not SEO_HANDLE.fullmatch(self.seo_handle)):
+			frappe.throw("URL 名称只可使用小写英文字母、数字及单个连字符。请填写名称，不要填写完整网址。")
+		if len(self.seo_title or "") > 70 or len(self.seo_description or "") > 160:
+			frappe.throw("SEO 页面标题最多 70 字符，元描述最多 160 字符。")
+
+	def on_trash(self):
+		if not capture_can_delete(self):
+			frappe.throw("只能删除尚未推送到 Shopify、且当前未在推送中的商品。")
 
 
 def _text(value, limit):
@@ -251,8 +266,7 @@ def save_manual_product(product):
 	if name:
 		if doc.platform != MANUAL_PLATFORM:
 			frappe.throw("请选择手工新建的商品。")
-		if push_active(doc):
-			frappe.throw("这款商品正在推送，请等候结果。")
+		require_editable_capture(doc)
 		if not data.get("modified") or get_datetime(data["modified"]) != get_datetime(doc.modified):
 			frappe.throw("商品已更新，请重新打开后再编辑。", frappe.TimestampMismatchError)
 
@@ -309,12 +323,15 @@ def save_manual_product(product):
 		"source_title_zh": _text(data.get("title_zh", doc.source_title_zh), 140),
 		"shopify_category_id": category_id,
 		"shopify_collection_id": collection_id,
-		"shopify_collection_store": collection_store if collection_id else "",
-		"shopify_collection_title": _text(data.get("collection_title", doc.shopify_collection_title), 140) if collection_id else "",
+		"shopify_collection_store": collection_store,
+		"shopify_collection_title": _text(data.get("collection_title", doc.shopify_collection_title), 140) if collection_store else "",
 		"collection_title_zh": _text(data.get("collection_title_zh", doc.collection_title_zh), 140),
 		"description_zh": _text(data.get("description_zh"), 50000), "description_en": english,
 		"natural_language": _text(data.get("natural_language", doc.natural_language), 50000),
 		"publish_title": title, "publish_description": english,
+		"seo_title": str(data.get("seo_title", doc.seo_title) or "").strip(),
+		"seo_description": str(data.get("seo_description", doc.seo_description) or "").strip(),
+		"seo_handle": str(data.get("seo_handle", doc.seo_handle) or "").strip(),
 	})
 	if not name:
 		doc.insert()
@@ -349,14 +366,28 @@ def list_captures(search=None, platform=None, page=1):
 	page = max(1, min(cint(page), 10000))
 	rows = frappe.get_list(
 		DOCTYPE, fields=["name", "source_title", "source_title_zh", "platform", "market", "source_product_id", "product_category",
-			"shopify_category_id", "captured_at", "push_status"],
+			"shopify_category_id", "captured_at", "push_status", "image_groups"],
 		filters=filters, or_filters=or_filters, limit_start=(page - 1) * 30, limit_page_length=31,
-		order_by="captured_at desc, name desc",
+		order_by="creation desc, name desc",
 	)
-	for row in rows:
+	page_rows = rows[:30]
+	first_images, files = {}, {}
+	if page_rows:
+		for file in frappe.get_all("File", filters={
+			"attached_to_doctype": DOCTYPE, "attached_to_name": ["in", [row.name for row in page_rows]],
+			"is_folder": 0, "is_private": 1, "file_url": ["like", "/private/files/%"],
+		}, fields=["name", "attached_to_name", "file_url"], order_by="creation asc, name asc"):
+			files[file.name] = file
+			first_images.setdefault(file.attached_to_name, file.file_url)
+	for row in page_rows:
+		main = (frappe.parse_json(row.pop("image_groups") or "{}").get("main") or [])
+		row.thumbnail = next((files[name].file_url for name in main
+			if name in files and files[name].attached_to_name == row.name), None)
+		if not row.thumbnail and row.platform != MANUAL_PLATFORM:
+			row.thumbnail = first_images.get(row.name)
 		if row.shopify_category_id:
 			row.product_category = category_paths("zh-CN").get(row.shopify_category_id, row.product_category)
-	return {"rows": rows[:30], "more": len(rows) > 30, "page": page}
+	return {"rows": page_rows, "more": len(rows) > 30, "page": page}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -370,9 +401,11 @@ def get_capture(name):
 		"source_price", "source_currency", "publish_title", "publish_sku", "publish_price",
 		"publish_description", "push_status", "push_message", "product_category", "shopify_category_id",
 		"shopify_collection_id", "shopify_collection_title", "shopify_collection_store", "collection_title_zh",
-		"description_zh", "description_en", "natural_language",
+		"description_zh", "description_en", "natural_language", "seo_title", "seo_description", "seo_handle",
 	)
 	record = {field: doc.get(field) for field in fields}
+	record["shopify_locked"] = bool(active_shopify_links(doc))
+	record["can_delete"] = capture_can_delete(doc) and doc.has_permission("delete")
 	if doc.shopify_category_id:
 		record["product_category"] = category_paths("zh-CN").get(doc.shopify_category_id, doc.product_category)
 	if doc.push_status in PUSH_BUSY and not push_active(doc):
@@ -384,9 +417,19 @@ def get_capture(name):
 		group: [images[file_name] for file_name in group_items if file_name in images]
 		for group, group_items in image_groups.items()
 	}, "stores": shopify_stores(), "shopify": {
-		store: {"product_id": value.get("product_id"), "admin_url": value.get("admin_url")}
+		store: {"product_id": value.get("product_id"), "admin_url": value.get("admin_url"),
+			"deleted_at": value.get("deleted_at"), "domain": value.get("domain")}
 		for store, value in json.loads(doc.shopify_state or "{}").items()
 	}}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_capture(name, modified):
+	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+	doc.check_permission("delete")
+	if not modified or get_datetime(modified) != get_datetime(doc.modified):
+		frappe.throw("商品已更新，请重新打开后再删除。", frappe.TimestampMismatchError)
+	doc.delete()
 
 
 @frappe.whitelist(methods=["GET"])
@@ -394,11 +437,17 @@ def get_ai_prompt(sections=0):
 	frappe.has_permission(DOCTYPE, "read", throw=True)
 	saved = defaults.get_defaults_for(frappe.session.user)
 	prompts = {field: saved.get(key) or "" for field, key in AI_PROMPT_KEYS.items()}
+	prompts["instructions"] = saved.get(AI_INSTRUCTIONS_KEY)
+	if prompts["instructions"] is None:
+		prompts["instructions"] = "\n\n".join(
+			f"## {label}\n{prompts[field].strip()}" for field, label in
+			(("product_quantity", "商品资料"), ("sku_details", "SKU 明细")) if prompts[field].strip()
+		)
 	return prompts if cint(sections) else prompts["sku_details"]
 
 
 @frappe.whitelist(methods=["POST"])
-def save_ai_prompt(prompt=None, product_quantity=None, sku_details=None):
+def save_ai_prompt(prompt=None, product_quantity=None, sku_details=None, instructions=None):
 	frappe.has_permission(DOCTYPE, "read", throw=True)
 	prompts = {
 		field: str(value)
@@ -407,8 +456,60 @@ def save_ai_prompt(prompt=None, product_quantity=None, sku_details=None):
 	}
 	if any(len(value) > MAX_AI_PROMPT_LENGTH for value in prompts.values()):
 		frappe.throw(f"每项提示词最多可以保存 {MAX_AI_PROMPT_LENGTH} 个字符。")
+	if instructions is not None:
+		if not isinstance(instructions, str) or len(instructions) > MAX_AI_PROMPT_LENGTH * 2:
+			frappe.throw(f"提示词最多可以保存 {MAX_AI_PROMPT_LENGTH * 2} 个字符。")
+		defaults.set_user_default(AI_INSTRUCTIONS_KEY, instructions)
 	for field, value in prompts.items():
 		defaults.set_user_default(AI_PROMPT_KEYS[field], value if value.strip() else None)
+
+
+@frappe.whitelist(methods=["POST"])
+def generate_ai_content(model, prompt, image_urls):
+	from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import (
+		TeamorouterRequestError, _get_teamorouter_config, _teamorouter_json,
+	)
+
+	if not (frappe.has_permission(DOCTYPE, "create") or frappe.has_permission(DOCTYPE, "write")):
+		frappe.throw("无权填写商品资料。", frappe.PermissionError)
+	config_id, _, model_name = str(model or "").partition(":")
+	if not config_id or not re.fullmatch(r"[a-zA-Z0-9_.:/-]{1,128}", model_name):
+		frappe.throw("请选择有效的 AI 模型。")
+	key, base_url, _ = _get_teamorouter_config(config_id)
+	prompt = str(prompt or "").strip()
+	if not prompt or len(prompt) > 120000:
+		frappe.throw("商品提示词为空或过长。")
+	urls = frappe.parse_json(image_urls)
+	if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_SKUS + 3 or any(
+		not isinstance(url, str) or not re.fullmatch(r"https://cdn\.shopify\.com/[^\s<>\"']{1,1000}", url)
+		for url in urls
+	):
+		frappe.throw("请先上传 Shopify 临时图片。")
+	content = [{"type": "text", "text": prompt}]
+	for url in dict.fromkeys(urls):
+		content.extend((
+			{"type": "text", "text": f"图片链接：{url}"},
+			{"type": "image_url", "image_url": {"url": url}},
+		))
+	try:
+		response = _teamorouter_json("POST", f"{base_url}/chat/completions", key, allow_redirects=False, json={
+			"model": model_name, "messages": [{"role": "user", "content": content}],
+			"response_format": {"type": "json_object"}, "max_tokens": 16384, "stream": False,
+		})
+	except TeamorouterRequestError as error:
+		frappe.throw(str(error))
+	choices = response.get("choices") or []
+	answer = (choices[0].get("message") or {}).get("content") if choices else None
+	if not isinstance(answer, str):
+		frappe.throw("AI 没有返回商品内容，请检查所选模型是否支持识图。")
+	try:
+		answer = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", answer.strip())
+		result = json.loads(answer)
+	except ValueError:
+		frappe.throw("AI 返回的内容不是有效的 JSON，请重试。")
+	if not isinstance(result, dict):
+		frappe.throw("AI 返回的内容格式不正确，请重试。")
+	return result
 
 
 @frappe.whitelist(methods=["GET"])
@@ -441,12 +542,30 @@ def push_active(doc):
 		and get_datetime(doc.push_requested_at) > now_datetime() - PUSH_STALE_AFTER)
 
 
+def active_shopify_links(doc):
+	return {store: link for store, link in json.loads(doc.shopify_state or "{}").items()
+		if link.get("product_id") and not link.get("deleted_at")}
+
+
+def capture_can_delete(doc):
+	if push_active(doc) or doc.push_status == "成功":
+		return False
+	return not any(link.get("product_id") or link.get("previous_product_ids")
+		for link in json.loads(doc.shopify_state or "{}").values())
+
+
+def require_editable_capture(doc):
+	if push_active(doc):
+		frappe.throw("这款商品正在推送，请等候结果。")
+	if active_shopify_links(doc):
+		frappe.throw("商品已推送，请在 Shopify 编辑。确认已绑定商品删除后，才能在 ERPNext 编辑或重新推送。")
+
+
 @frappe.whitelist(methods=["POST"])
 def save_draft(name, modified, title, description=None, sku=None, price=None):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
-	if push_active(doc):
-		frappe.throw("这条记录正在推送，请等候结果。")
+	require_editable_capture(doc)
 	if get_datetime(modified) != get_datetime(doc.modified):
 		frappe.throw("记录已更新，请刷新后再编辑。", frappe.TimestampMismatchError)
 	title = _text(title, 140)
