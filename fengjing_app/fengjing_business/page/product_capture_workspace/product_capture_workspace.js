@@ -520,10 +520,11 @@ class ProductCaptureWorkspace {
 		this.markDirty(editor);
 	}
 
-	aiCollections(store) {
-		const rows = this.collectionChoices.get(store)?.rows;
-		return rows ? Promise.resolve({ message: rows }) :
-			frappe.call({ method: this.shopifyApi + "list_collections", type: "GET", args: { store } });
+	async aiCollections(store) {
+		const result = await frappe.call({ method: this.shopifyApi + "list_collections", type: "GET", args: { store } });
+		this.collectionChoices.set(store, { rows: result.message });
+		this.renderCollectionChoices();
+		return result;
 	}
 
 	async findAiCategories(text, selected = "") {
@@ -568,6 +569,11 @@ class ProductCaptureWorkspace {
 				"## Shopify 类目",
 				"- " + categoryRule,
 				"- 在 category_search_terms 中返回最多 6 个中英文商品搜索词，供 ERPNext 查找或复核类目。",
+			].join("\n"),
+			[
+				"## Shopify 产品系列",
+				"- 优先选择用途相符的现有系列，返回 action=select 和原始系列 ID。忽略「主页」之类的通用陈列系列。",
+				"- 只有没有合适的现有系列时才返回 action=create。用能归纳多款同用途商品的简短英文名称和对应中文，不用单品名称、尺寸或某个 SKU 命名。",
 			].join("\n"),
 			[
 				"## 返回格式",
@@ -754,7 +760,7 @@ class ProductCaptureWorkspace {
 				options.push(new Option(fields.collection_title.value || selected, selected));
 			}
 			if (pending) {
-				const option = new Option(`${pending}（AI 建议新建）`, "pending");
+				const option = new Option(`${pending}（推送时查找或创建）`, "pending");
 				option.disabled = true;
 				options.push(option);
 			}
@@ -1405,6 +1411,16 @@ class ProductCaptureWorkspace {
 	}
 
 	patchStatus(message) {
+		const record = this.data.record;
+		const detail = this.root.find("[data-detail]");
+		const fields = detail.find("[data-manual]")[0]?.elements;
+		if (fields && message.record.shopify_collection_id && record.shopify_collection_id !== message.record.shopify_collection_id) {
+			record.shopify_collection_id = fields.collection_id.value = message.record.shopify_collection_id;
+			record.shopify_collection_title = fields.collection_title.value = message.record.shopify_collection_title;
+			record.shopify_collection_store = fields.collection_store.value = message.record.shopify_collection_store;
+			this.collectionChoices.delete(record.shopify_collection_store);
+			this.loadCollections();
+		}
 		this.data.record.push_status = message.record.push_status;
 		this.data.record.push_message = message.record.push_message;
 		this.data.record.shopify_locked = message.record.shopify_locked;

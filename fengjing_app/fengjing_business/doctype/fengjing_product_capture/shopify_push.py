@@ -6,6 +6,7 @@ import mimetypes
 import re
 import time
 from urllib.parse import urlsplit
+from unicodedata import normalize
 from uuid import uuid4
 
 import frappe
@@ -157,6 +158,39 @@ class ShopifyClient:
 				"mutation($product: ProductUpdateInput!) { productUpdate(product: $product) { userErrors { message } } }",
 				{"product": {"id": product_id, "collectionsToJoin": [collection_id]}}, "productUpdate",
 			)
+
+	def collections(self):
+		cursor = None
+		while True:
+			page = self.graphql(
+				"query($cursor: String) { collections(first: 100, after: $cursor, sortKey: TITLE) { "
+				"nodes { id title ruleSet { appliedDisjunctively } } pageInfo { hasNextPage endCursor } } }",
+				{"cursor": cursor}, "collections",
+			)
+			yield from page["nodes"]
+			if not page["pageInfo"]["hasNextPage"]:
+				return
+			cursor = page["pageInfo"]["endCursor"]
+
+	def ensure_manual_collection(self, title):
+		key = _collection_title_key(title)
+		lock = hashlib.sha256(f"{self.domain}:{key}".encode()).hexdigest()
+		cache = frappe.cache
+		with cache.lock(cache.make_key(f"shopify-collection:{lock}"), timeout=120, blocking_timeout=35):
+			matches = [row for row in self.collections() if _collection_title_key(row["title"]) == key]
+			if matches:
+				manual = [row for row in matches if row["ruleSet"] is None]
+				if len(manual) == 1:
+					return manual[0]
+				raise ShopifyPushError("找到了同名自动系列或多个同名系列，请核对目标系列。")
+			result = self.graphql(
+				"mutation($input: CollectionInput!) { collectionCreate(input: $input) { "
+				"collection { id title } userErrors { message } } }",
+				{"input": {"title": " ".join(title.split())}}, "collectionCreate",
+			)
+			if not result or not result.get("collection"):
+				raise ShopifyPushError("Shopify 未返回新建的产品系列。")
+			return result["collection"]
 
 	def set_draft_handle(self, product_id, handle):
 		self.graphql(
@@ -402,22 +436,15 @@ def find_ai_category_candidates(text="", selected=None):
 def list_collections(store):
 	frappe.has_permission(DOCTYPE, "read", throw=True)
 	configured_store = _store(store)
-	collections = []
-	cursor = None
 	with requests.Session() as session:
 		session.trust_env = False
 		client = ShopifyClient(session, configured_store)
-		while True:
-			page = client.graphql(
-				"query($cursor: String) { collections(first: 100, after: $cursor, sortKey: TITLE) { "
-				"nodes { id title ruleSet { appliedDisjunctively } } pageInfo { hasNextPage endCursor } } }",
-				{"cursor": cursor}, "collections",
-			)
-			collections.extend({"id": row["id"], "title": row["title"], "automatic": row["ruleSet"] is not None}
-				for row in page["nodes"])
-			if not page["pageInfo"]["hasNextPage"]:
-				return collections
-			cursor = page["pageInfo"]["endCursor"]
+		return [{"id": row["id"], "title": row["title"], "automatic": row["ruleSet"] is not None}
+			for row in client.collections()]
+
+
+def _collection_title_key(title):
+	return " ".join(normalize("NFKC", title).casefold().split())
 
 
 @frappe.whitelist(methods=["POST"])
@@ -570,6 +597,12 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		existing = client.product({"handle": handle})
 		if existing and (not current or existing["id"] != current["id"]):
 			raise ShopifyPushError("这个 URL 名称已被其他 Shopify 商品使用，请更换名称后再推送。")
+	collection = None
+	if doc.shopify_collection_store == store:
+		if doc.shopify_collection_id:
+			collection = {"id": doc.shopify_collection_id, "title": doc.shopify_collection_title}
+		elif (doc.shopify_collection_title or "").strip():
+			collection = client.ensure_manual_collection(doc.shopify_collection_title)
 	variants = _variant_inputs(rows, current, linked)
 	groups = json.loads(doc.image_groups or "{}")
 	main_images = image_ids
@@ -594,10 +627,18 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		values["seo"] = seo
 	if not current:
 		values.update(handle=identifier["handle"], status="DRAFT")
+		if collection:
+			values["collections"] = [collection["id"]]
 	product = client.put_product({"id": current["id"]} if current else identifier, values,
 		"id variants(first: 100) { nodes { id sku } }")
 	remote_by_sku = {item["sku"]: item["id"] for item in product["variants"]["nodes"]}
 	product_id = product["id"]
+	if collection and current:
+		client.join_collection(product_id, collection["id"])
+	if collection:
+		frappe.db.set_value(DOCTYPE, doc.name, {
+			"shopify_collection_id": collection["id"], "shopify_collection_title": collection["title"],
+		}, update_modified=False)
 	stock = linked.get("stock", {})
 	state[store] = {"domain": client.domain, "product_id": product_id,
 		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
@@ -607,8 +648,6 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	_state(doc, state)
 	if any(row["sku"] not in remote_by_sku for row in rows):
 		raise ShopifyPushError("Shopify 已创建商品，但返回的 SKU 不完整，请到 Shopify 后台检查。")
-	if doc.shopify_collection_id and doc.shopify_collection_store == store:
-		client.join_collection(product_id, doc.shopify_collection_id)
 	gallery = list(dict.fromkeys([*main_images, *(name for images in sku_images.values() for name in images)]))
 	client.link_images(product, [remote_files[name]["id"] for name in gallery])
 	variant_media = [{"id": remote_by_sku[row["sku"]], "mediaId": remote_files[sku_images[row["id"]][0]]["id"]}
