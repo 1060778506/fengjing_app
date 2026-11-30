@@ -196,6 +196,9 @@ class ProductCaptureWorkspace {
 			this.refresh(true);
 		}, "refresh");
 		this.draftsReady = this.restoreWorkbenchDrafts();
+		frappe.realtime.on("fengjing_b2b_capture", ({ name }) => {
+			if (this.root[0]?.isConnected) void this.receiveB2BCapture(name);
+		});
 		window.addEventListener("beforeunload", event => {
 			if ([...this.drafts.values()].some(draft => !draft.removing && draft.savedRevision !== draft.revision)) {
 				event.preventDefault();
@@ -397,8 +400,10 @@ class ProductCaptureWorkspace {
 		this.working = true;
 		this.updateButtons();
 		const button = this.root.find("[data-ai-prepare]");
+		const groupLease = this.holdDraftGroup(this.processingDraftGroup);
 		let succeeded = 0;
 		try {
+			await groupLease?.ready;
 			let removed = 0;
 			for (const editor of editors) {
 				const empty = this.skuAiInputs(editor).filter(sku => !sku.image && !sku.natural_language);
@@ -480,6 +485,7 @@ class ProductCaptureWorkspace {
 		} catch {
 			frappe.show_alert({ message: "提示词或产品系列读取失败，请重试。", indicator: "orange" });
 		} finally {
+			await groupLease?.release();
 			button.text("AI填写");
 			this.processingDraftGroup = null;
 			this.fillingProducts = false;
@@ -824,6 +830,7 @@ class ProductCaptureWorkspace {
 	}
 
 	refresh(force = false) {
+		void this.refreshWorkbenchCaptures();
 		if (force) this.collectionChoices.clear();
 		this.optionsRequest = this.loadOptions();
 		this.loadList();
@@ -954,6 +961,70 @@ class ProductCaptureWorkspace {
 		this.patchStatus(this.data);
 	}
 
+
+	trackActiveDraftGroup(group) {
+		this.activeGroupSync = (this.activeGroupSync || Promise.resolve()).catch(() => {})
+			.then(() => frappe.xcall(this.api + "set_capture_workbench_state", { group, action: "active" }));
+		this.activeGroupSync.catch(error => console.warn("商品组同步失败", error));
+	}
+
+	holdDraftGroup(group) {
+		if (!group) return null;
+		const token = crypto.randomUUID().replaceAll("-", "");
+		const send = action => frappe.xcall(this.api + "set_capture_workbench_state", { group, action, token });
+		const ready = Promise.resolve(this.activeGroupSync).catch(() => {}).then(() => send("busy"));
+		let pending = ready;
+		const timer = setInterval(() => {
+			pending = pending.catch(() => {}).then(() => send("busy"));
+			pending.catch(error => console.warn("商品组任务续期失败", error));
+		}, 60000);
+		return {
+			ready,
+			async release() {
+				clearInterval(timer);
+				await pending.catch(() => {});
+				await send("idle").catch(error => console.warn("商品组任务释放失败", error));
+			},
+		};
+	}
+
+	mergeWorkbenchCaptures(items) {
+		const known = new Set([...this.drafts.values()].map(draft => draft.record?.name).filter(Boolean));
+		let first;
+		for (const item of items || []) {
+			const record = item?.record;
+			if (!record?.workbench_draft || !record.draft_group || known.has(record.name)) continue;
+			const draft = this.addWorkbenchDraft(record.draft_group, item, record.name);
+			known.add(record.name);
+			draft.editor.prop("hidden", this.activeDraftGroup !== draft.group);
+			first ||= draft;
+		}
+		if (first && !this.working && !this.redrawLocked && this.activeDraft === null && !this.selected) {
+			this.showDrafts(first.editor);
+		}
+		if (first) this.updateButtons();
+	}
+
+	async receiveB2BCapture(name) {
+		try {
+			await this.draftsReady;
+			const item = await frappe.xcall(this.api + "get_capture", { name });
+			this.mergeWorkbenchCaptures([item]);
+		} catch (error) {
+			console.warn("读取新采集商品失败", error);
+		}
+	}
+
+	async refreshWorkbenchCaptures() {
+		try {
+			await this.draftsReady;
+			const items = await frappe.xcall(this.api + "list_workbench_drafts");
+			this.mergeWorkbenchCaptures(items);
+		} catch (error) {
+			console.warn("刷新工作台草稿失败", error);
+		}
+	}
+
 	groupEditors(group) {
 		return this.root.find("[data-product-draft]").get().filter(card =>
 			this.drafts.get(Number(card.dataset.productDraft))?.group === group).map(card => $(card));
@@ -1068,7 +1139,11 @@ class ProductCaptureWorkspace {
 
 	activateEditor(editor) {
 		this.activeDraft = Number(editor.data("productDraft")) || null;
-		if (this.activeDraft) this.activeDraftGroup = this.drafts.get(this.activeDraft).group;
+		if (this.activeDraft) {
+			const group = this.drafts.get(this.activeDraft).group;
+			if (group !== this.activeDraftGroup) this.trackActiveDraftGroup(group);
+			this.activeDraftGroup = group;
+		}
 		this.root.find("[data-product-draft]").each((_, card) => {
 			card.hidden = this.drafts.get(Number(card.dataset.productDraft))?.group !== this.activeDraftGroup;
 		});
@@ -1444,6 +1519,13 @@ class ProductCaptureWorkspace {
 				lockRedraw: locked => {
 					this.redrawLocked = locked;
 					this.processingDraftGroup = locked ? productGroup : null;
+					if (locked) {
+						this.redrawGroupLease ||= this.holdDraftGroup(productGroup);
+						this.redrawGroupLease?.ready.catch(() => {});
+					} else {
+						void this.redrawGroupLease?.release();
+						this.redrawGroupLease = null;
+					}
 					this.updateButtons();
 				},
 				focusBack: () => {
@@ -1459,6 +1541,7 @@ class ProductCaptureWorkspace {
 	}
 
 	async redrawDraftImage({ image }, options) {
+		await this.redrawGroupLease?.ready;
 		const api = "/api/method/" + this.api.replace(/fengjing_product_capture\.$/, "image_redraw.");
 		const payload = new FormData();
 		const store = this.root.find("[data-store]").val();
@@ -1467,6 +1550,7 @@ class ProductCaptureWorkspace {
 		for (const [key, value] of Object.entries(options)) payload.set(key, value);
 		payload.set("store", store);
 		payload.set("images", file);
+		if (this.processingDraftGroup) payload.set("group", this.processingDraftGroup);
 		const started = await fetch(api + "start_redraw", {
 			method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: payload,
 			signal: AbortSignal.timeout(90000),

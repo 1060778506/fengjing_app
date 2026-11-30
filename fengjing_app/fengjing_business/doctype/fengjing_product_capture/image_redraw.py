@@ -14,7 +14,7 @@ from PIL import Image, ImageOps
 from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import (
 	CONFIG_DOCTYPE, TeamorouterRequestError, _get_teamorouter_config, _teamorouter_json,
 )
-from .fengjing_product_capture import DOCTYPE, _uploaded_images
+from .fengjing_product_capture import DOCTYPE, _uploaded_images, hold_workbench_group
 from .shopify_push import ShopifyClient, ShopifyPushError, _store
 
 
@@ -73,7 +73,7 @@ def _provider_row(model):
 
 
 @frappe.whitelist(methods=["POST"])
-def start_redraw(model, prompt, width, height, store):
+def start_redraw(model, prompt, width, height, store, group=None):
 	frappe.has_permission(DOCTYPE, "create", throw=True)
 	_store(store)
 	model = str(model or "").strip()
@@ -89,14 +89,18 @@ def start_redraw(model, prompt, width, height, store):
 	source, _, suffix = _uploaded_images(uploads)[0]
 	task = uuid4().hex
 	state = {"owner": frappe.session.user, "status": "queued", "created": time.time()}
-	_set(task, "state", state)
-	_set(task, "source", (source, suffix))
+	if group:
+		hold_workbench_group(group, task)
+		state["group"] = group
 	try:
+		_set(task, "state", state)
+		_set(task, "source", (source, suffix))
 		frappe.enqueue(run_redraw, queue="long", timeout=REDRAW_TIMEOUT, job_id=f"product-redraw-{task}",
 		               task=task, row_name=row_name, model=model, prompt=prompt, width=width, height=height, kind=kind,
 		               store=store)
 	except Exception:
 		frappe.cache.delete_value([_key(task, "source"), _key(task, "state")])
+		_release_group(state, task)
 		raise
 	return {"task": task}
 
@@ -210,6 +214,14 @@ def _delete_redraw_source(client, filename, file_id):
 	return SHOPIFY_CLEANUP_WARNING
 
 
+def _release_group(state, task):
+	if state.get("group"):
+		try:
+			hold_workbench_group(state["group"], task, owner=state["owner"], release=True)
+		except Exception:
+			frappe.log_error(title="AI 绘图商品组释放失败")
+
+
 def run_redraw(task, row_name, model, prompt, width, height, kind, store):
 	state = _get(task, "state")
 	if not state:
@@ -254,5 +266,8 @@ def run_redraw(task, row_name, model, prompt, width, height, kind, store):
 			final["warning"] = warning
 			if final["status"] == "failed":
 				final["error"] = f"{final['error']} {warning}"
-		_set(task, "state", {**state, **final})
-		frappe.cache.delete_value(_key(task, "source"))
+		try:
+			_set(task, "state", {**state, **final})
+			frappe.cache.delete_value(_key(task, "source"))
+		finally:
+			_release_group(state, task)

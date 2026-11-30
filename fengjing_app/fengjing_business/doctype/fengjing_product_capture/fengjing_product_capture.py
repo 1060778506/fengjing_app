@@ -2,6 +2,8 @@ import hashlib
 import io
 import json
 import re
+import time
+from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
@@ -214,6 +216,215 @@ def _sku_rows(rows, doc):
 		)
 		normalized.append(entry)
 	return normalized
+
+
+B2B_JSON_LIMIT = 5 * 1024 * 1024
+WORKBENCH_LEASE_SECONDS = 1800
+WORKBENCH_STATE_SECONDS = 86400
+B2B_IMPORTED_EVENT = "fengjing_b2b_capture"
+
+
+@contextmanager
+def _workbench_state(owner):
+	key = f"fengjing-capture-workbench:{owner}"
+	with frappe.cache.lock(frappe.cache.make_key(key + ":lock"), timeout=15, blocking_timeout=5):
+		state = frappe.cache.get_value(key, use_local_cache=False) or {}
+		now = time.time()
+		busy = state.setdefault("busy", {})
+		for group, leases in list(busy.items()):
+			remaining = {token: expires for token, expires in leases.items() if expires > now}
+			if remaining:
+				busy[group] = remaining
+			else:
+				del busy[group]
+		yield state
+		frappe.cache.set_value(key, state, expires_in_sec=WORKBENCH_STATE_SECONDS)
+
+
+def hold_workbench_group(group, token, *, owner=None, release=False):
+	if not DRAFT_KEY.fullmatch(str(group or "")) or not DRAFT_KEY.fullmatch(str(token or "")):
+		frappe.throw("商品组或任务标识无效。")
+	with _workbench_state(owner or frappe.session.user) as state:
+		if release:
+			leases = state["busy"].get(group, {})
+			leases.pop(token, None)
+			if not leases:
+				state["busy"].pop(group, None)
+		else:
+			state["busy"].setdefault(group, {})[token] = time.time() + WORKBENCH_LEASE_SECONDS
+
+
+@frappe.whitelist(methods=["POST"])
+def set_capture_workbench_state(group, action, token=None):
+	frappe.has_permission(DOCTYPE, "write", throw=True)
+	if not DRAFT_KEY.fullmatch(str(group or "")):
+		frappe.throw("商品组标识无效。")
+	if action == "active":
+		with _workbench_state(frappe.session.user) as state:
+			state["active"] = group
+	elif action in {"busy", "idle"}:
+		hold_workbench_group(group, token, release=action == "idle")
+	else:
+		frappe.throw("不支持的商品组操作。")
+
+
+def _b2b_sku_id(name, index):
+	return hashlib.sha256(f"{name}:{index}".encode()).hexdigest()[:32]
+
+
+def _b2b_price(row, amazon):
+	value = row.get("foreignRegularPrice") if amazon else row.get("price")
+	value = re.sub(r"^(?:US\$|USD|CNY|RMB|[￥¥$])\s*", "", str(value or "").strip(), flags=re.I)
+	if not re.fullmatch(r"(?:\d{1,12}|\d{1,3}(?:,\d{3}){1,3})(?:\.\d{1,4})?", value):
+		return ""
+	number = Decimal(value.replace(",", ""))
+	return format(number, "f") if number < 10**12 else ""
+
+
+def _b2b_image_plan(data, name):
+	def urls(values):
+		if not isinstance(values, list):
+			frappe.throw("商品图片字段必须是列表。")
+		return list(dict.fromkeys(url for value in values if (url := _url(value))))
+
+	skus = data.get("skus", [])
+	if not isinstance(skus, list) or len(skus) > MAX_SKUS or any(not isinstance(row, dict) for row in skus):
+		frappe.throw(f"SKU 资料无效，一个商品最多支持 {MAX_SKUS} 个 SKU。")
+	groups = {"main": urls(data.get("mainImages", [])), "detail": urls(data.get("detailImages", []))}
+	for index, row in enumerate(skus):
+		image_url = _url(row.get("image"))
+		if image_url:
+			groups[f"sku_{_b2b_sku_id(name, index)}"] = [image_url]
+	return groups
+
+
+def _b2b_document(name, *, for_update=False):
+	if not re.fullmatch(r"[0-9a-f]{64}", str(name or "")):
+		frappe.throw("采集编号有误。")
+	doc = frappe.get_doc(DOCTYPE, name, for_update=for_update)
+	doc.check_permission("write")
+	if doc.owner != frappe.session.user or not doc.raw_json or doc.platform != MANUAL_PLATFORM:
+		frappe.throw("只能处理自己上传的商品。", frappe.PermissionError)
+	data = frappe.parse_json(doc.raw_json)
+	if not isinstance(data, dict) or data.get("captureMode") != "b2b":
+		frappe.throw("记录不是 B2B 采集。")
+	return doc, data
+
+
+def _b2b_progress(doc, data):
+	plan = _b2b_image_plan(data, doc.name)
+	current = frappe.parse_json(doc.image_groups or "{}")
+	return {
+		"name": doc.name,
+		"complete": not doc.workbench_draft or bool(doc.draft_group),
+		"max_file_size": get_max_file_size(),
+		"pending": [
+			{"group": group, "index": index, "url": url}
+			for group, urls in plan.items()
+			for index, url in enumerate(urls)
+			if index >= len(current.get(group, []))
+		],
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def begin_b2b_capture(capture_id, product):
+	frappe.has_permission(DOCTYPE, "create", throw=True)
+	if not DRAFT_KEY.fullmatch(str(capture_id or "")):
+		frappe.throw("采集任务编号无效。")
+	data = frappe.parse_json(product)
+	if not isinstance(data, dict) or data.get("captureMode") != "b2b":
+		frappe.throw("此接口仅接收 B2B 商品。")
+	if data.get("siteKey") not in {"taobao", "tmall", "1688", "pdd", "pddPifa", "amazon"}:
+		frappe.throw("不支持这个商品来源。")
+	raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+	if len(raw.encode()) > B2B_JSON_LIMIT:
+		frappe.throw("商品采集 JSON 最大为 5 MB。")
+	owner = frappe.session.user
+	name = hashlib.sha256(f"b2b:{owner}:{capture_id}".encode()).hexdigest()
+	if frappe.db.exists(DOCTYPE, name):
+		doc, stored = _b2b_document(name)
+		return _b2b_progress(doc, stored)
+
+	plan = _b2b_image_plan(data, name)
+	amazon = data["siteKey"] == "amazon"
+	rows = [
+		{
+			"id": _b2b_sku_id(name, index),
+			"natural_language": _text(row.get("name"), MAX_SKU_DESCRIPTION),
+			"price": _b2b_price(row, amazon),
+		}
+		for index, row in enumerate(data.get("skus", []))
+	]
+	source_price = next((row["price"] for row in rows if row["price"]), "")
+	title = _text(data.get("title"), 50000)
+	doc = frappe.new_doc(DOCTYPE)
+	doc.update({
+		"identity_key": name,
+		"platform": MANUAL_PLATFORM,
+		"market": _text(data.get("siteLabel") or data["siteKey"], 30),
+		"source_product_id": _text(data.get("sourceProductId") or capture_id, 100),
+		"source_title": _text(title, 140) or UNTITLED_DRAFT,
+		"source_url": _url(data.get("url")),
+		"source_price": source_price or None,
+		"source_currency": "USD" if amazon else "CNY",
+		"captured_at": now_datetime(),
+		"raw_json": raw,
+		"workbench_draft": 1,
+		"natural_language": title,
+		"image_groups": json.dumps({group: [] for group in plan}),
+	})
+	doc.sku_rows = json.dumps(_sku_rows(rows, doc), ensure_ascii=False)
+	frappe.db.savepoint("b2b_capture_insert")
+	try:
+		doc.image_folder = _folder(_folder("Home", FOLDER_ROOT), f"B2B-{name[:24]}")
+		doc.insert()
+	except frappe.DuplicateEntryError:
+		frappe.db.rollback(save_point="b2b_capture_insert")
+		doc, data = _b2b_document(name, for_update=True)
+	return _b2b_progress(doc, data)
+
+
+@frappe.whitelist(methods=["POST"])
+def upload_b2b_capture_image(name, group, index):
+	doc, data = _b2b_document(name, for_update=True)
+	index = cint(index, default=-1)
+	plan = _b2b_image_plan(data, doc.name)
+	if group not in plan or not 0 <= index < len(plan[group]):
+		frappe.throw("图片分组或位置无效。")
+	groups = frappe.parse_json(doc.image_groups or "{}")
+	slots = groups.setdefault(group, [])
+	if index < len(slots):
+		return {"name": slots[index]}
+	if not doc.workbench_draft or doc.draft_group or index != len(slots):
+		frappe.throw("请按顺序上传图片，或重新读取图片进度。")
+
+	files = frappe.request.files.getlist("image")
+	if len(files) != 1:
+		frappe.throw("请选择一张图片。")
+	content, digest, suffix = _uploaded_images(files)[0]
+	existing = next((row.name for row in _images(doc.name) if row.content_hash == digest), None)
+	file_name = existing or _insert_image(doc, content, digest, suffix).name
+	slots.append(file_name)
+	doc.image_groups = json.dumps(groups)
+	doc.save()
+	return {"name": file_name}
+
+
+@frappe.whitelist(methods=["POST"])
+def finish_b2b_capture(name):
+	doc, data = _b2b_document(name, for_update=True)
+	if doc.workbench_draft and not doc.draft_group:
+		if _b2b_progress(doc, data)["pending"]:
+			frappe.throw("还有图片尚未上传。")
+		with _workbench_state(doc.owner) as state:
+			group = state.get("active")
+			if not group or state["busy"].get(group):
+				group = uuid4().hex
+			doc.draft_group = state["active"] = group
+			doc.save()
+		frappe.publish_realtime(B2B_IMPORTED_EVENT, {"name": doc.name}, user=doc.owner, after_commit=True)
+	return {"name": doc.name, "group": doc.draft_group}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -488,7 +699,7 @@ def _saved_manual_product(doc, image_slots=None):
 
 @frappe.whitelist(methods=["GET"])
 def list_workbench_drafts():
-	names = frappe.get_list(DOCTYPE, filters={"owner": frappe.session.user, "workbench_draft": 1},
+	names = frappe.get_list(DOCTYPE, filters={"owner": frappe.session.user, "workbench_draft": 1, "draft_group": ["is", "set"]},
 		pluck="name", order_by="creation asc, name asc", limit_page_length=0)
 	return [_capture_data(frappe.get_doc(DOCTYPE, name)) for name in names]
 
