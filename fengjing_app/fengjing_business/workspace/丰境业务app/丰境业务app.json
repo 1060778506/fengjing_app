@@ -1266,10 +1266,20 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "商品采集",
-   "link_count": 2,
+   "link_count": 3,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "商品采集工作台设置",
+   "link_count": 0,
+   "link_to": "Fengjing Product Capture Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
   },
   {
    "hidden": 0,
@@ -1292,7 +1302,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-11-29 12:25:04.973440",
+ "modified": "2026-11-30 22:12:43.945815",
  "modified_by": "Administrator",
  "module": "Fengjing Business",
  "name": "丰境业务APP",

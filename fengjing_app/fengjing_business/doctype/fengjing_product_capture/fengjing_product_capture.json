@@ -30,6 +30,31 @@
    "read_only": 1
   },
   {
+   "fieldname": "workbench_draft",
+   "label": "工作台草稿",
+   "fieldtype": "Check",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "draft_group",
+   "label": "商品组",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "draft_image_edits",
+   "label": "草稿图片编辑记录",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "platform",
    "label": "来源平台",
    "fieldtype": "Data",
@@ -276,6 +301,9 @@
  ],
  "field_order": [
   "identity_key",
+  "workbench_draft",
+  "draft_group",
+  "draft_image_edits",
   "platform",
   "market",
   "source_product_id",

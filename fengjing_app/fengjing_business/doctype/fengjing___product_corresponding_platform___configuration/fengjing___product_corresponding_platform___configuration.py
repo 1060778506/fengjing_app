@@ -45,17 +45,17 @@ def _get_teamorouter_config(row_name):
     return key, "https://api.teamorouter.ai/v1", row
 
 
-def _teamorouter_json(method, url, key, **kwargs):
+def _teamorouter_json(method, url, key, *, request_timeout=None, **kwargs):
     try:
         response = requests.request(
             method,
             url,
             headers={"Authorization": f"Bearer {key}"},
-            timeout=(10, 180) if method == "POST" else (10, 20),
+            timeout=request_timeout or ((10, 180) if method == "POST" else (10, 20)),
             **kwargs,
         )
     except requests.Timeout as exc:
-        wait = "3 分钟" if method == "POST" else "20 秒"
+        wait = f"{request_timeout[1]} 秒" if request_timeout else ("3 分钟" if method == "POST" else "20 秒")
         raise TeamorouterRequestError(
             f"Teamorouter 在{wait}内没有返回结果，请稍后重试或选择响应更快的模型。"
         ) from exc

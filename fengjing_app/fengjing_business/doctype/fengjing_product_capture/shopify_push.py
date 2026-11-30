@@ -692,6 +692,8 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 def queue_push(name, store, image_ids, modified, location=""):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
+	if doc.workbench_draft:
+		frappe.throw("请先保存工作台草稿，再推送到 Shopify。")
 	shop = _store(store)
 	if get_datetime(modified) != get_datetime(doc.modified):
 		frappe.throw("记录已更新，请刷新后再推送。", frappe.TimestampMismatchError)

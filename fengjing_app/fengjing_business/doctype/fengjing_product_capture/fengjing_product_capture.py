@@ -15,6 +15,14 @@ from frappe.utils.background_jobs import is_job_enqueued
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
+from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
+	DEFAULT_WORKBENCH,
+	LISTING_PROMPT,
+	MAX_PROMPT_LENGTH,
+	get_drawing_presets,
+	get_product_capture_settings,
+	settings_key,
+)
 from .shopify_taxonomy import CHINESE, category_paths, search_category_ids
 
 DOCTYPE = "Fengjing Product Capture"
@@ -26,6 +34,7 @@ PUSH_STALE_AFTER = timedelta(minutes=30)
 FOLDER_ROOT = "商品采集图片"
 MANUAL_PLATFORM = "manual"
 IMAGE_GROUPS = ("main", "detail")
+REDRAW_ORIGINALS = "redraw_originals"
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
 AI_PROMPT_KEYS = {
 	"product_quantity": "fengjing_product_capture_ai_quantity_prompt",
@@ -34,6 +43,8 @@ AI_PROMPT_KEYS = {
 MAX_AI_PROMPT_LENGTH = 12000
 AI_INSTRUCTIONS_KEY = "fengjing_product_capture_ai_instructions"
 SEO_HANDLE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+DRAFT_KEY = re.compile(r"[0-9a-f]{32}")
+UNTITLED_DRAFT = "未命名商品"
 
 
 class FengjingProductCapture(Document):
@@ -263,18 +274,35 @@ def save_manual_product(product):
 	if not isinstance(data, dict):
 		frappe.throw("商品资料格式有误。")
 	title = _text(data.get("title"), 140)
-	if not title:
+	keep_draft = data.get("keep_draft") is True
+	name = _text(data.get("name"), 140)
+	group_key = str(data.get("draft_group") or "")
+	draft_token = str(data.get("draft_token") or "")
+	if keep_draft and not name:
+		if not DRAFT_KEY.fullmatch(group_key) or not DRAFT_KEY.fullmatch(draft_token):
+			frappe.throw("商品组或草稿标识有误。")
+		frappe.has_permission(DOCTYPE, "create", throw=True)
+		existing = frappe.db.get_value(DOCTYPE, draft_token, ["owner", "workbench_draft", "draft_group"], as_dict=True)
+		if existing:
+			if existing.owner != frappe.session.user or not existing.workbench_draft or existing.draft_group != group_key:
+				frappe.throw("草稿标识已被使用。", frappe.PermissionError)
+			doc = frappe.get_doc(DOCTYPE, draft_token)
+			doc.check_permission("read")
+			return _saved_manual_product(doc)
+	if not title and not keep_draft:
 		frappe.throw("请填写商品标题。")
 
-	name = _text(data.get("name"), 140)
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True) if name else frappe.new_doc(DOCTYPE)
 	doc.check_permission("write" if name else "create")
+	was_draft = bool(doc.workbench_draft)
 	if name:
 		if doc.platform != MANUAL_PLATFORM:
 			frappe.throw("请选择手工新建的商品。")
 		require_editable_capture(doc)
 		if not data.get("modified") or get_datetime(data["modified"]) != get_datetime(doc.modified):
 			frappe.throw("商品已更新，请重新打开后再编辑。", frappe.TimestampMismatchError)
+		if (keep_draft and not was_draft) or (was_draft and doc.owner != frappe.session.user):
+			frappe.throw("只能更新自己的工作台草稿。", frappe.PermissionError)
 
 	attached = _images(name) if name else []
 	known_names = {row.name for row in attached}
@@ -282,6 +310,10 @@ def save_manual_product(product):
 	groups = [*IMAGE_GROUPS, *(f"sku_{row['id']}" for row in sku_rows or [])]
 	grouped = {}
 	uploads = _manual_image_uploads(frappe.request.files, groups, data.get("image_upload_groups"))
+	original_uploads = _uploaded_images(frappe.request.files.getlist(REDRAW_ORIGINALS), unique=False)
+	image_order = data.get("image_order")
+	if image_order is not None and (not isinstance(image_order, dict) or set(image_order) - set(groups)):
+		frappe.throw("图片顺序有误，请重新选择。")
 	for group in groups:
 		retained = data.get(f"{group}_images", [])
 		if not isinstance(retained, list) or any(
@@ -318,14 +350,14 @@ def save_manual_product(product):
 		doc.publish_price = first.get("price") or None
 	english = _text(data.get("description_en"), 50000)
 	if not name:
-		identity = uuid4().hex
+		identity = draft_token if keep_draft else uuid4().hex
 		doc.update({
 			"identity_key": identity, "platform": MANUAL_PLATFORM, "market": "自建",
 			"source_product_id": identity, "captured_at": now_datetime(),
 			"image_folder": _folder(_folder("Home", FOLDER_ROOT), f"手工-{identity}"),
 		})
 	doc.update({
-		"source_title": title, "product_category": category,
+		"source_title": title or UNTITLED_DRAFT, "product_category": category,
 		"source_title_zh": _text(data.get("title_zh", doc.source_title_zh), 140),
 		"shopify_category_id": category_id,
 		"shopify_collection_id": collection_id,
@@ -341,28 +373,145 @@ def save_manual_product(product):
 		"seo_description_zh": str(data.get("seo_description_zh", doc.seo_description_zh) or "").strip(),
 		"seo_handle": str(data.get("seo_handle", doc.seo_handle) or "").strip(),
 	})
+	doc.workbench_draft = int(keep_draft)
+	doc.draft_group = (doc.draft_group or group_key) if keep_draft else None
 	if not name:
 		doc.insert()
 	by_hash = {row.content_hash: row.name for row in attached}
+	image_slots = {}
 	for group in groups:
+		added = []
 		for content, digest, suffix in uploads[group]:
 			if digest not in by_hash:
 				by_hash[digest] = _insert_image(doc, content, digest, suffix).name
 			image_name = by_hash[digest]
-			if image_name not in grouped[group]:
-				grouped[group].append(image_name)
+			added.append(image_name)
+		order = (image_order or {}).get(group)
+		if order is None:
+			image_slots[group] = [*grouped[group], *added]
+		else:
+			if not isinstance(order, list) or any(
+				not (type(slot) is int and 0 <= slot < len(added)
+					or isinstance(slot, str) and slot in grouped[group]) for slot in order
+			):
+				frappe.throw("图片顺序有误，请重新选择。")
+			image_slots[group] = [added[slot] if type(slot) is int else slot for slot in order]
+		grouped[group] = list(dict.fromkeys(image_slots[group]))
+	previous_groups = frappe.parse_json(doc.image_groups or "{}")
+	originals = list(previous_groups.get(REDRAW_ORIGINALS) or [])
+	original_slots = []
+	for content, digest, suffix in original_uploads:
+		if digest not in by_hash:
+			by_hash[digest] = _insert_image(doc, content, digest, suffix).name
+		original_slots.append(by_hash[digest])
+	originals = list(dict.fromkeys([*originals, *original_slots]))
+	if keep_draft or was_draft:
+		edit_state = _manual_image_edit_state(data.get("image_edits", {}), image_slots, known_names, original_slots)
+		for states in edit_state.values():
+			for state in states.values():
+				for key in ("original_name", "redraw_original_name"):
+					if state.get(key) and state[key] not in originals:
+						originals.append(state[key])
+		doc.draft_image_edits = json.dumps(edit_state) if keep_draft else None
+	if originals:
+		grouped[REDRAW_ORIGINALS] = originals
 	if sku_rows is None:
-		previous_groups = frappe.parse_json(doc.image_groups or "{}")
 		previous_groups.update(grouped)
 		grouped = previous_groups
 	doc.image_groups = json.dumps(grouped)
 	doc.save()
-	return {"name": doc.name, "modified": doc.modified, "image_ids": grouped["main"]}
+	if keep_draft or was_draft:
+		retained_names = {image for names in grouped.values() for image in names}
+		for image in set(by_hash.values()) - retained_names:
+			frappe.delete_doc("File", image, ignore_permissions=True, delete_permanently=True)
+	return _saved_manual_product(doc, image_slots)
+
+
+def _manual_image_edit_state(submitted, image_slots, known_names, original_slots):
+	if not isinstance(submitted, dict) or submitted.keys() - image_slots.keys():
+		frappe.throw("图片编辑记录有误。")
+	result = {}
+	for group, states in submitted.items():
+		if not isinstance(states, list) or len(states) != len(image_slots[group]):
+			frappe.throw("图片编辑记录有误。")
+		for image_name, state in zip(image_slots[group], states):
+			if not state:
+				continue
+			if not isinstance(state, dict):
+				frappe.throw("图片编辑记录有误。")
+			normalized = {}
+			for key in ("original_name", "redraw_original_name"):
+				source = state.get(key)
+				if source is None:
+					continue
+				if type(source) is int and 0 <= source < len(original_slots):
+					source = original_slots[source]
+				elif not isinstance(source, str) or source not in known_names:
+					frappe.throw("请选择当前商品的原图。")
+				normalized[key] = source
+			crop = state.get("crop")
+			if isinstance(crop, dict) and all(type(crop.get(key)) is int and crop[key] >= 0
+				for key in ("x", "y", "w", "h", "outputW", "outputH")):
+				normalized["crop"] = crop
+			if normalized:
+				result.setdefault(group, {})[image_name] = normalized
+	return result
+
+
+def _manual_image_groups(doc):
+	images = {row.name: {"name": row.name, "file_url": row.file_url} for row in _images(doc.name)}
+	groups = frappe.parse_json(doc.image_groups or "{}")
+	states = frappe.parse_json(doc.draft_image_edits or "{}")
+	result = {}
+	for group, names in groups.items():
+		if group == REDRAW_ORIGINALS:
+			continue
+		result[group] = []
+		for name in names:
+			if name not in images:
+				continue
+			state = states.get(group, {}).get(name, {})
+			image = {**images[name], **state}
+			if state.get("original_name") in images:
+				image["original_url"] = images[state["original_name"]]["file_url"]
+			result[group].append(image)
+	return result
+
+
+def _saved_manual_product(doc, image_slots=None):
+	groups = frappe.parse_json(doc.image_groups or "{}")
+	result = {"name": doc.name, "modified": doc.modified, "image_ids": groups.get("main", [])}
+	if doc.workbench_draft:
+		result.update(image_groups=_manual_image_groups(doc), image_slots=image_slots)
+	return result
+
+
+@frappe.whitelist(methods=["GET"])
+def list_workbench_drafts():
+	names = frappe.get_list(DOCTYPE, filters={"owner": frappe.session.user, "workbench_draft": 1},
+		pluck="name", order_by="creation asc, name asc", limit_page_length=0)
+	return [_capture_data(frappe.get_doc(DOCTYPE, name)) for name in names]
+
+
+@frappe.whitelist(methods=["POST"])
+def discard_workbench_draft(name, modified):
+	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+	doc.check_permission("delete")
+	if not doc.workbench_draft or doc.owner != frappe.session.user:
+		frappe.throw("只能移除自己的工作台草稿。", frappe.PermissionError)
+	if not modified or get_datetime(modified) != get_datetime(doc.modified):
+		frappe.throw("草稿已在其他窗口更新，请刷新后再移除。", frappe.TimestampMismatchError)
+	folder = doc.image_folder
+	doc.delete(delete_permanently=True)
+	if folder and frappe.db.exists("File", folder) and not frappe.db.exists("File", {"folder": folder}):
+		frappe.delete_doc("File", folder, ignore_permissions=True, delete_permanently=True)
 
 
 @frappe.whitelist(methods=["GET"])
 def list_captures(search=None, platform=None, page=1):
-	filters = {"platform": platform} if platform else {}
+	filters = {"workbench_draft": 0}
+	if platform:
+		filters["platform"] = platform
 	needle = _text(search, 100)
 	or_filters = [[field, "like", f"%{needle}%"] for field in (
 		"source_title", "source_title_zh", "source_product_id", "market", "product_category",
@@ -404,19 +553,29 @@ def list_captures(search=None, platform=None, page=1):
 
 @frappe.whitelist(methods=["GET"])
 def get_capture(name):
-	from .shopify_push import shopify_stores
-
 	doc = frappe.get_doc(DOCTYPE, name)
 	doc.check_permission("read")
+	return _capture_data(doc)
+
+
+def _capture_data(doc):
+	from .shopify_push import shopify_stores
+
 	fields = (
 		"name", "modified", "source_title", "source_title_zh", "source_product_id", "market", "platform", "source_url",
 		"source_price", "source_currency", "publish_title", "publish_sku", "publish_price",
 		"publish_description", "push_status", "push_message", "product_category", "shopify_category_id",
 		"shopify_collection_id", "shopify_collection_title", "shopify_collection_store", "collection_title_zh",
 		"description_zh", "description_en", "natural_language", "seo_title", "seo_title_zh",
-		"seo_description", "seo_description_zh", "seo_handle",
+		"seo_description", "seo_description_zh", "seo_handle", "workbench_draft", "draft_group",
 	)
 	record = {field: doc.get(field) for field in fields}
+	if doc.workbench_draft and doc.owner != frappe.session.user:
+		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
+	if doc.workbench_draft and not doc.publish_title:
+		record["source_title"] = ""
+	if doc.workbench_draft:
+		return {"record": record, "sku_rows": manual_sku_rows(doc), "image_groups": _manual_image_groups(doc)}
 	record["shopify_locked"] = bool(active_shopify_links(doc))
 	record["shopify_push_label"] = shopify_push_label(doc)
 	record["can_delete"] = capture_can_delete(doc) and doc.has_permission("delete")
@@ -426,6 +585,10 @@ def get_capture(name):
 		record.update(push_status="失败", push_message="上次推送超时，可以重新推送。")
 	images = {row.name: {"name": row.name, "file_url": row.file_url} for row in _images(doc.name)}
 	image_groups = frappe.parse_json(doc.image_groups or "{}")
+	originals = set(image_groups.pop(REDRAW_ORIGINALS, []))
+	if originals:
+		active = {name for names in image_groups.values() for name in names}
+		images = {name: image for name, image in images.items() if name not in originals or name in active}
 	return {"record": record, "sku_rows": manual_sku_rows(doc),
 		"images": list(images.values()), "image_groups": {
 		group: [images[file_name] for file_name in group_items if file_name in images]
@@ -446,22 +609,30 @@ def delete_capture(name, modified):
 	doc.delete()
 
 
+def _ai_instructions_key(workbench, prompt_key):
+	if (workbench, prompt_key) == (DEFAULT_WORKBENCH, LISTING_PROMPT):
+		return AI_INSTRUCTIONS_KEY
+	return f"{AI_INSTRUCTIONS_KEY}:{settings_key(workbench)}:{settings_key(prompt_key)}"
+
+
 @frappe.whitelist(methods=["GET"])
-def get_ai_prompt(sections=0):
+def get_ai_prompt(sections=0, workbench=DEFAULT_WORKBENCH, prompt_key=LISTING_PROMPT):
 	frappe.has_permission(DOCTYPE, "read", throw=True)
 	saved = defaults.get_defaults_for(frappe.session.user)
-	prompts = {field: saved.get(key) or "" for field, key in AI_PROMPT_KEYS.items()}
-	prompts["instructions"] = saved.get(AI_INSTRUCTIONS_KEY)
+	uses_legacy = (workbench, prompt_key) == (DEFAULT_WORKBENCH, LISTING_PROMPT)
+	prompts = {field: (saved.get(key) or "") if uses_legacy else "" for field, key in AI_PROMPT_KEYS.items()}
+	prompts["instructions"] = saved.get(_ai_instructions_key(workbench, prompt_key))
 	if prompts["instructions"] is None:
 		prompts["instructions"] = "\n\n".join(
 			f"## {label}\n{prompts[field].strip()}" for field, label in
 			(("product_quantity", "商品资料"), ("sku_details", "SKU 明细")) if prompts[field].strip()
-		)
+		) or get_product_capture_settings(workbench, prompt_key)["instructions"] or ""
 	return prompts if cint(sections) else prompts["sku_details"]
 
 
 @frappe.whitelist(methods=["POST"])
-def save_ai_prompt(prompt=None, product_quantity=None, sku_details=None, instructions=None):
+def save_ai_prompt(prompt=None, product_quantity=None, sku_details=None, instructions=None,
+                   workbench=DEFAULT_WORKBENCH, prompt_key=LISTING_PROMPT):
 	frappe.has_permission(DOCTYPE, "read", throw=True)
 	prompts = {
 		field: str(value)
@@ -470,10 +641,12 @@ def save_ai_prompt(prompt=None, product_quantity=None, sku_details=None, instruc
 	}
 	if any(len(value) > MAX_AI_PROMPT_LENGTH for value in prompts.values()):
 		frappe.throw(f"每项提示词最多可以保存 {MAX_AI_PROMPT_LENGTH} 个字符。")
+	if prompts and (workbench, prompt_key) != (DEFAULT_WORKBENCH, LISTING_PROMPT):
+		frappe.throw("请将提示词保存到正文。")
 	if instructions is not None:
-		if not isinstance(instructions, str) or len(instructions) > MAX_AI_PROMPT_LENGTH * 2:
-			frappe.throw(f"提示词最多可以保存 {MAX_AI_PROMPT_LENGTH * 2} 个字符。")
-		defaults.set_user_default(AI_INSTRUCTIONS_KEY, instructions)
+		if not isinstance(instructions, str) or len(instructions) > MAX_PROMPT_LENGTH:
+			frappe.throw(f"提示词最多可以保存 {MAX_PROMPT_LENGTH} 个字符。")
+		defaults.set_user_default(_ai_instructions_key(workbench, prompt_key), instructions)
 	for field, value in prompts.items():
 		defaults.set_user_default(AI_PROMPT_KEYS[field], value if value.strip() else None)
 
@@ -527,7 +700,7 @@ def generate_ai_content(model, prompt, image_urls):
 
 
 @frappe.whitelist(methods=["GET"])
-def workbench_options():
+def workbench_options(workbench=DEFAULT_WORKBENCH):
 	from .shopify_push import CONFIGURATION, shopify_stores
 
 	frappe.has_permission(DOCTYPE, "read", throw=True)
@@ -548,7 +721,10 @@ def workbench_options():
 				names = [configured.group(1)] if configured else []
 			names = dict.fromkeys(model.strip() for model in names if isinstance(model, str) and model.strip())
 			models.extend({"id": f"{row.name}:{model}", "provider": provider, "model": model} for model in names)
-	return {"stores": shopify_stores(), "models": models}
+	settings = get_product_capture_settings(workbench)
+	settings.pop("instructions")
+	settings["drawing_presets"] = get_drawing_presets()
+	return {"stores": shopify_stores(), "models": models, "settings": settings}
 
 
 def push_active(doc):

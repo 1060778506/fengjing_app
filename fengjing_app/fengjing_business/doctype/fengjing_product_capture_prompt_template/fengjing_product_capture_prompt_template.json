@@ -1,0 +1,13 @@
+{
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["workbench", "prompt_key", "instructions"],
+ "fields": [
+  {"fieldname": "workbench", "fieldtype": "Data", "label": "工作台标识", "description": "留空时为所有工作台共用。", "in_list_view": 1},
+  {"fieldname": "prompt_key", "fieldtype": "Data", "label": "提示词用途", "description": "商品资料和 SKU 明细使用 product_listing。", "reqd": 1, "in_list_view": 1},
+  {"fieldname": "instructions", "fieldtype": "Long Text", "label": "提示词", "reqd": 1}
+ ],
+ "istable": 1,
+ "module": "Fengjing Business",
+ "name": "Fengjing Product Capture Prompt Template"
+}

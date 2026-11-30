@@ -1,0 +1,15 @@
+{
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["preset_name", "width", "height", "model", "instructions"],
+ "fields": [
+  {"fieldname": "preset_name", "fieldtype": "Data", "label": "预设名称", "reqd": 1, "in_list_view": 1, "columns": 3},
+  {"fieldname": "width", "fieldtype": "Int", "label": "生成宽度（像素）", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "height", "fieldtype": "Int", "label": "生成高度（像素）", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "model", "fieldtype": "Data", "label": "绘图模型", "reqd": 1, "in_list_view": 1, "columns": 3},
+  {"fieldname": "instructions", "fieldtype": "Long Text", "label": "绘图提示词", "reqd": 1}
+ ],
+ "istable": 1,
+ "module": "Fengjing Business",
+ "name": "Fengjing Product Capture Drawing Preset"
+}
