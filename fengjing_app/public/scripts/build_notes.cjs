@@ -1,7 +1,7 @@
 const path = require("node:path");
 
 const appRoot = path.resolve(__dirname, "../../..");
-const source = path.join(appRoot, "fengjing_app/fengjing_business/page/fengjing_notes/fengjing_notes.jsx");
+const page = path.join(appRoot, "fengjing_app/fengjing_business/page/fengjing_notes");
 const output = path.join(appRoot, "fengjing_app/public/notes");
 
 function loadEsbuild() {
@@ -13,7 +13,10 @@ function loadEsbuild() {
 }
 
 loadEsbuild().build({
-	entryPoints: { fengjing_notes: source },
+	entryPoints: {
+		fengjing_notes: path.join(page, "fengjing_notes.jsx"),
+		fengjing_spreadsheet: path.join(page, "fengjing_spreadsheet.js"),
+	},
 	outdir: output,
 	bundle: true,
 	format: "esm",

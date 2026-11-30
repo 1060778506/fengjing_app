@@ -1,6 +1,6 @@
 frappe.pages["fengjing_notes"].on_page_load = async function (wrapper) {
-	const assets = "/assets/fengjing_app/notes/fengjing_notes";
-	const version = "20261124-centered-title";
+	const assets = "/assets/fengjing_app/notes";
+	const version = "20261130-spreadsheet";
 	const page = frappe.ui.make_app_page({
 		parent: wrapper,
 		title: "丰境笔记",
@@ -20,7 +20,7 @@ frappe.pages["fengjing_notes"].on_page_load = async function (wrapper) {
 		await new Promise((resolve, reject) => {
 			const stylesheet = document.createElement("link");
 			stylesheet.rel = "stylesheet";
-			stylesheet.href = `${assets}.css?v=${version}`;
+			stylesheet.href = `${assets}/fengjing_notes.css?v=${version}`;
 			stylesheet.onload = resolve;
 			stylesheet.onerror = () => {
 				stylesheet.remove();
@@ -28,8 +28,8 @@ frappe.pages["fengjing_notes"].on_page_load = async function (wrapper) {
 			};
 			document.head.appendChild(stylesheet);
 		});
-		const { mountNotes } = await import(`${assets}.js?v=${version}`);
-		mountNotes(mount);
+		const { mountNotes } = await import(`${assets}/fengjing_notes.js?v=${version}`);
+		mountNotes(mount, `${assets}/fengjing_spreadsheet`, version);
 	} catch (error) {
 		console.error("丰境笔记加载失败", error);
 		mount.textContent = "丰境笔记加载失败，请刷新页面重试。";
