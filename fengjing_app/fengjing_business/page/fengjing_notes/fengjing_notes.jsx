@@ -200,8 +200,7 @@ function SpreadsheetEditor({ record, editorRef, busy, onSaved, onDelete, asset, 
 				const title = draftTitle.current.trim() || documentTypes[SHEET].title;
 				const updated = await request("save", {
 					doc: {
-						doctype: SHEET,
-						name: record.name,
+						...record,
 						modified: modified.current,
 						title,
 						workbook: workbook ? JSON.stringify({ ...workbook.save(), name: title }) : record.workbook,
