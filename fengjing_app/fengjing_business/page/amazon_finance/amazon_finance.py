@@ -1861,8 +1861,9 @@ def get_finance_dashboard_data(filters=None, page=1, page_size=300, order_reconc
             row.display_fees = _money(sum(row.refund_amounts["fees"].values()))
         if row.detail_group == "logistics":
             for line in row.item_lines:
-                line.manual_key = f"item:{line.line_no}"
-                line.manual_items = row.manual_child_items.get(line.manual_key, [])
+                manual_key = f"item:{line['line_no']}"
+                line["manual_key"] = manual_key
+                line["manual_items"] = row.manual_child_items.get(manual_key, [])
         line_count = max(1, len(row.item_lines))
         report_row_count += line_count
         group_counts[row.detail_group] += line_count
@@ -2136,7 +2137,7 @@ def save_logistics_items(transaction_name, item_ids, item_amounts=None, child_ke
     item_lines, display_net = _item_display(row)
     targets = {_awd_child_key(detail): Decimal(str(_money(detail["amount"])))
                for detail in row.get("awd_fee_details") or []}
-    targets.update({f"item:{line.line_no}": Decimal(str(_money(line.net_amount)))
+    targets.update({f"item:{line['line_no']}": Decimal(str(_money(line["net_amount"])))
                     for line in item_lines})
     if child_key:
         if child_key not in targets:
