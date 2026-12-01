@@ -202,7 +202,7 @@ class ShopifyClient:
 		variants = product["variants"]["nodes"]
 		if len(variants) != 1:
 			raise ShopifyPushError("Shopify 商品已有多个规格，请到 Shopify 后台维护各规格售价。")
-		variant = {"id": variants[0]["id"], "price": format(price, "f")}
+		variant = {"id": variants[0]["id"], "price": price}
 		if sku:
 			variant["inventoryItem"] = {"sku": sku}
 		self.graphql(
@@ -519,6 +519,10 @@ def _previous_product_ids(state, store):
 	return [*previous, link["product_id"]] if link.get("deleted_at") else previous
 
 
+def _shopify_variant_price(price):
+	return "1" if price == 0 else format(price, "f")
+
+
 def _variant_inputs(rows, current, linked):
 	remote = current["variants"]["nodes"] if current else []
 	if current and (current["variants"]["pageInfo"]["hasNextPage"] or
@@ -537,7 +541,8 @@ def _variant_inputs(rows, current, linked):
 			remote_id = remote[0]["id"]
 		if remote_id in selected_ids:
 			raise ShopifyPushError("本地 SKU 与 Shopify 变体存在冲突，请核对 SKU 编号。")
-		item = {"sku": row["sku"], "price": row["price"],
+		price = _amount(row["price"], "Shopify 售价")
+		item = {"sku": row["sku"], "price": _shopify_variant_price(price),
 			"optionValues": [{"optionName": VARIANT_OPTION, "name": row["name"] or row["sku"]}]}
 		if remote_id:
 			item["id"] = remote_id
@@ -770,9 +775,10 @@ def run_push(name, task, store, domain, image_ids, location=""):
 
 
 def _push_single(client, doc, image_ids, attached, state, store, linked, identifier):
-	price = _amount(doc.publish_price, "Shopify 售价")
-	if price is None:
+	draft_price = _amount(doc.publish_price, "Shopify 售价")
+	if draft_price is None:
 		raise ShopifyPushError("请先保存 Shopify 售价。")
+	price = _shopify_variant_price(draft_price)
 	if image_ids and not client.can_write_files:
 		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
 	current = client.product(identifier)
@@ -783,7 +789,7 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 		values.update(
 			handle=identifier["handle"], status="DRAFT",
 			productOptions=[{"name": "Title", "values": [{"name": "Default Title"}]}],
-			variants=[{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "price": format(price, "f")}],
+			variants=[{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "price": price}],
 		)
 	elif len(current["variants"]["nodes"]) != 1:
 		raise ShopifyPushError("Shopify 商品已有多个规格，请到 Shopify 后台维护。")

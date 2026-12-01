@@ -157,9 +157,9 @@ def _images(name, doctype=DOCTYPE):
 	}, fields=["name", "file_name", "file_url", "content_hash"], order_by="creation asc, name asc")
 
 
-def _insert_image(doc, content, digest, suffix):
+def _insert_image(doc, content, digest, suffix, *, file_name=None):
 	return frappe.get_doc(
-		doctype="File", file_name=f"{digest[:16]}.{suffix}", content=content, is_private=1,
+		doctype="File", file_name=file_name or f"{digest[:16]}.{suffix}", content=content, is_private=1,
 		attached_to_doctype=doc.doctype, attached_to_name=doc.name, folder=doc.image_folder,
 	).insert(ignore_permissions=True)
 
@@ -539,6 +539,9 @@ def save_manual_product(product):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True) if name else frappe.new_doc(DOCTYPE)
 	doc.check_permission("write" if name else "create")
 	was_draft = bool(doc.workbench_draft)
+	crop_detail = data.get("crop_detail") is True
+	if crop_detail and not (name and was_draft and keep_draft):
+		frappe.throw("只能裁切工作台草稿的详情图。")
 	if name:
 		if doc.platform != MANUAL_PLATFORM:
 			frappe.throw("请选择手工新建的商品。")
@@ -637,6 +640,11 @@ def save_manual_product(product):
 	for group in groups:
 		added = []
 		for content, digest, suffix in uploads[group]:
+			if crop_detail and group == "detail":
+				# Repeated slices may share pixels but need their own attachment slots.
+				image = _insert_image(doc, content, digest, suffix, file_name=f"detail-crop-{uuid4().hex}.{suffix}")
+				added.append(image.name)
+				continue
 			if digest not in by_hash:
 				by_hash[digest] = _insert_image(doc, content, digest, suffix).name
 			image_name = by_hash[digest]

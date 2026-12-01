@@ -1,3 +1,5 @@
+import { mountDetailCrop } from "./product_capture_detail_crop.js?v=1";
+
 const DEFAULT_SIZE = 1728;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -13,8 +15,10 @@ function fitCrop(width, height, outputW, outputH, x, y) {
 }
 
 export function openProductImageEditor({
-	root, groups, selected, save, redraw, saveRedraws, lockRedraw, loadSource, dropProducts, focusBack, settings, models = [],
+	root, products, selected, save, saveDetail, redraw, saveRedraws, lockRedraw, loadSource, dropProducts,
+	focusBack, settings, models = [],
 }) {
+	const groups = products.filter(product => product.entries.length);
 	const defaultWidth = settings?.crop_width || DEFAULT_SIZE;
 	const defaultHeight = settings?.crop_height || DEFAULT_SIZE;
 	const drawingPresets = settings?.drawing_presets || [];
@@ -31,6 +35,7 @@ export function openProductImageEditor({
 	dialog.innerHTML = `
 		<header class="pcap-photo-header">
 			<div class="pcap-photo-tabs" role="group" aria-label="图片工具">
+				<button type="button" class="btn btn-default" data-photo-tab="detail" aria-pressed="false">裁切详情页</button>
 				<button type="button" class="btn btn-default" data-photo-tab="ai" aria-pressed="true">AI绘图</button>
 				<button type="button" class="btn btn-default" data-photo-tab="crop" aria-pressed="false">裁切</button>
 			</div>
@@ -38,6 +43,18 @@ export function openProductImageEditor({
 		</header>
 		<div class="pcap-photo-layout">
 			<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片" tabindex="0"></aside>
+			<aside class="pcap-photo-library pcap-detail-library" data-detail-library aria-label="草稿商品" hidden></aside>
+			<section class="pcap-detail-crop" data-photo-panel="detail" aria-label="裁切详情页" hidden>
+				<p class="pcap-detail-crop-help">点击长图添加分割线，拖动可调整位置，右键可删除。</p>
+				<div class="pcap-detail-scroll" tabindex="0" aria-label="详情长图">
+					<div class="pcap-detail-strip" data-detail-strip hidden></div>
+				</div>
+				<footer class="pcap-crop-footer">
+					<span role="status" data-detail-crop-status>请选择商品。</span>
+					<button type="button" class="btn btn-default" data-detail-crop-save disabled>裁切并且保存</button>
+					<button type="button" class="btn btn-primary" data-detail-crop-next disabled>裁切并下一个</button>
+				</footer>
+			</section>
 			<section class="pcap-photo-ai" data-photo-panel="ai" aria-label="AI绘图">
 				<div class="pcap-ai-products" data-ai-products aria-label="已选图片与绘图设置" tabindex="0">
 					<p class="pcap-ai-empty" data-ai-empty>从左侧选择绘图参考图片。</p>
@@ -91,8 +108,8 @@ export function openProductImageEditor({
 	const redrawButton = find("[data-ai-draw-execute]");
 	const saveButton = find("[data-ai-draw-save]");
 	const redrawStatus = find("[data-ai-redraw-status]");
-	const entries = groups.flatMap(group => group.entries);
 	const thumbs = new Map();
+	const thumbnailGroups = new Map();
 	const aiSelections = new Map();
 	const redrawResults = new Map();
 	let active = selected;
@@ -148,7 +165,7 @@ export function openProductImageEditor({
 		find("[data-photo-close]").disabled = working;
 		for (const { button } of thumbs.values()) button.disabled = working;
 		for (const tab of dialog.querySelectorAll("[data-photo-tab]")) {
-			tab.disabled = working || (awaitingRedrawSave && tab.dataset.photoTab === "crop");
+			tab.disabled = working || (awaitingRedrawSave && tab.dataset.photoTab !== "ai");
 		}
 		for (const control of aiProducts.querySelectorAll("input, select, textarea, button")) control.disabled = working;
 		redrawButton.disabled = working || ![...aiSelections.keys()].some(entry => !redrawResults.get(entry)?.file);
@@ -388,6 +405,52 @@ export function openProductImageEditor({
 		if (thumbnail.bottom > bounds.bottom) library.scrollTop += thumbnail.bottom - bounds.bottom;
 	}
 
+	function appendThumbnail(entry, { grid, aiProduct, aiImages }) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.setAttribute("aria-pressed", "false");
+		const image = new Image();
+		image.src = entry.image.file_url;
+		image.alt = "";
+		image.loading = "lazy";
+		image.dataset.photoHover = entry.label;
+		const label = document.createElement("span");
+		label.textContent = entry.label;
+		button.append(image, label);
+		button.addEventListener("click", () => {
+			if (dialog.dataset.photoMode === "ai") toggleAiImage(entry);
+			else void select(entry);
+		});
+		grid.append(button);
+		thumbs.set(entry, { button, image, aiProduct, aiImages });
+	}
+
+	const detailCrop = mountDetailCrop({
+		library: find("[data-detail-library]"), panel: find('[data-photo-panel="detail"]'), products,
+		setSaving: saving => { busy = saving; updateControls(); },
+		save: async (product, originals, files) => {
+			const images = await saveDetail(product.id, originals.map(entry => entry.image), files);
+			for (const entry of originals) {
+				if (aiSelections.has(entry)) toggleAiImage(entry);
+				thumbs.get(entry).button.remove();
+				thumbs.delete(entry);
+			}
+			const newEntries = images.map((image, index) => ({
+				id: product.id, group: "detail", index, image, label: `详情图 ${index + 1}`,
+			}));
+			product.entries = [...product.entries.filter(entry => entry.group !== "detail"), ...newEntries];
+			for (const entry of newEntries) appendThumbnail(entry, thumbnailGroups.get(product));
+			if (originals.includes(active)) {
+				++version;
+				active = newEntries[0];
+				area = undefined;
+				loadingImage = false;
+			}
+			updateThumbs();
+			updateControls();
+		},
+	});
+
 	for (const group of groups) {
 		const aiProduct = document.createElement("article");
 		aiProduct.className = "pcap-ai-product";
@@ -446,25 +509,9 @@ export function openProductImageEditor({
 		section.append(title);
 		const grid = document.createElement("div");
 		grid.className = "pcap-photo-thumbnails";
-		for (const entry of group.entries) {
-			const button = document.createElement("button");
-			button.type = "button";
-			button.setAttribute("aria-pressed", "false");
-			const image = new Image();
-			image.src = entry.image.file_url;
-			image.alt = "";
-			image.loading = "lazy";
-			image.dataset.photoHover = entry.label;
-			const label = document.createElement("span");
-			label.textContent = entry.label;
-			button.append(image, label);
-			button.addEventListener("click", () => {
-				if (dialog.dataset.photoMode === "ai") toggleAiImage(entry);
-				else void select(entry);
-			});
-			grid.append(button);
-			thumbs.set(entry, { button, image, aiProduct, aiImages });
-		}
+		const thumbnailGroup = { grid, aiProduct, aiImages };
+		thumbnailGroups.set(group, thumbnailGroup);
+		for (const entry of group.entries) appendThumbnail(entry, thumbnailGroup);
 		section.append(grid);
 		library.append(section);
 	}
@@ -474,10 +521,13 @@ export function openProductImageEditor({
 			hideHoverImage();
 			const tab = button.dataset.photoTab;
 			dialog.dataset.photoMode = tab;
+			library.hidden = tab === "detail";
+			find("[data-detail-library]").hidden = tab !== "detail";
 			for (const panel of dialog.querySelectorAll("[data-photo-panel]")) panel.hidden = panel.dataset.photoPanel !== tab;
 			for (const btn of dialog.querySelectorAll("[data-photo-tab]")) btn.setAttribute("aria-pressed", String(btn === button));
 			updateThumbs();
 			library.style.setProperty("--pcap-thumb-size", tab === "ai" ? "112px" : "84px");
+			if (tab === "detail") detailCrop.show();
 			if (tab === "crop") {
 				revealThumbnail(active);
 				if (!area && !loadingImage) void select(active);
@@ -580,6 +630,7 @@ export function openProductImageEditor({
 			thumbs.get(entry).image.src = entry.image.file_url;
 			const aiImage = aiSelections.get(entry)?.querySelector("[data-redraw-source]");
 			if (aiImage) aiImage.src = entry.image.file_url;
+			const entries = groups.flatMap(group => group.entries);
 			const upcoming = advance && entries[entries.indexOf(entry) + 1];
 			if (upcoming) {
 				if (!(await select(upcoming))) {

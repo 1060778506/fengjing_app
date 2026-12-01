@@ -36,7 +36,10 @@ class ProductCaptureWorkspace {
 		this.aiImageUploads = new WeakMap();
 		this.aiRuns = new WeakMap();
 		this.countryNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
-		this.root[0].addEventListener("load", event => this.showImageSize(event.target), true);
+		this.root[0].addEventListener("load", event => {
+			this.showImageSize(event.target);
+			if (event.target === this.hoverSource) this.showHoverPreview();
+		}, true);
 		this.root.html(`
 			<div class="pcap-header">
 				<div class="pcap-header-tools">
@@ -70,20 +73,15 @@ class ProductCaptureWorkspace {
 					<section data-detail class="pcap-detail"><div class="pcap-empty">请选择一款商品。</div></section>
 				</div>
 			</div>`);
-		const zoom = $("<img>", { class: "pcap-hover-image", alt: "", hidden: true, "aria-hidden": "true" }).appendTo(this.root)[0];
+		this.hoverPreview = $("<img>", { class: "pcap-hover-image", alt: "", hidden: true, "aria-hidden": "true" }).appendTo(this.root)[0];
 		this.root.on("pointerenter", ".pcap-manual [data-preview]", ({ currentTarget: image, originalEvent }) => {
 			if (originalEvent.pointerType === "touch") return;
-			const bounds = image.getBoundingClientRect();
-			const size = Math.min(800, window.innerWidth - 24, window.innerHeight - 24);
-			if (size <= 0) return;
-			zoom.src = image.currentSrc || image.src;
-			zoom.style.left = Math.max(12, Math.min(bounds.left + (bounds.width - size) / 2, window.innerWidth - size - 12)) + "px";
-			zoom.style.top = Math.max(12, Math.min(bounds.top + (bounds.height - size) / 2, window.innerHeight - size - 12)) + "px";
-			zoom.style.width = zoom.style.height = size + "px";
-			zoom.hidden = false;
+			this.hoverSource = image;
+			this.showHoverPreview();
 		});
-		this.root.on("pointerleave pointerdown", ".pcap-manual [data-preview]", () => { zoom.hidden = true; });
-		this.root[0].addEventListener("scroll", () => { zoom.hidden = true; }, true);
+		this.root.on("pointerleave pointerdown pointercancel", ".pcap-manual [data-preview]", () => this.hideHoverPreview());
+		window.addEventListener("scroll", () => this.hideHoverPreview(), true);
+		window.addEventListener("resize", () => this.hideHoverPreview());
 		this.root.on("submit", "[data-batch-create]", (event) => {
 			event.preventDefault();
 			this.createDrafts(Number(event.currentTarget.elements.quantity.value));
@@ -1125,7 +1123,7 @@ class ProductCaptureWorkspace {
 		draft.editor.find("[data-retry-draft]").prop("hidden", !error);
 	}
 
-	saveWorkbenchDraft(draft, { finalize = false, groups = draft.images, force = false } = {}) {
+	saveWorkbenchDraft(draft, { finalize = false, groups = draft.images, force = false, cropDetail = false } = {}) {
 		clearTimeout(draft.saveTimer);
 		const save = async () => {
 			if (draft.removing || !this.drafts.has(draft.id)) throw new Error("草稿正在移除。");
@@ -1134,7 +1132,9 @@ class ProductCaptureWorkspace {
 			this.showDraftSaveState(draft, "正在保存草稿…");
 			const form = draft.editor.find("[data-manual]")[0];
 			const snapshot = Object.fromEntries(Object.entries(groups).map(([group, images]) => [group, [...images]]));
-			const result = await this.persistManualProduct(this.manualSavePayload(form, {keepDraft: !finalize, groups: snapshot}));
+			const result = await this.persistManualProduct(
+				this.manualSavePayload(form, { keepDraft: !finalize, groups: snapshot, cropDetail }),
+			);
 			draft.record = { name: result.name, modified: result.modified };
 			if (!finalize) {
 				for (const [group, images] of Object.entries(snapshot)) {
@@ -1294,6 +1294,7 @@ class ProductCaptureWorkspace {
 	}
 
 	resetImages() {
+		this.hideHoverPreview();
 		this.releaseImages(this.imageGroups);
 		this.imageGroups = {};
 	}
@@ -1579,6 +1580,43 @@ class ProductCaptureWorkspace {
 			`${image.naturalWidth}x${image.naturalHeight}`;
 	}
 
+	hideHoverPreview() {
+		this.hoverSource = null;
+		this.hoverPreview.hidden = true;
+	}
+
+	showHoverPreview() {
+		const image = this.hoverSource;
+		const { naturalWidth, naturalHeight } = image;
+		if (!naturalWidth || !naturalHeight) return;
+		const padding = 12;
+		const gap = 12;
+		const viewportWidth = document.documentElement.clientWidth;
+		const viewportHeight = document.documentElement.clientHeight;
+		const ratio = naturalWidth / naturalHeight;
+		const bounds = image.getBoundingClientRect();
+		const isSku = Boolean(image.closest("[data-sku-row]"));
+		const leftSpace = bounds.left - gap - padding;
+		const rightSpace = viewportWidth - bounds.right - gap - padding;
+		const openRight = rightSpace >= leftSpace;
+		const availableWidth = isSku ? (openRight ? rightSpace : leftSpace) : viewportWidth - 2 * padding;
+		const width = Math.floor(Math.min(700, availableWidth, (viewportHeight - 2 * padding) * ratio));
+		if (width <= 0) return;
+		const height = width / ratio;
+		const skuColumn = image.closest(".pcap-editor-columns").querySelector(".pcap-skus");
+		const anchor = isSku
+			? (openRight ? bounds.right + gap : bounds.left - gap - width)
+			: skuColumn.getBoundingClientRect().left;
+		const left = Math.max(padding, Math.min(anchor, viewportWidth - width - padding));
+		const top = Math.max(padding, Math.min(bounds.top + (bounds.height - height) / 2, viewportHeight - height - padding));
+		const preview = this.hoverPreview;
+		preview.src = image.currentSrc || image.src;
+		preview.style.width = `${width}px`;
+		preview.style.left = `${left}px`;
+		preview.style.top = `${top}px`;
+		preview.hidden = false;
+	}
+
 	async editDraftImage(button) {
 		if (this.working || this.redrawLocked || this.root.find(".pcap-photo-dialog").length || this.openingImageEditor) return;
 		const draftId = Number(this.editorFor(button).data("productDraft"));
@@ -1586,13 +1624,12 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=11"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=12"), this.optionsRequest,
 			]);
 			if (!button.isConnected || this.working || this.activeDraft !== draftId) return;
-			const groups = this.aiEditors().flatMap(editor => {
+			const products = this.aiEditors().map(editor => {
 				const id = Number(editor.data("productDraft"));
 				const draft = this.drafts.get(id);
-				if (!draft) return [];
 				const skuGroups = editor.find("[data-sku-row]").get().map(row => `sku_${row.dataset.skuRow}`);
 				const entries = ["main", ...skuGroups, "detail"].flatMap(key => {
 					const images = draft.images[key] || [];
@@ -1603,17 +1640,18 @@ class ProductCaptureWorkspace {
 					}] : []);
 				});
 				const title = editor.find("[name=title_zh]").val().trim() || editor.find("[name=title]").val().trim();
-				return entries.length ? [{ title: title || `新商品 ${id}`, entries }] : [];
+				return { id, title: title || `新商品 ${id}`, entries };
 			});
-			const selected = groups.flatMap(item => item.entries).find(entry =>
+			const selected = products.flatMap(item => item.entries).find(entry =>
 				entry.id === draftId && entry.group === group && entry.index === Number(editImage));
 			if (!selected) return;
 			const productGroup = this.activeDraftGroup;
 			openProductImageEditor({
-				root: this.root[0], groups, selected, settings: this.workbenchSettings, models: this.aiModels,
+				root: this.root[0], products, selected, settings: this.workbenchSettings, models: this.aiModels,
 				loadSource: image => this.readDraftImage(image, true),
 				dropProducts: files => this.addImageFiles("batch", files),
 				save: (entry, image) => this.saveCroppedDraftImage(entry, image),
+				saveDetail: (id, originals, files) => this.saveCroppedDetailPages(id, originals, files),
 				redraw: (entry, options) => this.redrawDraftImage(entry, options),
 				saveRedraws: changes => this.saveDraftImageChanges(changes.map(({ entry, file }) => ({
 					entry,
@@ -1742,6 +1780,27 @@ class ProductCaptureWorkspace {
 		return saved[0];
 	}
 
+	async saveCroppedDetailPages(id, originals, files) {
+		const draft = this.drafts.get(id);
+		const unchanged = () => draft && !draft.removing && !this.readonlyCapture(draft.editor)
+			&& draft.images.detail.length === originals.length
+			&& draft.images.detail.every((image, index) => image === originals[index]);
+		if (!unchanged()) throw new Error("详情图已变更，请重新打开编辑器。");
+		await this.saveWorkbenchDraft(draft);
+		if (!unchanged()) throw new Error("详情图已变更，请重新打开编辑器。");
+		const removedGroup = REMOVED_IMAGE_PREFIX + "detail";
+		const removed = [...(draft.images[removedGroup] || []), ...originals];
+		const groups = {
+			...draft.images,
+			detail: files.map(file => ({ file })),
+			[removedGroup]: [...new Map(removed.map(image => [image.name, image])).values()],
+		};
+		await this.saveWorkbenchDraft(draft, { groups, force: true, cropDetail: true });
+		draft.images = groups;
+		this.renderImages("detail", draft.editor);
+		return groups.detail;
+	}
+
 	async saveDraftImageChanges(changes) {
 		const byDraft = new Map();
 		const saved = [];
@@ -1815,7 +1874,7 @@ class ProductCaptureWorkspace {
 
 	renderImages(group, editor) {
 		if (group.startsWith(REMOVED_IMAGE_PREFIX)) return;
-		this.root.find(".pcap-hover-image").prop("hidden", true);
+		this.hideHoverPreview();
 		const label = { main: "主图", detail: "详情图" }[group] || "SKU 图片";
 		const sku = group.startsWith("sku_");
 		const images = this.imagesFor(editor)[group];
@@ -1954,13 +2013,14 @@ class ProductCaptureWorkspace {
 		}));
 	}
 
-	manualSavePayload(form, { keepDraft = false, groups } = {}) {
+	manualSavePayload(form, { keepDraft = false, groups, cropDetail = false } = {}) {
 		const editor = this.editorFor(form);
 		const draft = this.drafts.get(Number(editor.data("productDraft")));
 		const product = Object.fromEntries([...form.elements].filter(field => field.name).map(field => [field.name, field.value]));
 		const record = draft ? draft.record : this.data?.record;
 		if (record) Object.assign(product, { name: record.name, modified: record.modified });
 		if (keepDraft) Object.assign(product, { keep_draft: true, draft_group: draft.group, draft_token: draft.token });
+		if (cropDetail) product.crop_detail = true;
 		const payload = new FormData();
 		product.sku_rows = this.manualSkuFields(form);
 		const skuGroups = new Set(product.sku_rows.map(row => "sku_" + row.id));
