@@ -37,6 +37,8 @@ FOLDER_ROOT = "商品采集图片"
 MANUAL_PLATFORM = "manual"
 IMAGE_GROUPS = ("main", "detail")
 REDRAW_ORIGINALS = "redraw_originals"
+REMOVED_IMAGE_PREFIX = "removed_"
+PRODUCT_IMAGE_GROUP = re.compile(r"(?:main|detail|sku_[0-9a-f]{32})")
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
 AI_PROMPT_KEYS = {
 	"product_quantity": "fengjing_product_capture_ai_quantity_prompt",
@@ -148,9 +150,9 @@ def _manual_image_uploads(files, groups, upload_groups):
 	return uploads
 
 
-def _images(name):
+def _images(name, doctype=DOCTYPE):
 	return frappe.get_all("File", filters={
-		"attached_to_doctype": DOCTYPE, "attached_to_name": name, "is_folder": 0,
+		"attached_to_doctype": doctype, "attached_to_name": name, "is_folder": 0,
 		"is_private": 1, "file_url": ["like", "/private/files/%"],
 	}, fields=["name", "file_name", "file_url", "content_hash"], order_by="creation asc, name asc")
 
@@ -158,7 +160,7 @@ def _images(name):
 def _insert_image(doc, content, digest, suffix):
 	return frappe.get_doc(
 		doctype="File", file_name=f"{digest[:16]}.{suffix}", content=content, is_private=1,
-		attached_to_doctype=DOCTYPE, attached_to_name=doc.name, folder=doc.image_folder,
+		attached_to_doctype=doc.doctype, attached_to_name=doc.name, folder=doc.image_folder,
 	).insert(ignore_permissions=True)
 
 
@@ -218,7 +220,7 @@ def _sku_rows(rows, doc):
 	return normalized
 
 
-B2B_JSON_LIMIT = 5 * 1024 * 1024
+CAPTURE_JSON_LIMIT = 5 * 1024 * 1024
 WORKBENCH_LEASE_SECONDS = 1800
 WORKBENCH_STATE_SECONDS = 86400
 B2B_IMPORTED_EVENT = "fengjing_b2b_capture"
@@ -268,7 +270,7 @@ def set_capture_workbench_state(group, action, token=None):
 		frappe.throw("不支持的商品组操作。")
 
 
-def _b2b_sku_id(name, index):
+def _capture_sku_id(name, index):
 	return hashlib.sha256(f"{name}:{index}".encode()).hexdigest()[:32]
 
 
@@ -281,7 +283,7 @@ def _b2b_price(row, amazon):
 	return format(number, "f") if number < 10**12 else ""
 
 
-def _b2b_image_plan(data, name):
+def _capture_image_plan(data, name):
 	def urls(values):
 		if not isinstance(values, list):
 			frappe.throw("商品图片字段必须是列表。")
@@ -294,7 +296,7 @@ def _b2b_image_plan(data, name):
 	for index, row in enumerate(skus):
 		image_url = _url(row.get("image"))
 		if image_url:
-			groups[f"sku_{_b2b_sku_id(name, index)}"] = [image_url]
+			groups[f"sku_{_capture_sku_id(name, index)}"] = [image_url]
 	return groups
 
 
@@ -312,17 +314,18 @@ def _b2b_document(name, *, for_update=False):
 
 
 def _b2b_progress(doc, data):
-	plan = _b2b_image_plan(data, doc.name)
+	complete = not doc.workbench_draft or bool(doc.draft_group)
+	plan = _capture_image_plan(data, doc.name)
 	current = frappe.parse_json(doc.image_groups or "{}")
 	return {
 		"name": doc.name,
-		"complete": not doc.workbench_draft or bool(doc.draft_group),
+		"complete": complete,
 		"max_file_size": get_max_file_size(),
 		"pending": [
 			{"group": group, "index": index, "url": url}
 			for group, urls in plan.items()
 			for index, url in enumerate(urls)
-			if index >= len(current.get(group, []))
+			if not complete and index >= len(current.get(group, []))
 		],
 	}
 
@@ -338,7 +341,7 @@ def begin_b2b_capture(capture_id, product):
 	if data.get("siteKey") not in {"taobao", "tmall", "1688", "pdd", "pddPifa", "amazon"}:
 		frappe.throw("不支持这个商品来源。")
 	raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-	if len(raw.encode()) > B2B_JSON_LIMIT:
+	if len(raw.encode()) > CAPTURE_JSON_LIMIT:
 		frappe.throw("商品采集 JSON 最大为 5 MB。")
 	owner = frappe.session.user
 	name = hashlib.sha256(f"b2b:{owner}:{capture_id}".encode()).hexdigest()
@@ -346,11 +349,11 @@ def begin_b2b_capture(capture_id, product):
 		doc, stored = _b2b_document(name)
 		return _b2b_progress(doc, stored)
 
-	plan = _b2b_image_plan(data, name)
+	plan = _capture_image_plan(data, name)
 	amazon = data["siteKey"] == "amazon"
 	rows = [
 		{
-			"id": _b2b_sku_id(name, index),
+			"id": _capture_sku_id(name, index),
 			"natural_language": _text(row.get("name"), MAX_SKU_DESCRIPTION),
 			"price": _b2b_price(row, amazon),
 		}
@@ -382,6 +385,8 @@ def begin_b2b_capture(capture_id, product):
 	except frappe.DuplicateEntryError:
 		frappe.db.rollback(save_point="b2b_capture_insert")
 		doc, data = _b2b_document(name, for_update=True)
+	else:
+		frappe.publish_realtime(B2B_IMPORTED_EVENT, {"name": doc.name}, user=doc.owner, after_commit=True)
 	return _b2b_progress(doc, data)
 
 
@@ -389,7 +394,7 @@ def begin_b2b_capture(capture_id, product):
 def upload_b2b_capture_image(name, group, index):
 	doc, data = _b2b_document(name, for_update=True)
 	index = cint(index, default=-1)
-	plan = _b2b_image_plan(data, doc.name)
+	plan = _capture_image_plan(data, doc.name)
 	if group not in plan or not 0 <= index < len(plan[group]):
 		frappe.throw("图片分组或位置无效。")
 	groups = frappe.parse_json(doc.image_groups or "{}")
@@ -417,6 +422,9 @@ def finish_b2b_capture(name):
 	if doc.workbench_draft and not doc.draft_group:
 		if _b2b_progress(doc, data)["pending"]:
 			frappe.throw("还有图片尚未上传。")
+		groups = frappe.parse_json(doc.image_groups or "{}")
+		_drop_b2b_sku_main_images(groups, data, doc.name)
+		doc.image_groups = json.dumps(groups)
 		with _workbench_state(doc.owner) as state:
 			group = state.get("active")
 			if not group or state["busy"].get(group):
@@ -425,6 +433,31 @@ def finish_b2b_capture(name):
 			doc.save()
 		frappe.publish_realtime(B2B_IMPORTED_EVENT, {"name": doc.name}, user=doc.owner, after_commit=True)
 	return {"name": doc.name, "group": doc.draft_group}
+
+
+def _drop_b2b_sku_main_images(groups, data, name):
+	sku_images = {image for index in range(len(data.get("skus") or []))
+		for image in groups.get(f"sku_{_capture_sku_id(name, index)}", [])}
+	main = groups.get("main", [])
+	groups["main"] = [image for image in main if image not in sku_images]
+	return len(main) - len(groups["main"])
+
+
+def _copy_manual_image(doc, source_name, token, attachments):
+	source = frappe.get_doc("File", source_name)
+	filename = f"sku-image-{token}.{source.file_name.rsplit('.', 1)[-1]}"
+	existing = attachments.get(filename)
+	if existing:
+		if existing.file_url != source.file_url:
+			frappe.throw("SKU 图片副本标识已被使用。")
+		return existing.name
+	attachment = frappe.copy_doc(source)
+	attachment.file_name = filename
+	attachment.folder = doc.image_folder
+	attachment.flags.copy_from_existing_file = True
+	attachment.insert(ignore_permissions=True)
+	attachments[filename] = attachment
+	return attachment.name
 
 
 @frappe.whitelist(methods=["POST"])
@@ -514,17 +547,24 @@ def save_manual_product(product):
 			frappe.throw("商品已更新，请重新打开后再编辑。", frappe.TimestampMismatchError)
 		if (keep_draft and not was_draft) or (was_draft and doc.owner != frappe.session.user):
 			frappe.throw("只能更新自己的工作台草稿。", frappe.PermissionError)
+		if was_draft and not doc.draft_group:
+			frappe.throw("请先在采集插件完成 B2B 商品上传。")
 
 	attached = _images(name) if name else []
 	known_names = {row.name for row in attached}
 	sku_rows = _sku_rows(data["sku_rows"], doc) if "sku_rows" in data else None
 	groups = [*IMAGE_GROUPS, *(f"sku_{row['id']}" for row in sku_rows or [])]
+	image_order = data.get("image_order")
+	if image_order is not None:
+		if not isinstance(image_order, dict):
+			frappe.throw("图片顺序有误，请重新选择。")
+		groups.extend(group for group in image_order if group.startswith(REMOVED_IMAGE_PREFIX)
+			and PRODUCT_IMAGE_GROUP.fullmatch(group.removeprefix(REMOVED_IMAGE_PREFIX)))
+		if set(image_order) - set(groups):
+			frappe.throw("图片顺序有误，请重新选择。")
 	grouped = {}
 	uploads = _manual_image_uploads(frappe.request.files, groups, data.get("image_upload_groups"))
 	original_uploads = _uploaded_images(frappe.request.files.getlist(REDRAW_ORIGINALS), unique=False)
-	image_order = data.get("image_order")
-	if image_order is not None and (not isinstance(image_order, dict) or set(image_order) - set(groups)):
-		frappe.throw("图片顺序有误，请重新选择。")
 	for group in groups:
 		retained = data.get(f"{group}_images", [])
 		if not isinstance(retained, list) or any(
@@ -588,8 +628,12 @@ def save_manual_product(product):
 	doc.draft_group = (doc.draft_group or group_key) if keep_draft else None
 	if not name:
 		doc.insert()
-	by_hash = {row.content_hash: row.name for row in attached}
+	by_hash = {}
+	for row in attached:
+		by_hash.setdefault(row.content_hash, row.name)
+	attachments = {row.file_name: row for row in attached}
 	image_slots = {}
+	copy_sources = {}
 	for group in groups:
 		added = []
 		for content, digest, suffix in uploads[group]:
@@ -601,12 +645,26 @@ def save_manual_product(product):
 		if order is None:
 			image_slots[group] = [*grouped[group], *added]
 		else:
-			if not isinstance(order, list) or any(
-				not (type(slot) is int and 0 <= slot < len(added)
-					or isinstance(slot, str) and slot in grouped[group]) for slot in order
-			):
+			if not isinstance(order, list):
 				frappe.throw("图片顺序有误，请重新选择。")
-			image_slots[group] = [added[slot] if type(slot) is int else slot for slot in order]
+			image_slots[group] = []
+			for slot in order:
+				copy_token = slot.get("copy") if isinstance(slot, dict) else None
+				if isinstance(slot, dict):
+					if not DRAFT_KEY.fullmatch(str(copy_token or "")) or not group.removeprefix(REMOVED_IMAGE_PREFIX).startswith("sku_"):
+						frappe.throw("SKU 图片副本有误，请重新选择。")
+					slot = slot.get("source")
+				if type(slot) is int and 0 <= slot < len(added):
+					image = added[slot]
+				elif isinstance(slot, str) and slot in grouped[group]:
+					image = slot
+				else:
+					frappe.throw("图片顺序有误，请重新选择。")
+				if copy_token:
+					source = image
+					image = _copy_manual_image(doc, source, copy_token, attachments)
+					copy_sources[image] = source
+				image_slots[group].append(image)
 		grouped[group] = list(dict.fromkeys(image_slots[group]))
 	previous_groups = frappe.parse_json(doc.image_groups or "{}")
 	originals = list(previous_groups.get(REDRAW_ORIGINALS) or [])
@@ -616,26 +674,44 @@ def save_manual_product(product):
 			by_hash[digest] = _insert_image(doc, content, digest, suffix).name
 		original_slots.append(by_hash[digest])
 	originals = list(dict.fromkeys([*originals, *original_slots]))
-	if keep_draft or was_draft:
+	if "image_edits" in data or copy_sources:
 		edit_state = _manual_image_edit_state(data.get("image_edits", {}), image_slots, known_names, original_slots)
 		for states in edit_state.values():
 			for state in states.values():
 				for key in ("original_name", "redraw_original_name"):
 					if state.get(key) and state[key] not in originals:
 						originals.append(state[key])
-		doc.draft_image_edits = json.dumps(edit_state) if keep_draft else None
+		for group, names in image_slots.items():
+			for image in names:
+				if image in copy_sources:
+					edit_state.setdefault(group, {}).setdefault(image, {})["copied_from"] = copy_sources[image]
+		doc.draft_image_edits = json.dumps(edit_state) if edit_state else None
 	if originals:
 		grouped[REDRAW_ORIGINALS] = originals
 	if sku_rows is None:
-		previous_groups.update(grouped)
-		grouped = previous_groups
+		grouped = {**previous_groups, **grouped}
+	_preserve_removed_images(grouped, previous_groups, set(originals))
 	doc.image_groups = json.dumps(grouped)
 	doc.save()
-	if keep_draft or was_draft:
-		retained_names = {image for names in grouped.values() for image in names}
-		for image in set(by_hash.values()) - retained_names:
-			frappe.delete_doc("File", image, ignore_permissions=True, delete_permanently=True)
 	return _saved_manual_product(doc, image_slots)
+
+
+def _preserve_removed_images(groups, previous_groups, originals):
+	for group, names in previous_groups.items():
+		if group.startswith(REMOVED_IMAGE_PREFIX):
+			groups.setdefault(group, names)
+		elif PRODUCT_IMAGE_GROUP.fullmatch(group):
+			remaining = set(groups.get(group, [])) | originals
+			removed = [name for name in names if name not in remaining]
+			if removed:
+				groups.setdefault(REMOVED_IMAGE_PREFIX + group, []).extend(removed)
+	for group in list(groups):
+		if not group.startswith(REMOVED_IMAGE_PREFIX):
+			continue
+		active = set(groups.get(group.removeprefix(REMOVED_IMAGE_PREFIX), []))
+		groups[group] = list(dict.fromkeys(name for name in groups[group] if name not in active))
+		if not groups[group]:
+			del groups[group]
 
 
 def _manual_image_edit_state(submitted, image_slots, known_names, original_slots):
@@ -651,6 +727,9 @@ def _manual_image_edit_state(submitted, image_slots, known_names, original_slots
 			if not isinstance(state, dict):
 				frappe.throw("图片编辑记录有误。")
 			normalized = {}
+			copied_from = state.get("copied_from")
+			if isinstance(copied_from, str) and copied_from in known_names:
+				normalized["copied_from"] = copied_from
 			for key in ("original_name", "redraw_original_name"):
 				source = state.get(key)
 				if source is None:
@@ -670,7 +749,7 @@ def _manual_image_edit_state(submitted, image_slots, known_names, original_slots
 
 
 def _manual_image_groups(doc):
-	images = {row.name: {"name": row.name, "file_url": row.file_url} for row in _images(doc.name)}
+	images = {row.name: {"name": row.name, "file_url": row.file_url, "file_name": row.file_name} for row in _images(doc.name)}
 	groups = frappe.parse_json(doc.image_groups or "{}")
 	states = frappe.parse_json(doc.draft_image_edits or "{}")
 	result = {}
@@ -699,7 +778,7 @@ def _saved_manual_product(doc, image_slots=None):
 
 @frappe.whitelist(methods=["GET"])
 def list_workbench_drafts():
-	names = frappe.get_list(DOCTYPE, filters={"owner": frappe.session.user, "workbench_draft": 1, "draft_group": ["is", "set"]},
+	names = frappe.get_list(DOCTYPE, filters={"owner": frappe.session.user, "workbench_draft": 1},
 		pluck="name", order_by="creation asc, name asc", limit_page_length=0)
 	return [_capture_data(frappe.get_doc(DOCTYPE, name)) for name in names]
 
@@ -769,6 +848,31 @@ def get_capture(name):
 	return _capture_data(doc)
 
 
+@frappe.whitelist(methods=["GET"])
+def get_capture_review(name):
+	doc = frappe.get_doc(DOCTYPE, name)
+	doc.check_permission("read")
+	if doc.workbench_draft and doc.owner != frappe.session.user:
+		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
+	groups = frappe.parse_json(doc.image_groups or "{}")
+	originals = set(groups.get(REDRAW_ORIGINALS) or [])
+	archive = [{key: row[key] for key in ("name", "file_name", "file_url")}
+		for row in _images(doc.name) if row.name in originals] if originals else []
+	return {
+		"record": {field: doc.get(field) for field in (
+			"name", "owner", "creation", "modified", "captured_at", "platform", "market", "source_product_id",
+			"source_url", "source_title", "source_price", "source_currency", "workbench_draft", "push_status", "push_message",
+		)},
+		"raw_json": doc.raw_json,
+		"archive": archive,
+		"image_edits": frappe.parse_json(doc.draft_image_edits or "{}"),
+		"shopify_links": [
+			{"url": link.get("admin_url"), "product_id": link.get("product_id"), "deleted_at": link.get("deleted_at")}
+			for link in frappe.parse_json(doc.shopify_state or "{}").values() if link.get("product_id")
+		],
+	}
+
+
 def _capture_data(doc):
 	from .shopify_push import shopify_stores
 
@@ -783,6 +887,16 @@ def _capture_data(doc):
 	record = {field: doc.get(field) for field in fields}
 	if doc.workbench_draft and doc.owner != frappe.session.user:
 		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
+	if doc.workbench_draft and not doc.draft_group and doc.raw_json:
+		data = frappe.parse_json(doc.raw_json)
+		if isinstance(data, dict) and data.get("captureMode") == "b2b":
+			plan = _capture_image_plan(data, doc.name)
+			groups = frappe.parse_json(doc.image_groups or "{}")
+			record["b2b_upload"] = {
+				"title": doc.source_title,
+				"expected": sum(map(len, plan.values())),
+				"received": sum(min(len(urls), len(groups.get(group, []))) for group, urls in plan.items()),
+			}
 	if doc.workbench_draft and not doc.publish_title:
 		record["source_title"] = ""
 	if doc.workbench_draft:
@@ -797,11 +911,13 @@ def _capture_data(doc):
 	images = {row.name: {"name": row.name, "file_url": row.file_url} for row in _images(doc.name)}
 	image_groups = frappe.parse_json(doc.image_groups or "{}")
 	originals = set(image_groups.pop(REDRAW_ORIGINALS, []))
-	if originals:
-		active = {name for names in image_groups.values() for name in names}
-		images = {name: image for name, image in images.items() if name not in originals or name in active}
+	removed = {name for group, names in image_groups.items() if group.startswith(REMOVED_IMAGE_PREFIX) for name in names}
+	if originals or removed:
+		active = {name for group, names in image_groups.items() if not group.startswith(REMOVED_IMAGE_PREFIX) for name in names}
+		hidden = (originals | removed) - active
+		images = {name: image for name, image in images.items() if name not in hidden}
 	return {"record": record, "sku_rows": manual_sku_rows(doc),
-		"images": list(images.values()), "image_groups": {
+		"images": list(images.values()), "image_groups": _manual_image_groups(doc) if doc.platform == MANUAL_PLATFORM else {
 		group: [images[file_name] for file_name in group_items if file_name in images]
 		for group, group_items in image_groups.items()
 	}, "stores": shopify_stores(), "shopify": {

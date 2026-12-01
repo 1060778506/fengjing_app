@@ -1,0 +1,126 @@
+{
+ "doctype": "DocType",
+ "name": "Ozon Product Capture",
+ "module": "Fengjing Business",
+ "engine": "InnoDB",
+ "autoname": "field:identity_key",
+ "title_field": "source_title",
+ "search_fields": "source_product_id,source_title,product_title,source_site",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "if_owner": 1
+  }
+ ],
+ "field_order": [
+  "identity_key",
+  "source_site",
+  "source_product_id",
+  "source_title",
+  "source_url",
+  "upload_complete",
+  "image_folder",
+  "image_groups",
+  "product_title",
+  "notes",
+  "original_section",
+  "raw_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "identity_key",
+   "label": "采集编号",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "read_only": 1,
+   "unique": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "source_site",
+   "label": "来源平台",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_product_id",
+   "label": "来源商品编号",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_title",
+   "label": "原始商品标题",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_url",
+   "label": "来源链接",
+   "fieldtype": "Data",
+   "options": "URL",
+   "read_only": 1
+  },
+  {
+   "fieldname": "upload_complete",
+   "label": "上传完成",
+   "fieldtype": "Check",
+   "default": "0",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "image_folder",
+   "label": "图片文件夹",
+   "fieldtype": "Link",
+   "options": "File",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "image_groups",
+   "label": "图片分组",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "product_title",
+   "label": "草稿标题",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "notes",
+   "label": "备注",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "original_section",
+   "label": "插件原始数据",
+   "fieldtype": "Section Break",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "raw_json",
+   "label": "原始 JSON",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ]
+}

@@ -1266,7 +1266,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "商品采集",
-   "link_count": 3,
+   "link_count": 5,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -1297,6 +1297,26 @@
    "label": "商品采集记录",
    "link_count": 0,
    "link_to": "Fengjing Product Capture",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Ozon 商品采集工作台",
+   "link_count": 0,
+   "link_to": "ozon_product_capture_workspace",
+   "link_type": "Page",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Ozon 商品采集记录",
+   "link_count": 0,
+   "link_to": "Ozon Product Capture",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"

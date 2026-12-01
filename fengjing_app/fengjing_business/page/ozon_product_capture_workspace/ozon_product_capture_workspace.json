@@ -1,0 +1,13 @@
+{
+ "doctype": "Page",
+ "module": "Fengjing Business",
+ "name": "ozon_product_capture_workspace",
+ "page_name": "ozon_product_capture_workspace",
+ "roles": [
+  {
+   "role": "System Manager"
+  }
+ ],
+ "standard": "Yes",
+ "title": "Ozon 商品采集工作台"
+}

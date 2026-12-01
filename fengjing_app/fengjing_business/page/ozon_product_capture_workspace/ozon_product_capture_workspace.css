@@ -1,0 +1,43 @@
+.ozon-capture {
+	display: grid;
+	grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
+	gap: 16px;
+	padding: 12px;
+}
+.ozon-capture-list, .ozon-capture-detail { min-width: 0; }
+.ozon-capture-list [data-records] { display: grid; gap: 5px; margin-block: 8px; }
+.ozon-capture-list [data-pages], .ozon-capture-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ozon-capture-row {
+	display: grid;
+	gap: 3px;
+	padding: 8px;
+	border: 1px solid var(--border-color);
+	border-radius: 5px;
+	background: var(--card-bg, var(--fg-color));
+	color: var(--text-color);
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+.ozon-capture-row[aria-pressed="true"] { border-color: var(--primary); background: var(--control-bg); }
+.ozon-capture-row small { color: var(--text-muted); }
+.ozon-capture-detail { padding: 14px; border: 1px solid var(--border-color); border-radius: 7px; }
+.ozon-capture-heading { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
+.ozon-capture-heading h3 { margin: 0 0 5px; font-size: 18px; overflow-wrap: anywhere; }
+.ozon-capture-source { margin-block: 12px; overflow-wrap: anywhere; }
+.ozon-capture-source a { margin-inline-start: 8px; }
+.ozon-capture fieldset { display: grid; justify-items: start; gap: 5px; }
+.ozon-capture fieldset label { width: 100%; max-width: 700px; }
+.ozon-capture fieldset .form-control { margin-top: 4px; }
+.ozon-capture [data-save-status]:empty { display: none; }
+.ozon-capture-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-color); }
+.ozon-capture-section h4, .ozon-capture-section summary { font-size: 14px; font-weight: 600; }
+.ozon-capture-section summary { cursor: pointer; }
+.ozon-capture-section pre { max-height: 460px; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ozon-capture-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.ozon-capture-images img { display: block; width: 92px; height: 92px; object-fit: contain; background: var(--bg-color); }
+.ozon-capture-skus { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 8px; }
+.ozon-capture-skus article { display: grid; gap: 5px; padding: 8px; border: 1px solid var(--border-color); border-radius: 5px; }
+@media (max-width: 650px) {
+	.ozon-capture { grid-template-columns: 1fr; }
+	.ozon-capture-heading { flex-wrap: wrap; }
+}

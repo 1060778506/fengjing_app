@@ -37,9 +37,9 @@ export function openProductImageEditor({
 			<button type="button" class="btn btn-default pcap-photo-close" data-photo-close aria-label="关闭">×</button>
 		</header>
 		<div class="pcap-photo-layout">
-			<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片"></aside>
+			<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片" tabindex="0"></aside>
 			<section class="pcap-photo-ai" data-photo-panel="ai" aria-label="AI绘图">
-				<div class="pcap-ai-products" data-ai-products>
+				<div class="pcap-ai-products" data-ai-products aria-label="已选图片与绘图设置" tabindex="0">
 					<p class="pcap-ai-empty" data-ai-empty>从左侧选择绘图参考图片。</p>
 				</div>
 				<footer class="pcap-ai-footer">
@@ -71,7 +71,8 @@ export function openProductImageEditor({
 					<button type="button" class="btn btn-primary" data-crop-next>裁切并下一张</button>
 				</footer>
 			</section>
-		</div>`;
+		</div>
+		<img class="pcap-photo-outside-preview" data-photo-hover-image popover="manual" alt="" aria-hidden="true">`;
 	root.append(dialog);
 
 	const find = selector => dialog.querySelector(selector);
@@ -84,6 +85,7 @@ export function openProductImageEditor({
 	const crop = find("[data-crop-save]");
 	const next = find("[data-crop-next]");
 	const library = find("[data-photo-library]");
+	const hoverImage = find("[data-photo-hover-image]");
 	const aiProducts = find("[data-ai-products]");
 	const aiEmpty = find("[data-ai-empty]");
 	const redrawButton = find("[data-ai-draw-execute]");
@@ -104,6 +106,40 @@ export function openProductImageEditor({
 	let drawing = false;
 	let savingRedraws = false;
 	let awaitingRedrawSave = false;
+	let hoveredImage = null;
+
+	function hideHoverImage() {
+		hoveredImage = null;
+		if (hoverImage.matches(":popover-open")) hoverImage.hidePopover();
+	}
+
+	function positionHoverImage() {
+		if (!hoveredImage || !dialog.open || !hoverImage.naturalWidth || !hoverImage.naturalHeight) return;
+		const bounds = dialog.getBoundingClientRect();
+		const ratio = hoverImage.naturalWidth / hoverImage.naturalHeight;
+		const width = Math.floor(Math.min(600, window.innerWidth - 24, (window.innerHeight - 24) * ratio));
+		if (width < 1) return hideHoverImage();
+		const height = width / ratio;
+		hoverImage.style.width = width + "px";
+		hoverImage.style.left = Math.max(12, bounds.left - width - 12) + "px";
+		hoverImage.style.top = clamp(bounds.top + (bounds.height - height) / 2, 12, window.innerHeight - height - 12) + "px";
+		if (!hoverImage.matches(":popover-open")) hoverImage.showPopover();
+	}
+	hoverImage.addEventListener("load", positionHoverImage);
+	window.addEventListener("resize", positionHoverImage);
+	dialog.addEventListener("pointerover", event => {
+		if (dialog.dataset.photoMode !== "ai" || event.pointerType === "touch") return;
+		const image = event.target.closest("[data-photo-hover]");
+		if (!image || image === hoveredImage) return;
+		hideHoverImage();
+		hoveredImage = image;
+		hoverImage.src = image.currentSrc || image.src;
+		if (hoverImage.complete) positionHoverImage();
+	});
+	dialog.addEventListener("pointerout", event => {
+		if (event.target === hoveredImage) hideHoverImage();
+	});
+	dialog.addEventListener("scroll", hideHoverImage, true);
 
 	function updateControls() {
 		crop.disabled = widthInput.disabled = heightInput.disabled = busy || loadingImage || !area;
@@ -141,6 +177,7 @@ export function openProductImageEditor({
 			result.hidden = true;
 			const preview = new Image();
 			preview.dataset.redrawSource = "";
+			preview.dataset.photoHover = entry.label;
 			preview.src = entry.image.file_url;
 			preview.alt = entry.label;
 			const label = document.createElement("figcaption");
@@ -190,6 +227,7 @@ export function openProductImageEditor({
 		const preview = new Image();
 		preview.src = url;
 		preview.alt = `${entry.label}的重绘结果`;
+		preview.dataset.photoHover = preview.alt;
 		const label = document.createElement("span");
 		label.textContent = "重绘结果";
 		const remove = document.createElement("button");
@@ -269,6 +307,7 @@ export function openProductImageEditor({
 				if (entry === active) area = undefined;
 			}
 			awaitingRedrawSave = false;
+			hideHoverImage();
 			lockRedraw(false);
 			redrawStatus.textContent = "已将重绘图片保存到商品草稿。";
 		} catch (error) {
@@ -415,6 +454,7 @@ export function openProductImageEditor({
 			image.src = entry.image.file_url;
 			image.alt = "";
 			image.loading = "lazy";
+			image.dataset.photoHover = entry.label;
 			const label = document.createElement("span");
 			label.textContent = entry.label;
 			button.append(image, label);
@@ -431,6 +471,7 @@ export function openProductImageEditor({
 
 	for (const button of dialog.querySelectorAll("[data-photo-tab]")) {
 		button.addEventListener("click", () => {
+			hideHoverImage();
 			const tab = button.dataset.photoTab;
 			dialog.dataset.photoMode = tab;
 			for (const panel of dialog.querySelectorAll("[data-photo-panel]")) panel.hidden = panel.dataset.photoPanel !== tab;
@@ -585,6 +626,8 @@ export function openProductImageEditor({
 	find("[data-photo-close]").addEventListener("click", closeDialog);
 	dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 	dialog.addEventListener("close", () => {
+		hideHoverImage();
+		window.removeEventListener("resize", positionHoverImage);
 		++version;
 		for (const entry of redrawResults.keys()) clearRedrawResult(entry);
 		if (awaitingRedrawSave) lockRedraw(false);
