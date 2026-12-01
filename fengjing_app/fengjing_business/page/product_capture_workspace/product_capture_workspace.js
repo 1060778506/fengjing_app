@@ -1624,7 +1624,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=12"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=14"), this.optionsRequest,
 			]);
 			if (!button.isConnected || this.working || this.activeDraft !== draftId) return;
 			const products = this.aiEditors().map(editor => {
@@ -1640,14 +1640,25 @@ class ProductCaptureWorkspace {
 					}] : []);
 				});
 				const title = editor.find("[name=title_zh]").val().trim() || editor.find("[name=title]").val().trim();
-				return { id, title: title || `新商品 ${id}`, entries };
+				return { id, token: draft.token, title: title || `新商品 ${id}`, entries };
 			});
 			const selected = products.flatMap(item => item.entries).find(entry =>
 				entry.id === draftId && entry.group === group && entry.index === Number(editImage));
 			if (!selected) return;
 			const productGroup = this.activeDraftGroup;
+			const detailSelectionKey = `fengjing-detail-crop:${frappe.session.user}:${productGroup}`;
+			let detailProductToken;
+			try {
+				detailProductToken = localStorage.getItem(detailSelectionKey);
+			} catch { /* The picker still opens when browser storage is unavailable. */ }
 			openProductImageEditor({
 				root: this.root[0], products, selected, settings: this.workbenchSettings, models: this.aiModels,
+				detailProductToken,
+				rememberDetailProduct: token => {
+					try {
+						localStorage.setItem(detailSelectionKey, token);
+					} catch { /* The selected product remains active in this dialog. */ }
+				},
 				loadSource: image => this.readDraftImage(image, true),
 				dropProducts: files => this.addImageFiles("batch", files),
 				save: (entry, image) => this.saveCroppedDraftImage(entry, image),

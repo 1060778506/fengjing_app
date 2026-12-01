@@ -1,7 +1,7 @@
 const MAX_DETAIL_IMAGES = 20;
 const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 
-export function mountDetailCrop({ library, panel, products, setSaving, save }) {
+export function mountDetailCrop({ library, panel, products, productToken, rememberProduct, setSaving, save }) {
 	const strip = panel.querySelector("[data-detail-strip]");
 	const scroll = strip.parentElement;
 	const status = panel.querySelector("[data-detail-crop-status]");
@@ -155,7 +155,6 @@ export function mountDetailCrop({ library, panel, products, setSaving, save }) {
 				return part;
 			});
 			composition = { entries, images, parts, width, height };
-			strip.style.width = `${width}px`;
 			strip.replaceChildren(...decoded);
 			strip.hidden = false;
 			const previous = remembered.get(product);
@@ -206,6 +205,7 @@ export function mountDetailCrop({ library, panel, products, setSaving, save }) {
 			await save(product, entries, files);
 			remembered.delete(product);
 			const upcoming = advance && products[products.indexOf(product) + 1];
+			if (upcoming) rememberProduct(upcoming.token);
 			await select(upcoming || product, `已保存 ${files.length} 张详情图。${advance && !upcoming ? " 已到最后一个商品。" : ""}`);
 			if (upcoming) productButtons.get(upcoming).button.scrollIntoView({ block: "nearest" });
 		} catch (error) {
@@ -230,7 +230,9 @@ export function mountDetailCrop({ library, panel, products, setSaving, save }) {
 		title.textContent = product.title;
 		button.append(image, title);
 		button.addEventListener("click", () => {
-			if (!saving && (active !== product || !composition)) void select(product);
+			if (saving) return;
+			rememberProduct(product.token);
+			if (active !== product || !composition) void select(product);
 		});
 		productButtons.set(product, { button, image });
 		library.append(button);
@@ -245,7 +247,12 @@ export function mountDetailCrop({ library, panel, products, setSaving, save }) {
 				image.hidden = !main;
 				if (main && image.getAttribute("src") !== main.image.file_url) image.src = main.image.file_url;
 			}
-			if (active && composition && !sameImages(detailEntries(active), composition.images)) void select(active);
+			if (!active) {
+				const initial = products.find(product => product.token === productToken) || products[0];
+				if (initial) void select(initial);
+				return;
+			}
+			if (composition && !sameImages(detailEntries(active), composition.images)) void select(active);
 		},
 	};
 }

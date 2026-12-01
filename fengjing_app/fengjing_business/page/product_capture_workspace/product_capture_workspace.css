@@ -54,7 +54,7 @@
 .pcap-ai-product-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 34%); align-items: start; gap: 14px; }
 .pcap-ai-product-body label { min-width: 0; margin: 0; font-size: 12px; }
 .pcap-ai-product-body textarea { margin-top: 4px; resize: vertical; }
-.pcap-ai-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); align-items: start; gap: 9px; }
+.pcap-ai-images { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 9px; }
 .pcap-ai-images figure { display: grid; align-content: start; min-width: 0; max-width: 250px; margin: 0; border: 1px solid var(--capture-line); border-radius: 5px; overflow: hidden; }
 .pcap-redraw-result, .pcap-redraw-original { position: relative; min-width: 0; padding: 6px; }
 .pcap-redraw-result { min-height: 32px; border-bottom: 1px solid var(--capture-line); color: var(--capture-muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -107,7 +107,7 @@
 .pcap-detail-crop { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 9px; min-width: 0; min-height: 0; padding: 12px; }
 .pcap-detail-crop-help { margin: 0; color: var(--capture-muted); font-size: 12px; }
 .pcap-detail-scroll { min-height: 0; overflow: auto; padding: 10px; background: var(--capture-panel, #f5f6f7); }
-.pcap-detail-strip { position: relative; max-width: 100%; margin-inline: auto; cursor: crosshair; }
+.pcap-detail-strip { position: relative; width: 200px; max-width: 100%; margin-inline: auto; cursor: crosshair; }
 .pcap-detail-strip img { display: block; width: 100%; height: auto; user-select: none; }
 .pcap-detail-line { position: absolute; left: 0; right: 0; height: 16px; padding: 0; transform: translateY(-50%); border: 0; background: transparent; cursor: ns-resize; touch-action: none; }
 .pcap-detail-line::after { content: ""; display: block; height: 2px; background: #2563eb; box-shadow: 0 0 0 1px #fff; pointer-events: none; }

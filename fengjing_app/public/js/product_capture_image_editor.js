@@ -1,4 +1,4 @@
-import { mountDetailCrop } from "./product_capture_detail_crop.js?v=1";
+import { mountDetailCrop } from "./product_capture_detail_crop.js?v=3";
 
 const DEFAULT_SIZE = 1728;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -16,7 +16,7 @@ function fitCrop(width, height, outputW, outputH, x, y) {
 
 export function openProductImageEditor({
 	root, products, selected, save, saveDetail, redraw, saveRedraws, lockRedraw, loadSource, dropProducts,
-	focusBack, settings, models = [],
+	focusBack, settings, models = [], detailProductToken, rememberDetailProduct,
 }) {
 	const groups = products.filter(product => product.entries.length);
 	const defaultWidth = settings?.crop_width || DEFAULT_SIZE;
@@ -427,6 +427,7 @@ export function openProductImageEditor({
 
 	const detailCrop = mountDetailCrop({
 		library: find("[data-detail-library]"), panel: find('[data-photo-panel="detail"]'), products,
+		productToken: detailProductToken, rememberProduct: rememberDetailProduct,
 		setSaving: saving => { busy = saving; updateControls(); },
 		save: async (product, originals, files) => {
 			const images = await saveDetail(product.id, originals.map(entry => entry.image), files);
