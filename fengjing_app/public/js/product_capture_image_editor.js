@@ -3,20 +3,30 @@ import { mountDetailCrop } from "./product_capture_detail_crop.js?v=3";
 const DEFAULT_SIZE = 1728;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function fitCrop(width, height, outputW, outputH, x, y) {
-	const scale = Math.min(1, width / outputW, height / outputH);
+function fitCrop(width, height, outputW, outputH) {
+	const scale = Math.max(width / outputW, height / outputH);
 	const w = Math.max(1, Math.round(outputW * scale));
 	const h = Math.max(1, Math.round(outputH * scale));
 	return {
-		x: clamp(x ?? Math.floor((width - w) / 2), 0, width - w),
-		y: clamp(y ?? Math.floor((height - h) / 2), 0, height - h),
-		w, h, outputW, outputH,
+		x: Math.floor((width - w) / 2), y: Math.floor((height - h) / 2),
+		w, h, outputW, outputH, rotation: 0,
+	};
+}
+
+function limitCrop(area, { left, top, size }) {
+	const scale = Math.min(1, size / area.w, size / area.h);
+	const w = Math.max(1, Math.round(area.w * scale));
+	const h = Math.max(1, Math.round(area.h * scale));
+	return {
+		...area, w, h,
+		x: clamp(area.x + Math.floor((area.w - w) / 2), left, left + size - w),
+		y: clamp(area.y + Math.floor((area.h - h) / 2), top, top + size - h),
 	};
 }
 
 export function openProductImageEditor({
 	root, products, selected, save, saveDetail, redraw, saveRedraws, lockRedraw, loadSource, dropProducts,
-	focusBack, settings, models = [], detailProductToken, rememberDetailProduct,
+	focusBack, onClose, settings, models = [], detailProductToken, rememberDetailProduct,
 }) {
 	const groups = products.filter(product => product.entries.length);
 	const defaultWidth = settings?.crop_width || DEFAULT_SIZE;
@@ -39,7 +49,10 @@ export function openProductImageEditor({
 				<button type="button" class="btn btn-default" data-photo-tab="ai" aria-pressed="true">AI绘图</button>
 				<button type="button" class="btn btn-default" data-photo-tab="crop" aria-pressed="false">裁切</button>
 			</div>
-			<button type="button" class="btn btn-default pcap-photo-close" data-photo-close aria-label="关闭">×</button>
+			<div class="pcap-photo-header-actions">
+				<button type="button" class="btn btn-default btn-sm" data-photo-background hidden>后台继续</button>
+				<button type="button" class="btn btn-default pcap-photo-close" data-photo-close aria-label="关闭">×</button>
+			</div>
 		</header>
 		<div class="pcap-photo-layout">
 			<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片" tabindex="0"></aside>
@@ -71,12 +84,18 @@ export function openProductImageEditor({
 					<label>宽 <input class="form-control" type="number" min="1" step="1" data-crop-width></label>
 					<span aria-hidden="true">×</span>
 					<label>高 <input class="form-control" type="number" min="1" step="1" data-crop-height></label>
+					<button type="button" class="btn btn-default btn-sm" data-crop-rotate="-90"
+						aria-keyshortcuts="ArrowLeft" title="向左旋转（←）">向左旋转</button>
+					<button type="button" class="btn btn-default btn-sm" data-crop-rotate="90"
+						aria-keyshortcuts="ArrowRight" title="向右旋转（→）">向右旋转</button>
 					<span data-photo-size></span>
 				</div>
 				<div class="pcap-crop-viewport">
 					<div class="pcap-crop-stage" data-crop-stage>
 						<img data-crop-source alt="待裁切原图" draggable="false" hidden>
-						<div class="pcap-crop-box" data-crop-box tabindex="0" aria-label="裁切框，方向键可移动" hidden>
+						<div class="pcap-crop-boundary" data-crop-boundary aria-hidden="true"></div>
+						<div class="pcap-crop-box" data-crop-box tabindex="0"
+							aria-label="裁切框，上下方向键纵向移动，Shift 加左右方向键横向移动" hidden>
 							<span data-crop-handle="nw"></span><span data-crop-handle="ne"></span>
 							<span data-crop-handle="sw"></span><span data-crop-handle="se"></span>
 						</div>
@@ -85,7 +104,8 @@ export function openProductImageEditor({
 				<footer class="pcap-crop-footer">
 					<span role="status" data-photo-status></span>
 					<button type="button" class="btn btn-default" data-crop-save>裁切</button>
-					<button type="button" class="btn btn-primary" data-crop-next>裁切并下一张</button>
+					<button type="button" class="btn btn-primary" data-crop-next aria-keyshortcuts="C"
+						title="裁切并下一张（C）">裁切并下一张</button>
 				</footer>
 			</section>
 		</div>
@@ -95,13 +115,16 @@ export function openProductImageEditor({
 	const find = selector => dialog.querySelector(selector);
 	let source = find("[data-crop-source]");
 	const stage = find("[data-crop-stage]");
+	const boundary = find("[data-crop-boundary]");
 	const box = find("[data-crop-box]");
 	const widthInput = find("[data-crop-width]");
 	const heightInput = find("[data-crop-height]");
+	const rotateButtons = dialog.querySelectorAll("[data-crop-rotate]");
 	const status = find("[data-photo-status]");
 	const crop = find("[data-crop-save]");
 	const next = find("[data-crop-next]");
 	const library = find("[data-photo-library]");
+	const backgroundButton = find("[data-photo-background]");
 	const hoverImage = find("[data-photo-hover-image]");
 	const aiProducts = find("[data-ai-products]");
 	const aiEmpty = find("[data-ai-empty]");
@@ -120,6 +143,7 @@ export function openProductImageEditor({
 	let busy = false;
 	let loadingImage = false;
 	let gesture;
+	let projection;
 	let drawing = false;
 	let savingRedraws = false;
 	let awaitingRedrawSave = false;
@@ -161,8 +185,11 @@ export function openProductImageEditor({
 	function updateControls() {
 		crop.disabled = widthInput.disabled = heightInput.disabled = busy || loadingImage || !area;
 		next.disabled = crop.disabled;
+		for (const button of rotateButtons) button.disabled = crop.disabled;
 		const working = busy || drawing || savingRedraws;
 		find("[data-photo-close]").disabled = working;
+		backgroundButton.hidden = !awaitingRedrawSave;
+		backgroundButton.disabled = savingRedraws;
 		for (const { button } of thumbs.values()) button.disabled = working;
 		for (const tab of dialog.querySelectorAll("[data-photo-tab]")) {
 			tab.disabled = working || (awaitingRedrawSave && tab.dataset.photoTab !== "ai");
@@ -335,16 +362,49 @@ export function openProductImageEditor({
 		}
 	}
 
-	function draw() {
+	function orientedSize() {
 		const { naturalWidth: width, naturalHeight: height } = source;
-		const { x, y, w, h } = area;
-		Object.assign(box.style, {
-			left: `${100 * x / width}%`, top: `${100 * y / height}%`,
-			width: `${100 * w / width}%`, height: `${100 * h / height}%`,
-		});
+		return area.rotation % 180 ? { width: height, height: width } : { width, height };
+	}
+
+	function cropLimits() {
+		const { width, height } = orientedSize();
+		const size = Math.max(width, height);
+		return { left: Math.floor((width - size) / 2), top: Math.floor((height - size) / 2), size };
+	}
+
+	function draw() {
+		if (!area) return;
 		widthInput.value = area.outputW;
 		heightInput.value = area.outputH;
+		if (!stage.clientWidth || !stage.clientHeight) return;
+		const { width, height } = orientedSize();
+		const { x, y, w, h, rotation } = area;
+		const limits = cropLimits();
+		if (!gesture) {
+			const scale = Math.max(1, Math.min(stage.clientWidth, stage.clientHeight) - 64) / limits.size;
+			projection = {
+				scale, left: (stage.clientWidth - limits.size * scale) / 2 - limits.left * scale,
+				top: (stage.clientHeight - limits.size * scale) / 2 - limits.top * scale,
+			};
+		}
+		const { scale, left, top } = projection;
+		Object.assign(source.style, {
+			left: `${left + width * scale / 2}px`, top: `${top + height * scale / 2}px`,
+			width: `${source.naturalWidth * scale}px`, height: `${source.naturalHeight * scale}px`,
+			transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+		});
+		Object.assign(boundary.style, {
+			left: `${left + limits.left * scale}px`, top: `${top + limits.top * scale}px`,
+			width: `${limits.size * scale}px`, height: `${limits.size * scale}px`,
+		});
+		Object.assign(box.style, {
+			left: `${left + x * scale}px`, top: `${top + y * scale}px`,
+			width: `${w * scale}px`, height: `${h * scale}px`,
+		});
 	}
+	const resizeStage = new ResizeObserver(draw);
+	resizeStage.observe(stage);
 
 	async function select(entry) {
 		if (entry === active && area && !loadingImage) return true;
@@ -372,10 +432,12 @@ export function openProductImageEditor({
 				...saved,
 				outputW: saved.outputW ?? (oldDefault ? DEFAULT_SIZE : saved.w),
 				outputH: saved.outputH ?? (oldDefault ? DEFAULT_SIZE : saved.h),
+				rotation: saved.rotation || 0,
 			} : fitCrop(width, height, defaultWidth, defaultHeight);
 			active = entry;
 			source.replaceWith(preview);
 			source = preview;
+			area = limitCrop(area, cropLimits());
 			URL.revokeObjectURL(originalUrl || "");
 			originalUrl = url;
 			cropSourceFile = file;
@@ -531,6 +593,7 @@ export function openProductImageEditor({
 			if (tab === "detail") detailCrop.show();
 			if (tab === "crop") {
 				revealThumbnail(active);
+				draw();
 				if (!area && !loadingImage) void select(active);
 			}
 		});
@@ -541,7 +604,13 @@ export function openProductImageEditor({
 		const outputW = Math.max(1, Math.round(widthInput.valueAsNumber) || area.outputW);
 		const outputH = Math.max(1, Math.round(heightInput.valueAsNumber) || area.outputH);
 		if (outputW !== area.outputW || outputH !== area.outputH) {
-			area = fitCrop(source.naturalWidth, source.naturalHeight, outputW, outputH, area.x, area.y);
+			const w = Math.max(1, Math.round(area.w * outputW / area.outputW));
+			const h = Math.max(1, Math.round(area.h * outputH / area.outputH));
+			area = limitCrop({
+				...area, w, h, outputW, outputH,
+				x: area.x + Math.round((area.w - w) / 2),
+				y: area.y + Math.round((area.h - h) / 2),
+			}, cropLimits());
 		}
 		draw();
 	}
@@ -555,59 +624,95 @@ export function openProductImageEditor({
 		});
 	}
 
+	function rotateCrop(turn) {
+		if (!area || busy || loadingImage) return;
+		applySize();
+		const { width, height } = orientedSize();
+		const { x, y, w, h, rotation, outputW, outputH } = area;
+		area = {
+			x: turn > 0 ? height - y - h : y, y: turn > 0 ? x : width - x - w,
+			w: h, h: w, outputW: outputH, outputH: outputW, rotation: (rotation + turn + 360) % 360,
+		};
+		area = limitCrop(area, cropLimits());
+		draw();
+	}
+	for (const button of rotateButtons) {
+		button.addEventListener("click", () => rotateCrop(Number(button.dataset.cropRotate)));
+	}
+
 	box.addEventListener("pointerdown", event => {
-		if (busy || loadingImage || !area || event.button !== 0) return;
+		if (busy || loadingImage || !area || !projection || event.button !== 0) return;
 		event.preventDefault();
 		gesture = { area, pointerId: event.pointerId, x: event.clientX, y: event.clientY, handle: event.target.dataset.cropHandle };
 		box.setPointerCapture(event.pointerId);
 	});
 	dialog.addEventListener("pointermove", event => {
 		if (gesture?.pointerId !== event.pointerId || busy) return;
-		const bounds = stage.getBoundingClientRect();
-		const dx = Math.round((event.clientX - gesture.x) * source.naturalWidth / bounds.width);
-		const dy = Math.round((event.clientY - gesture.y) * source.naturalHeight / bounds.height);
+		const dx = Math.round((event.clientX - gesture.x) / projection.scale);
+		const dy = Math.round((event.clientY - gesture.y) / projection.scale);
+		const limits = cropLimits();
 		const { x, y, w, h } = gesture.area;
 		const { handle } = gesture;
 		if (handle) {
-			const left = handle.endsWith("w") ? clamp(x + dx, 0, x + w - 1) : x;
-			const top = handle.startsWith("n") ? clamp(y + dy, 0, y + h - 1) : y;
-			const right = handle.endsWith("e") ? clamp(x + w + dx, x + 1, source.naturalWidth) : x + w;
-			const bottom = handle.startsWith("s") ? clamp(y + h + dy, y + 1, source.naturalHeight) : y + h;
-			const nextW = right - left;
-			const nextH = bottom - top;
+			const west = handle.endsWith("w");
+			const north = handle.startsWith("n");
+			const anchorX = west ? x + w : x;
+			const anchorY = north ? y + h : y;
+			const maxW = west ? anchorX - limits.left : limits.left + limits.size - anchorX;
+			const maxH = north ? anchorY - limits.top : limits.top + limits.size - anchorY;
+			const aspect = gesture.area.outputW / gesture.area.outputH;
+			const desiredW = w + (west ? -dx : dx);
+			const desiredH = h + (north ? -dy : dy);
+			const projectedH = (desiredW * aspect + desiredH) / (aspect * aspect + 1);
+			const nextH = clamp(Math.round(Math.min(projectedH, maxW / aspect)), 1, maxH);
+			const nextW = clamp(Math.round(nextH * aspect), 1, maxW);
 			area = {
-				x: left, y: top, w: nextW, h: nextH,
-				outputW: Math.max(1, Math.round(nextW * gesture.area.outputW / w)),
-				outputH: Math.max(1, Math.round(nextH * gesture.area.outputH / h)),
+				...gesture.area,
+				x: west ? anchorX - nextW : anchorX, y: north ? anchorY - nextH : anchorY,
+				w: nextW, h: nextH,
 			};
 		} else {
-			area = { ...gesture.area, x: clamp(x + dx, 0, source.naturalWidth - w), y: clamp(y + dy, 0, source.naturalHeight - h) };
+			area = limitCrop({ ...gesture.area, x: x + dx, y: y + dy }, limits);
 		}
 		draw();
 	});
 	for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
 		dialog.addEventListener(type, event => {
-			if (gesture?.pointerId === event.pointerId) gesture = undefined;
+			if (gesture?.pointerId === event.pointerId) {
+				gesture = undefined;
+				draw();
+			}
 		});
 	}
-	box.addEventListener("keydown", event => {
-		const offset = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-		if (!offset || !area || busy || loadingImage) return;
+	const handleCropShortcut = event => {
+		if (!dialog.open || dialog.dataset.photoMode !== "crop" || event.defaultPrevented || event.isComposing
+			|| (event.target !== document.body && !dialog.contains(event.target))
+			|| event.ctrlKey || event.altKey || event.metaKey || event.target.isContentEditable
+			|| event.target.closest?.("input,textarea,select")) return;
+		const horizontal = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+		if (!event.shiftKey && (horizontal || event.key.toLowerCase() === "c")) {
+			event.preventDefault();
+			if (event.repeat || crop.disabled || gesture) return;
+			if (horizontal) rotateCrop(horizontal * 90);
+			else void applyCrop(true);
+			return;
+		}
+		const vertical = event.target === box && { ArrowUp: -1, ArrowDown: 1 }[event.key];
+		if ((!horizontal && !vertical) || crop.disabled || gesture) return;
 		event.preventDefault();
 		const step = event.shiftKey ? 10 : 1;
-		area = {
-			...area, x: clamp(area.x + offset[0] * step, 0, source.naturalWidth - area.w),
-			y: clamp(area.y + offset[1] * step, 0, source.naturalHeight - area.h),
-		};
+		area = limitCrop({ ...area, x: area.x + (horizontal || 0) * step, y: area.y + (vertical || 0) * step }, cropLimits());
 		draw();
-	});
+	};
+	document.addEventListener("keydown", handleCropShortcut);
 
 	async function applyCrop(advance) {
 		if (!area || busy || loadingImage) return;
 		applySize();
 		const entry = active;
 		const selection = area;
-		const { x, y, w, h, outputW, outputH } = selection;
+		const { x, y, w, h, outputW, outputH, rotation } = selection;
+		const { width, height } = orientedSize();
 		const originalFile = cropSourceFile;
 		busy = true;
 		updateControls();
@@ -615,14 +720,22 @@ export function openProductImageEditor({
 		try {
 			let file = originalFile;
 			const scaling = w !== outputW || h !== outputH;
-			if (scaling || x || y || w !== source.naturalWidth || h !== source.naturalHeight) {
+			if (rotation || scaling || x || y || w !== width || h !== height) {
+				if (outputW > 32767 || outputH > 32767 || outputW * outputH > 32 * 1024 * 1024) {
+					throw new Error("输出尺寸过大，请调小裁切宽高后重试。");
+				}
 				const canvas = document.createElement("canvas");
 				canvas.width = outputW;
 				canvas.height = outputH;
 				const context = canvas.getContext("2d");
 				context.imageSmoothingEnabled = scaling;
 				if (scaling) context.imageSmoothingQuality = "high";
-				context.drawImage(source, x, y, w, h, 0, 0, outputW, outputH);
+				context.fillStyle = "#fff";
+				context.fillRect(0, 0, outputW, outputH);
+				context.scale(outputW / w, outputH / h);
+				context.translate(width / 2 - x, height / 2 - y);
+				context.rotate(rotation * Math.PI / 180);
+				context.drawImage(source, -source.naturalWidth / 2, -source.naturalHeight / 2);
 				const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
 				if (!blob) throw new Error("无法导出图片，请缩小裁切范围后重试。");
 				file = new File([blob], `${originalFile.name.replace(/\.[^.]+$/, "")}-裁切.png`, { type: "image/png" });
@@ -657,6 +770,17 @@ export function openProductImageEditor({
 		if (busy || drawing || savingRedraws) return;
 		if (awaitingRedrawSave && !window.confirm("放弃尚未保存的重绘结果？")) return;
 		dialog.close();
+		hideHoverImage();
+		resizeStage.disconnect();
+		document.removeEventListener("keydown", handleCropShortcut);
+		window.removeEventListener("resize", positionHoverImage);
+		++version;
+		for (const entry of redrawResults.keys()) clearRedrawResult(entry);
+		if (awaitingRedrawSave) lockRedraw(false);
+		URL.revokeObjectURL(originalUrl || "");
+		dialog.remove();
+		onClose();
+		focusBack();
 	};
 	const isNewProductDrop = event => {
 		if (!awaitingRedrawSave || event.target !== dialog) return false;
@@ -673,21 +797,20 @@ export function openProductImageEditor({
 	dialog.addEventListener("drop", event => {
 		if (!isNewProductDrop(event)) return;
 		event.preventDefault();
-		dropProducts(Array.from(event.dataTransfer.files));
+		dropProducts(Array.from(event.dataTransfer.files), event);
 	});
 	find("[data-photo-close]").addEventListener("click", closeDialog);
-	dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
-	dialog.addEventListener("close", () => {
+	backgroundButton.addEventListener("click", () => {
 		hideHoverImage();
-		window.removeEventListener("resize", positionHoverImage);
-		++version;
-		for (const entry of redrawResults.keys()) clearRedrawResult(entry);
-		if (awaitingRedrawSave) lockRedraw(false);
-		URL.revokeObjectURL(originalUrl || "");
-		dialog.remove();
-		focusBack();
+		dialog.close();
 	});
+	dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 	dialog.showModal();
 	toggleAiImage(selected);
 	void select(selected);
+	return {
+		show() {
+			if (!dialog.open) dialog.showModal();
+		},
+	};
 }

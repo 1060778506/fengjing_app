@@ -165,6 +165,13 @@
    "hidden": 1
   },
   {
+   "fieldname": "shopify_collection_suggestion",
+   "label": "待创建产品系列候选",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
    "fieldname": "description_zh",
    "label": "中文描述",
    "fieldtype": "Long Text"
@@ -320,6 +327,7 @@
   "collection_title_zh",
   "shopify_collection_id",
   "shopify_collection_store",
+  "shopify_collection_suggestion",
   "description_zh",
   "description_en",
   "natural_language",

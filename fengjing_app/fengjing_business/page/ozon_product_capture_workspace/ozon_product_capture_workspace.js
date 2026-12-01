@@ -136,6 +136,7 @@ class OzonProductCaptureWorkspace {
 			<p class="text-muted" role="status" data-save-status></p>
 			<section class="ozon-capture-section"><h4>主图</h4><div class="ozon-capture-images">${gallery(images.main)}</div></section>
 			<section class="ozon-capture-section"><h4>详情图</h4><div class="ozon-capture-images">${gallery(images.detail)}</div></section>
+			<section class="ozon-capture-section"><h4>评论图</h4><div class="ozon-capture-images">${gallery(images.review)}</div></section>
 			<section class="ozon-capture-section"><h4>SKU 明细</h4>
 				<div class="ozon-capture-skus">${skus.map((sku, index) => `<article>
 					<strong>${this.esc(sku.name || `SKU ${index + 1}`)}</strong>

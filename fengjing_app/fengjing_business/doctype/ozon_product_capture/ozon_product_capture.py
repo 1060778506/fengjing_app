@@ -59,7 +59,11 @@ def _upload_progress(doc, plan, images):
 
 def _upload_state(doc):
 	data = frappe.parse_json(doc.raw_json)
-	return _capture_image_plan(data, doc.name), frappe.parse_json(doc.image_groups or "{}")
+	plan = _capture_image_plan(data, doc.name)
+	images = frappe.parse_json(doc.image_groups or "{}")
+	if doc.upload_complete and "review" not in images:
+		plan.pop("review", None)
+	return plan, images
 
 
 @frappe.whitelist(methods=["POST"])

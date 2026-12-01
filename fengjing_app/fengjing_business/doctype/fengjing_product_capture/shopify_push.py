@@ -35,6 +35,9 @@ class ShopifyPushError(Exception):
 	pass
 
 
+ALL_PRODUCTS_COLLECTION = "All Products"
+
+
 def _domain(value):
 	raw = (value or "").strip().lower()
 	try:
@@ -172,7 +175,7 @@ class ShopifyClient:
 				return
 			cursor = page["pageInfo"]["endCursor"]
 
-	def ensure_manual_collection(self, title):
+	def ensure_manual_collection(self, title, allow_automatic=False):
 		key = _collection_title_key(title)
 		lock = hashlib.sha256(f"{self.domain}:{key}".encode()).hexdigest()
 		cache = frappe.cache
@@ -182,6 +185,8 @@ class ShopifyClient:
 				manual = [row for row in matches if row["ruleSet"] is None]
 				if len(manual) == 1:
 					return manual[0]
+				if allow_automatic and len(matches) == 1:
+					return matches[0]
 				raise ShopifyPushError("找到了同名自动系列或多个同名系列，请核对目标系列。")
 			result = self.graphql(
 				"mutation($input: CollectionInput!) { collectionCreate(input: $input) { "
@@ -245,17 +250,23 @@ class ShopifyClient:
 		return uploaded
 
 	def upload_images(self, doc, images):
-		files = {}
+		files_by_filename = {}
+		attachment_filenames = {}
 		for image in images:
-			file = frappe.get_doc("File", image["name"])
-			suffix = file.file_name.rsplit(".", 1)[-1].lower()
+			suffix = image["file_name"].rsplit(".", 1)[-1].lower()
 			digest = image["content_hash"]
 			if not digest or suffix not in {"jpg", "jpeg", "png", "webp", "gif"}:
 				raise ShopifyPushError("图片记录无效，请重新上传。")
 			filename = f"fj-{doc.name[:12]}-{digest}.{suffix}"
-			remote = self._file(filename) or self._upload_file(file.get_content(), filename, doc.publish_title)
-			files[image["name"]] = remote
-		return self._wait_for_images(files)
+			if filename not in files_by_filename:
+				remote = self._file(filename)
+				if not remote:
+					file = frappe.get_doc("File", image["name"])
+					remote = self._upload_file(file.get_content(), filename, doc.publish_title)
+				files_by_filename[filename] = remote
+			attachment_filenames[image["name"]] = filename
+		ready = self._wait_for_images(files_by_filename)
+		return {name: ready[filename] for name, filename in attachment_filenames.items()}
 
 	def _wait_for_images(self, files):
 		for _ in range(12):
@@ -296,7 +307,7 @@ class ShopifyClient:
 		if file_ids:
 			self.graphql(
 				"mutation($input: [FileUpdateInput!]!) { fileUpdate(files: $input) { userErrors { message } } }",
-				{"input": [{"id": fid, "referencesToAdd": [product["id"]]} for fid in file_ids]}, "fileUpdate",
+				{"input": [{"id": fid, "referencesToAdd": [product["id"]]} for fid in dict.fromkeys(file_ids)]}, "fileUpdate",
 			)
 
 	def attach_images(self, doc, product, images):
@@ -419,7 +430,7 @@ def cleanup_ai_images(store, run_id):
 def search_categories(search=None, parent=None, cursor=None):
 	if not frappe.has_permission(DOCTYPE, "read"):
 		frappe.throw("无权读取商品资料。", frappe.PermissionError)
-	search = str(search or "").strip()[:100]
+	search = str(search or "").strip()[:500]
 	parent = str(parent or "")
 	if parent and not re.fullmatch(r"gid://shopify/TaxonomyCategory/[a-z0-9-]+", parent):
 		frappe.throw("Shopify 类目无效，请重新选择。")
@@ -445,6 +456,22 @@ def list_collections(store):
 
 def _collection_title_key(title):
 	return " ".join(normalize("NFKC", title).casefold().split())
+
+
+def _push_collections(client, doc, store):
+	default = client.ensure_manual_collection(ALL_PRODUCTS_COLLECTION, allow_automatic=True)
+	optional = None
+	if doc.shopify_collection_store == store:
+		title = (doc.shopify_collection_title or "").strip()
+		if _collection_title_key(title) != _collection_title_key(ALL_PRODUCTS_COLLECTION):
+			if doc.shopify_collection_id:
+				optional = {"id": doc.shopify_collection_id, "title": title}
+			elif title:
+				optional = client.ensure_manual_collection(title)
+	collection_ids = [] if default.get("ruleSet") is not None else [default["id"]]
+	if optional and optional["id"] != default["id"]:
+		collection_ids.append(optional["id"])
+	return collection_ids, optional
 
 
 @frappe.whitelist(methods=["POST"])
@@ -589,6 +616,15 @@ def _save_stock(client, doc, row, variant_id, location):
 		)
 
 
+def _selected_review_images(doc, groups):
+	selection = json.loads(doc.draft_image_edits or "{}").get("review", {})
+	return [name for name in groups.get("review", []) if selection.get(name, {}).get("publish_with_detail") is not False]
+
+
+def _detail_image_html(names, files):
+	return "".join(f'<p><img src="{html.escape(files[name]["image"]["url"], quote=True)}" alt=""></p>' for name in names)
+
+
 def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location):
 	_validate_skus(rows, location)
 	if doc.product_category and not doc.shopify_category_id:
@@ -602,16 +638,11 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		existing = client.product({"handle": handle})
 		if existing and (not current or existing["id"] != current["id"]):
 			raise ShopifyPushError("这个 URL 名称已被其他 Shopify 商品使用，请更换名称后再推送。")
-	collection = None
-	if doc.shopify_collection_store == store:
-		if doc.shopify_collection_id:
-			collection = {"id": doc.shopify_collection_id, "title": doc.shopify_collection_title}
-		elif (doc.shopify_collection_title or "").strip():
-			collection = client.ensure_manual_collection(doc.shopify_collection_title)
+	collection_ids, collection = _push_collections(client, doc, store)
 	variants = _variant_inputs(rows, current, linked)
 	groups = json.loads(doc.image_groups or "{}")
 	main_images = image_ids
-	detail_images = groups.get("detail", [])
+	detail_images = [*groups.get("detail", []), *_selected_review_images(doc, groups)]
 	sku_images = {row["id"]: groups.get(f"sku_{row['id']}", []) for row in rows}
 	image_names = list(dict.fromkeys([*main_images, *detail_images, *(name for images in sku_images.values() for name in images)]))
 	if set(image_names) - attached.keys():
@@ -620,8 +651,7 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
 	remote_files = client.upload_images(doc, [attached[name] for name in image_names])
 	description = html.escape(doc.description_en or doc.description_zh or "").replace("\n", "<br>")
-	detail_html = "".join(f'<p><img src="{html.escape(remote_files[name]["image"]["url"], quote=True)}" alt=""></p>'
-		for name in detail_images)
+	detail_html = _detail_image_html(detail_images, remote_files)
 	values = {"title": doc.publish_title, "descriptionHtml": description + detail_html, "variants": variants,
 		"productOptions": [{"name": VARIANT_OPTION, "values": [
 			{"name": row["name"] or row["sku"]} for row in rows]}]}
@@ -632,14 +662,15 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		values["seo"] = seo
 	if not current:
 		values.update(handle=identifier["handle"], status="DRAFT")
-		if collection:
-			values["collections"] = [collection["id"]]
+		if collection_ids:
+			values["collections"] = collection_ids
 	product = client.put_product({"id": current["id"]} if current else identifier, values,
 		"id variants(first: 100) { nodes { id sku } }")
 	remote_by_sku = {item["sku"]: item["id"] for item in product["variants"]["nodes"]}
 	product_id = product["id"]
-	if collection and current:
-		client.join_collection(product_id, collection["id"])
+	if current:
+		for collection_id in collection_ids:
+			client.join_collection(product_id, collection_id)
 	if collection:
 		frappe.db.set_value(DOCTYPE, doc.name, {
 			"shopify_collection_id": collection["id"], "shopify_collection_title": collection["title"],
@@ -664,10 +695,11 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 			{"id": product_id, "variants": variant_media}, "productVariantsBulkUpdate",
 		)
 	if main_images:
+		main_media = dict.fromkeys(remote_files[name]["id"] for name in main_images)
 		client.graphql(
 			"mutation($id: ID!, $moves: [MoveInput!]!) { productReorderMedia(id: $id, moves: $moves) { userErrors { message } } }",
-			{"id": product_id, "moves": [{"id": remote_files[name]["id"], "newPosition": str(index)}
-				for index, name in enumerate(main_images)]}, "productReorderMedia",
+			{"id": product_id, "moves": [{"id": media_id, "newPosition": str(index)}
+				for index, media_id in enumerate(main_media)]}, "productReorderMedia",
 		)
 	measurements = [{"ownerId": remote_by_sku[row["sku"]], "namespace": "custom", "key": field,
 		"type": field_type, "value": json.dumps({"value": float(row[field]), "unit": unit})}
@@ -779,18 +811,30 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 	if draft_price is None:
 		raise ShopifyPushError("请先保存 Shopify 售价。")
 	price = _shopify_variant_price(draft_price)
-	if image_ids and not client.can_write_files:
+	groups = json.loads(doc.image_groups or "{}")
+	detail_images = []
+	if reviews := _selected_review_images(doc, groups):
+		detail_images = [*groups.get("detail", []), *reviews]
+		if set(detail_images) - attached.keys():
+			raise ShopifyPushError("有商品图片已被移除，请重新打开商品检查。")
+	if (image_ids or detail_images) and not client.can_write_files:
 		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
 	current = client.product(identifier)
 	if linked.get("product_id") and not current:
 		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
+	collection_ids, collection = _push_collections(client, doc, store)
 	values = {"title": doc.publish_title, "descriptionHtml": html.escape(doc.publish_description or "").replace("\n", "<br>")}
+	if detail_images:
+		remote_files = client.upload_images(doc, [attached[name] for name in dict.fromkeys(detail_images)])
+		values["descriptionHtml"] += _detail_image_html(detail_images, remote_files)
 	if not current:
 		values.update(
 			handle=identifier["handle"], status="DRAFT",
 			productOptions=[{"name": "Title", "values": [{"name": "Default Title"}]}],
 			variants=[{"optionValues": [{"optionName": "Title", "name": "Default Title"}], "price": price}],
 		)
+		if collection_ids:
+			values["collections"] = collection_ids
 	elif len(current["variants"]["nodes"]) != 1:
 		raise ShopifyPushError("Shopify 商品已有多个规格，请到 Shopify 后台维护。")
 	product = client.put_product({"id": current["id"]} if current else identifier, values)
@@ -799,6 +843,13 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
 		"previous_product_ids": _previous_product_ids(state, store)}
 	_state(doc, state)
+	if current:
+		for collection_id in collection_ids:
+			client.join_collection(product_id, collection_id)
+	if collection and not doc.shopify_collection_id:
+		frappe.db.set_value(DOCTYPE, doc.name, {
+			"shopify_collection_id": collection["id"], "shopify_collection_title": collection["title"],
+		}, update_modified=False)
 	client.set_price(product, doc.publish_sku, price)
 	client.attach_images(doc, product, [attached[fid] for fid in image_ids])
 	return bool(current)

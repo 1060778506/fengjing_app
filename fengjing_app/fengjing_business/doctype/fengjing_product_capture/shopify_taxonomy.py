@@ -114,7 +114,8 @@ def ai_category_candidates(text, selected=None):
 
 
 def search_category_ids(search):
-	terms = search.casefold().split()
+	query = search.casefold()
+	terms = query.split()
 	matches = []
 	english = category_paths("en")
 	chinese = category_paths("zh-CN")
@@ -124,8 +125,9 @@ def search_category_ids(search):
 		if all(term in full_name for term in terms):
 			name = localized.rsplit(" > ", 1)[-1]
 			leaf_names = f"{path.rsplit(' > ', 1)[-1]} {name}".casefold()
-			matches.append((not all(term in leaf_names for term in terms), len(name), name, category_id))
-	return [category_id for _, _, _, category_id in sorted(matches)]
+			matches.append((query not in (path.casefold(), localized.casefold()),
+				not all(term in leaf_names for term in terms), len(name), name, category_id))
+	return [match[-1] for match in sorted(matches)]
 
 
 def category_page(search, parent, offset):

@@ -54,8 +54,10 @@ def _add_product(bundle, doc, index):
 	title = _safe_label(doc.source_title_zh or doc.source_title) or "商品"
 	folder = f"{index:03d}-{title}"
 	groups = _manual_image_groups(doc)
-	folders = [(f"{folder}/主图", groups.get("main", [])), (f"{folder}/详情", groups.get("detail", []))]
-	for name in ("主图", "详情", "SKU"):
+	folders = [("主图", groups.get("main", [])), ("详情", groups.get("detail", []))]
+	if groups.get("review"):
+		folders.append(("评论图", groups["review"]))
+	for name in ("SKU", *(name for name, _ in folders)):
 		bundle.writestr(f"{folder}/{name}/", b"")
 	details = []
 	count = 0
@@ -63,9 +65,9 @@ def _add_product(bundle, doc, index):
 		for directory, images in folders:
 			for number, image in enumerate(images, 1):
 				path = _file_path(image)
-				bundle.write(path, f"{directory}/{number:02d}{Path(image['file_name']).suffix}")
+				bundle.write(path, f"{folder}/{directory}/{number:02d}{Path(image['file_name']).suffix}")
 				count += 1
-				if directory.endswith("/详情"):
+				if directory == "详情":
 					details.append(path)
 		for number, row in enumerate(manual_sku_rows(doc) or [], 1):
 			label = _safe_label(row["sku"]) or "SKU"

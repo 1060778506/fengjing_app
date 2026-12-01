@@ -86,6 +86,7 @@ function sourceDetails(raw) {
 	for (const [label, urls] of [
 		["来源主图", source.mainImages], ["来源详情图", source.detailImages],
 		["来源规格图", skus.map(sku => sku?.image).filter(Boolean)],
+		["来源评论图", reviews.flatMap(review => Array.isArray(review?.images) ? review.images : [])],
 	]) {
 		if (!Array.isArray(urls) || !urls.length) continue;
 		const links = urls.map(file => externalLink(typeof file === "string" ? file : file?.url || file?.src)).filter(Boolean);
@@ -97,14 +98,6 @@ function sourceDetails(raw) {
 			`来源视频 ${index + 1}`)).filter(Boolean);
 		if (videos.length) sections.push(`<details class="pcap-review-section"><summary>来源视频（${videos.length}）</summary>
 			<ol class="pcap-review-links">${videos.map(link => `<li>${link}</li>`).join("")}</ol></details>`);
-	}
-	if (reviews.length) {
-		sections.push(`<details class="pcap-review-section"><summary>来源评价（${reviews.length}）</summary>${table(
-			["评价内容", "日期", "规格"],
-			reviews.map(review => typeof review === "string" ? [review] : [
-				review?.content || review?.text || review?.body || review?.comment, review?.date || review?.time, review?.sku || review?.spec,
-			].map(value => typeof value === "object" ? JSON.stringify(value) : value)),
-		)}</details>`);
 	}
 	return sections.join("");
 }
@@ -158,7 +151,7 @@ export function openProductCaptureReview({ root, button, record, fields, skus, g
 	function renderImages() {
 		const archive = new Map((saved.archive || []).map(image => [image.name, image]));
 		const used = new Set();
-		const imageGroups = [["main", "主图"], ["detail", "详情图"], ...skus.map((sku, index) => [
+		const imageGroups = [["main", "主图"], ["detail", "详情图"], ["review", "评论图"], ...skus.map((sku, index) => [
 			"sku_" + sku.id, `SKU ${index + 1}${sku.name_zh || sku.name ? " · " + (sku.name_zh || sku.name) : ""}`,
 		])];
 		const sections = [];

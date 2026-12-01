@@ -35,10 +35,10 @@ PUSH_BUSY = {"排队中", "推送中"}
 PUSH_STALE_AFTER = timedelta(minutes=30)
 FOLDER_ROOT = "商品采集图片"
 MANUAL_PLATFORM = "manual"
-IMAGE_GROUPS = ("main", "detail")
+IMAGE_GROUPS = ("main", "detail", "review")
 REDRAW_ORIGINALS = "redraw_originals"
 REMOVED_IMAGE_PREFIX = "removed_"
-PRODUCT_IMAGE_GROUP = re.compile(r"(?:main|detail|sku_[0-9a-f]{32})")
+PRODUCT_IMAGE_GROUP = re.compile(r"(?:main|detail|review|sku_[0-9a-f]{32})")
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
 AI_PROMPT_KEYS = {
 	"product_quantity": "fengjing_product_capture_ai_quantity_prompt",
@@ -297,6 +297,12 @@ def _capture_image_plan(data, name):
 		image_url = _url(row.get("image"))
 		if image_url:
 			groups[f"sku_{_capture_sku_id(name, index)}"] = [image_url]
+	reviews = data.get("reviews")
+	if data.get("captureMode") in {"b2b", "ozon"} and isinstance(reviews, list):
+		groups["review"] = urls([
+			value for row in reviews if isinstance(row, dict) and isinstance(row.get("images"), list)
+			for value in row["images"]
+		])
 	return groups
 
 
@@ -575,8 +581,11 @@ def save_manual_product(product):
 	):
 		frappe.throw("替换图片的位置有误。")
 	original_uploads = _uploaded_images(frappe.request.files.getlist(REDRAW_ORIGINALS), unique=False)
+	previous_groups = frappe.parse_json(doc.image_groups or "{}")
 	for group in groups:
 		retained = data.get(f"{group}_images", [])
+		if group == "review" and "review_images" not in data and "review" not in (image_order or {}) and not uploads[group]:
+			retained = previous_groups.get(group, [])
 		if not isinstance(retained, list) or any(
 			not isinstance(file_name, str) or file_name not in known_names for file_name in retained
 		):
@@ -595,6 +604,11 @@ def save_manual_product(product):
 	collection_store = _text(data.get("collection_store", doc.shopify_collection_store), 140)
 	if collection_id and (not re.fullmatch(r"gid://shopify/Collection/[0-9]+", collection_id) or not collection_store):
 		frappe.throw("请重新选择 Shopify 产品系列。")
+	suggestion = frappe.parse_json(data.get("collection_suggestion", doc.shopify_collection_suggestion) or "{}")
+	if not isinstance(suggestion, dict):
+		frappe.throw("待创建的 Shopify 产品系列无效。")
+	suggested_title = _text(suggestion.get("title"), 140)
+	suggested_store = _text(suggestion.get("store"), 140)
 	if sku_rows is None:
 		price = _amount(data.get("price"), "Shopify 售价")
 		if not doc.sku_rows:
@@ -624,6 +638,8 @@ def save_manual_product(product):
 		"shopify_collection_id": collection_id,
 		"shopify_collection_store": collection_store,
 		"shopify_collection_title": _text(data.get("collection_title", doc.shopify_collection_title), 140) if collection_store else "",
+		"shopify_collection_suggestion": json.dumps({"store": suggested_store, "title": suggested_title}, ensure_ascii=False)
+			if suggested_store and suggested_title else None,
 		"collection_title_zh": _text(data.get("collection_title_zh", doc.collection_title_zh), 140),
 		"description_zh": _text(data.get("description_zh"), 50000), "description_en": english,
 		"natural_language": _text(data.get("natural_language", doc.natural_language), 50000),
@@ -681,7 +697,6 @@ def save_manual_product(product):
 					copy_sources[image] = source
 				image_slots[group].append(image)
 		grouped[group] = list(dict.fromkeys(image_slots[group]))
-	previous_groups = frappe.parse_json(doc.image_groups or "{}")
 	originals = list(previous_groups.get(REDRAW_ORIGINALS) or [])
 	original_slots = []
 	for content, digest, suffix in original_uploads:
@@ -742,6 +757,8 @@ def _manual_image_edit_state(submitted, image_slots, known_names, original_slots
 			if not isinstance(state, dict):
 				frappe.throw("图片编辑记录有误。")
 			normalized = {}
+			if group in {"review", REMOVED_IMAGE_PREFIX + "review"} and type(state.get("publish_with_detail")) is bool:
+				normalized["publish_with_detail"] = state["publish_with_detail"]
 			copied_from = state.get("copied_from")
 			if isinstance(copied_from, str) and copied_from in known_names:
 				normalized["copied_from"] = copied_from
@@ -755,9 +772,13 @@ def _manual_image_edit_state(submitted, image_slots, known_names, original_slots
 					frappe.throw("请选择当前商品的原图。")
 				normalized[key] = source
 			crop = state.get("crop")
-			if isinstance(crop, dict) and all(type(crop.get(key)) is int and crop[key] >= 0
-				for key in ("x", "y", "w", "h", "outputW", "outputH")):
-				normalized["crop"] = crop
+			if isinstance(crop, dict) and all(type(crop.get(key)) is int for key in ("x", "y")) and all(
+				type(crop.get(key)) is int and crop[key] > 0 for key in ("w", "h", "outputW", "outputH")
+			):
+				normalized["crop"] = {key: crop[key] for key in ("x", "y", "w", "h", "outputW", "outputH")}
+				rotation = crop.get("rotation")
+				if type(rotation) is int and rotation in (0, 90, 180, 270):
+					normalized["crop"]["rotation"] = rotation
 			if normalized:
 				result.setdefault(group, {})[image_name] = normalized
 	return result
@@ -896,10 +917,14 @@ def _capture_data(doc):
 		"source_price", "source_currency", "publish_title", "publish_sku", "publish_price",
 		"publish_description", "push_status", "push_message", "product_category", "shopify_category_id",
 		"shopify_collection_id", "shopify_collection_title", "shopify_collection_store", "collection_title_zh",
+		"shopify_collection_suggestion",
 		"description_zh", "description_en", "natural_language", "seo_title", "seo_title_zh",
 		"seo_description", "seo_description_zh", "seo_handle", "workbench_draft", "draft_group",
 	)
 	record = {field: doc.get(field) for field in fields}
+	if doc.shopify_category_id:
+		record["product_category"] = (category_paths("zh-CN").get(doc.shopify_category_id)
+			or category_paths("en").get(doc.shopify_category_id) or doc.product_category)
 	if doc.workbench_draft and doc.owner != frappe.session.user:
 		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
 	if doc.workbench_draft and not doc.draft_group and doc.raw_json:
@@ -919,8 +944,6 @@ def _capture_data(doc):
 	record["shopify_locked"] = bool(active_shopify_links(doc))
 	record["shopify_push_label"] = shopify_push_label(doc)
 	record["can_delete"] = capture_can_delete(doc) and doc.has_permission("delete")
-	if doc.shopify_category_id:
-		record["product_category"] = category_paths("zh-CN").get(doc.shopify_category_id, doc.product_category)
 	if doc.push_status in PUSH_BUSY and not push_active(doc):
 		record.update(push_status="失败", push_message="上次推送超时，可以重新推送。")
 	images = {row.name: {"name": row.name, "file_url": row.file_url} for row in _images(doc.name)}
