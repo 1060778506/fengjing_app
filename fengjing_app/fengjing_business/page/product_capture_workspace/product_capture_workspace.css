@@ -237,6 +237,7 @@
 .pcap-image-slot-plus { font-size: 24px; line-height: 1; }
 .pcap-drop { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 8px; border: 1px dashed var(--capture-line); border-radius: 6px; color: var(--capture-muted); }
 .pcap-drop.is-dragging, .pcap-image-slot.is-dragging { border-color: var(--primary); background: var(--control-bg); color: var(--capture-ink); }
+.pcap-images figure.is-dragging { outline: 2px solid var(--primary); background: var(--control-bg); }
 .pcap-image-actions .btn.is-dragging { outline: 2px solid var(--primary); }
 .pcap-image-actions { display: flex; align-items: center; gap: 4px; margin-top: 5px; }
 .pcap-image-actions .btn { display: inline-flex; align-items: center; height: 24px; padding: 0 5px; line-height: 1; white-space: nowrap; }

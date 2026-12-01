@@ -567,6 +567,13 @@ def save_manual_product(product):
 			frappe.throw("图片顺序有误，请重新选择。")
 	grouped = {}
 	uploads = _manual_image_uploads(frappe.request.files, groups, data.get("image_upload_groups"))
+	replacements = data.get("image_replacements", {})
+	if not isinstance(replacements, dict) or any(
+		not PRODUCT_IMAGE_GROUP.fullmatch(group) or group not in uploads or not isinstance(indices, list)
+		or any(type(index) is not int or not 0 <= index < len(uploads[group]) for index in indices)
+		for group, indices in replacements.items()
+	):
+		frappe.throw("替换图片的位置有误。")
 	original_uploads = _uploaded_images(frappe.request.files.getlist(REDRAW_ORIGINALS), unique=False)
 	for group in groups:
 		retained = data.get(f"{group}_images", [])
@@ -639,10 +646,10 @@ def save_manual_product(product):
 	copy_sources = {}
 	for group in groups:
 		added = []
-		for content, digest, suffix in uploads[group]:
-			if crop_detail and group == "detail":
-				# Repeated slices may share pixels but need their own attachment slots.
-				image = _insert_image(doc, content, digest, suffix, file_name=f"detail-crop-{uuid4().hex}.{suffix}")
+		for position, (content, digest, suffix) in enumerate(uploads[group]):
+			if (crop_detail and group == "detail") or position in replacements.get(group, []):
+				# Repeated slices or replacements may share pixels but need their own attachment slots.
+				image = _insert_image(doc, content, digest, suffix, file_name=f"capture-{uuid4().hex}.{suffix}")
 				added.append(image.name)
 				continue
 			if digest not in by_hash:
