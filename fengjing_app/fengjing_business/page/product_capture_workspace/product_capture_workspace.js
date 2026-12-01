@@ -1168,7 +1168,7 @@ class ProductCaptureWorkspace {
 		const id = ++this.draftSequence;
 		const editor = $("<section>", { class: "pcap-detail", "data-product-draft": id, hidden: true });
 		const images = { main: [], detail: [], review: [], ...data.image_groups };
-		const draft = { id, group, token, editor, images, record: data.record, revision: 0, savedRevision: -1 };
+		const draft = { id, group, token, editor, images, record: data.record, revision: 0, savedRevision: -1, removing: false };
 		this.drafts.set(id, draft);
 		if (!this.draftGroups.has(group)) this.draftGroups.set(group, group === PENDING_B2B_GROUP ? 0 : ++this.draftGroupSequence);
 		this.renderManual(data, editor);
