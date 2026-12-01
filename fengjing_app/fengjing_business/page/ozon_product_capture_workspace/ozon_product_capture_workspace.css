@@ -1,6 +1,6 @@
 .ozon-capture {
 	display: grid;
-	grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
+	grid-template-columns: minmax(200px, 268px) minmax(0, 1fr);
 	gap: 16px;
 	padding: 12px;
 }
@@ -9,7 +9,10 @@
 .ozon-capture-list [data-pages], .ozon-capture-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .ozon-capture-row {
 	display: grid;
-	gap: 3px;
+	grid-template-columns: 46px minmax(0, 1fr);
+	align-items: center;
+	gap: 9px;
+	width: 100%;
 	padding: 8px;
 	border: 1px solid var(--border-color);
 	border-radius: 5px;
@@ -19,25 +22,106 @@
 	overflow-wrap: anywhere;
 }
 .ozon-capture-row[aria-pressed="true"] { border-color: var(--primary); background: var(--control-bg); }
-.ozon-capture-row small { color: var(--text-muted); }
-.ozon-capture-detail { padding: 14px; border: 1px solid var(--border-color); border-radius: 7px; }
-.ozon-capture-heading { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
-.ozon-capture-heading h3 { margin: 0 0 5px; font-size: 18px; overflow-wrap: anywhere; }
-.ozon-capture-source { margin-block: 12px; overflow-wrap: anywhere; }
-.ozon-capture-source a { margin-inline-start: 8px; }
-.ozon-capture fieldset { display: grid; justify-items: start; gap: 5px; }
-.ozon-capture fieldset label { width: 100%; max-width: 700px; }
-.ozon-capture fieldset .form-control { margin-top: 4px; }
+.ozon-capture-thumb {
+	display: grid;
+	place-items: center;
+	width: 46px;
+	height: 46px;
+	overflow: hidden;
+	border: 1px solid var(--border-color);
+	border-radius: 5px;
+	background: var(--bg-color);
+	color: var(--text-muted);
+	font-size: 11px;
+}
+.ozon-capture-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.ozon-capture-row-info { display: grid; gap: 3px; min-width: 0; }
+.ozon-capture-row-info strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ozon-capture-row-info small { color: var(--text-muted); }
+.ozon-capture-detail > p { padding: 14px; }
+.ozon-capture-card { padding: 14px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--card-bg, var(--fg-color)); }
+.ozon-capture-ai-action { margin-inline-start: auto; }
+.ozon-capture-template-name { align-self: center; min-width: 0; overflow-wrap: anywhere; }
+.ozon-capture-product { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr);
+	grid-template-areas: "title main ." "detail review ."; gap: 12px 16px; align-items: start;
+	min-width: 0; margin-top: 14px; }
+.ozon-capture-title-field { grid-area: title; display: grid; gap: 5px; }
+.ozon-capture-title-label { justify-self: start; padding: 0; border: 0; background: transparent; color: inherit; font-weight: 600; }
+.ozon-capture-title-label:hover { color: var(--primary); }
 .ozon-capture [data-save-status]:empty { display: none; }
 .ozon-capture-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-color); }
-.ozon-capture-section h4, .ozon-capture-section summary { font-size: 14px; font-weight: 600; }
-.ozon-capture-section summary { cursor: pointer; }
-.ozon-capture-section pre { max-height: 460px; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ozon-capture-images { display: flex; flex-wrap: wrap; gap: 6px; }
-.ozon-capture-images img { display: block; width: 92px; height: 92px; object-fit: contain; background: var(--bg-color); }
-.ozon-capture-skus { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 8px; }
-.ozon-capture-skus article { display: grid; gap: 5px; padding: 8px; border: 1px solid var(--border-color); border-radius: 5px; }
+.ozon-capture-product > [data-gallery] { min-width: 0; margin-top: 0; }
+.ozon-capture-product > [data-gallery="main"] { grid-area: main; padding-top: 0; border-top: 0; }
+.ozon-capture-product > [data-gallery="detail"] { grid-area: detail; }
+.ozon-capture-product > [data-gallery="review"] { grid-area: review; }
+.ozon-capture-product > [data-gallery="main"] h4 { margin-top: 0; }
+.ozon-capture-section h4 { font-size: 14px; font-weight: 600; }
+.ozon-capture-images { display: flex; flex-wrap: wrap; align-items: start; gap: 6px; }
+.ozon-capture-image-card { display: grid; gap: 4px; margin: 0; padding: 4px; border: 1px solid var(--border-color); border-radius: 5px; }
+.ozon-capture-image { display: block; overflow: hidden; padding: 0; border: 0; border-radius: 3px; background: var(--bg-color); }
+.ozon-capture-images img { display: block; width: 78px; height: 78px; object-fit: contain; }
+.ozon-capture-sku-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--border-color); border-radius: 5px; }
+.ozon-capture-sku-cards { display: grid; width: max-content; min-width: 100%; }
+.ozon-capture-sku-card { display: grid; grid-template-columns: 142px 1fr; gap: 12px; align-items: start; margin: 0;
+	padding: 10px; border-block-end: 1px solid var(--border-color); }
+.ozon-capture-sku-card:last-child { border-block-end: 0; }
+.ozon-capture-sku-summary { display: grid; justify-items: center; gap: 8px; overflow-wrap: anywhere;
+	padding-inline-end: 10px; border-inline-end: 1px solid var(--border-color); }
+.ozon-capture-sku-source-price { display: grid; justify-items: start; gap: 2px; box-sizing: border-box; width: 112px; padding: 6px 8px;
+	border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); }
+.ozon-capture-sku-source-price strong { font-size: 17px; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.ozon-capture-sku-name { width: 112px; font-weight: 500; overflow-wrap: anywhere; }
+.ozon-capture-sku-fields { display: grid; grid-template-columns: var(--ozon-sku-columns);
+	grid-template-rows: repeat(3, minmax(45px, auto)); gap: 8px; align-items: start; }
+.ozon-capture-sku-zone { grid-row: 1 / 4; align-self: stretch; margin: -3px; border-radius: 5px;
+	background: color-mix(in srgb, var(--primary) 1%, var(--card-bg, var(--fg-color))); pointer-events: none; }
+.ozon-capture-template-field > label { display: block; min-width: 0; margin: 0; white-space: nowrap; }
+.ozon-capture-sku-fields .form-control { min-width: 0; width: 100%; }
+.ozon-capture-sku-photo { display: grid; place-items: center; width: 112px; height: 112px; border-radius: 5px; overflow: hidden;
+	padding: 0; border: 0; background: var(--bg-color); color: var(--text-muted); font-size: 11px; }
+.ozon-capture-sku-photo img { width: 100%; height: 100%; object-fit: contain; }
+.ozon-capture-dialog { width: min(560px, calc(100% - 28px)); max-height: 85vh; padding: 16px; border: 1px solid var(--border-color);
+	border-radius: 7px; background: var(--card-bg, var(--fg-color)); color: var(--text-color); }
+.ozon-capture-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.ozon-capture-dialog h3 { margin: 0 0 12px; font-size: 16px; }
+.ozon-capture-dialog:has(.ozon-capture-raw) { width: min(920px, calc(100% - 28px)); }
+.ozon-capture-raw { max-height: 62vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ozon-capture-ai-input { display: grid; gap: 7px; overflow-wrap: anywhere; }
+.ozon-capture-ai-input h4 { margin: 0; }
+.ozon-capture-template-field { position: relative; display: grid; align-content: start; gap: 4px; min-width: 0; }
+.ozon-capture-template-input.has-options { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 4px; }
+.ozon-capture-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.ozon-capture-dialog footer small { margin-inline-end: auto; }
+.ozon-picture-editor { width: min(880px, calc(100% - 24px)); max-height: 92vh; padding: 14px; border: 1px solid var(--border-color);
+	border-radius: 8px; background: var(--card-bg, var(--fg-color)); color: var(--text-color); }
+.ozon-picture-editor::backdrop { background: rgb(0 0 0 / 40%); }
+.ozon-picture-editor [hidden] { display: none !important; }
+.ozon-picture-header, .ozon-picture-editor footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.ozon-picture-header { margin-bottom: 10px; }
+.ozon-picture-header [aria-pressed="true"] { outline: 1px solid var(--primary); background: var(--control-bg, var(--bg-color)); }
+.ozon-picture-previews { display: flex; gap: 10px; justify-content: center; }
+.ozon-picture-previews figure { margin: 0; flex: 1; max-width: 400px; min-width: 0; background: var(--bg-color); }
+.ozon-picture-previews img { width: 100%; height: min(34vh, 330px); object-fit: contain; }
+.ozon-picture-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 8px; margin-top: 10px; }
+.ozon-picture-form label { display: grid; gap: 4px; margin: 0; }
+.ozon-picture-prompt, .ozon-picture-form footer { grid-column: 1 / -1; }
+.ozon-picture-editor footer { justify-content: flex-end; }
+.ozon-picture-crop-stage { display: grid; justify-items: center; background: var(--bg-color); margin-bottom: 10px; }
+.ozon-picture-crop-stage canvas { display: block; max-width: 100%; max-height: 62vh; object-fit: contain; touch-action: none; cursor: crosshair; }
+.ozon-picture-editor [data-crop-size] { margin-inline-end: auto; }
+.ozon-picture-editor [data-status] { margin: 8px 0 0; }
+.ozon-picture-editor [data-status]:empty { display: none; }
+.ozon-detail-crop-scroll { max-height: min(65vh, 680px); overflow: auto; background: var(--bg-color); }
+.ozon-detail-crop-scroll:has([hidden]) { display: none; }
+.ozon-detail-crop-strip { position: relative; width: min(200px, 100%); margin: 0 auto; background: #fff; cursor: crosshair; }
+.ozon-detail-crop-strip img { display: block; width: 100%; height: auto; user-select: none; }
+.ozon-detail-crop-strip [data-ozon-cut-line] { position: absolute; inset-inline: 0; height: 14px; transform: translateY(-50%);
+	padding: 0; border: 0; background: transparent; cursor: ns-resize; touch-action: none; }
+.ozon-detail-crop-strip [data-ozon-cut-line]::after { content: ""; display: block; height: 2px;
+	background: #df3838; box-shadow: 0 0 0 1px rgb(255 255 255 / 75%); }
+.ozon-picture-editor [data-detail-crop-panel] footer { margin-top: 10px; }
+.ozon-picture-editor [data-detail-crop-status] { margin-inline-end: auto; }
 @media (max-width: 650px) {
 	.ozon-capture { grid-template-columns: 1fr; }
-	.ozon-capture-heading { flex-wrap: wrap; }
+	.ozon-capture-product { grid-template-columns: 1fr; grid-template-areas: "title" "main" "detail" "review"; }
 }

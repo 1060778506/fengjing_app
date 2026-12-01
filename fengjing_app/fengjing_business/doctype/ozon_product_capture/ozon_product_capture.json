@@ -29,6 +29,7 @@
   "image_groups",
   "product_title",
   "notes",
+  "workbench_edits",
   "original_section",
   "raw_json"
  ],
@@ -100,13 +101,21 @@
   },
   {
    "fieldname": "product_title",
-   "label": "草稿标题",
+   "label": "商品标题",
    "fieldtype": "Data"
   },
   {
    "fieldname": "notes",
    "label": "备注",
    "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "workbench_edits",
+   "label": "工作台编辑记录",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "original_section",
