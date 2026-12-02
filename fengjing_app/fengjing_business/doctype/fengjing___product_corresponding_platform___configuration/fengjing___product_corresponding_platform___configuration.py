@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Fengjing E-Commerce and contributors
 # For license information, please see license.txt
 
+import json
 from urllib.parse import urlsplit
 from textwrap import dedent
 
@@ -93,6 +94,37 @@ def get_teamorouter_models(row_name):
         for item in data.get("data", [])
         if isinstance(item, dict) and item.get("id")
     ))}
+
+
+def get_configured_teamorouter_models(config, preferred=None):
+    rows = [
+        row for row in config.get("丰境_ai配置页面") or []
+        if row.get("丰境_ai来源") == "Teamorouter" and (row.get("丰境_ai秘钥") or "").strip()
+    ]
+    routes = {}
+
+    def add(row, names):
+        for name in names:
+            if isinstance(name, str) and name.strip():
+                routes.setdefault(name.strip(), row.name)
+
+    for row in rows:
+        try:
+            saved = json.loads(row.get("中转站模型列表_json") or "[]")
+        except (TypeError, ValueError):
+            saved = []
+        add(row, [row.get("中转站模型"), *(saved if isinstance(saved, list) else [])])
+    if not preferred or preferred in routes:
+        return routes
+
+    for row in rows:
+        key = f"teamorouter-model-catalog:{row.name}:{row.modified}"
+        catalog = frappe.cache.get_value(key)
+        if catalog is None:
+            catalog = get_teamorouter_models(row.name).get("models") or []
+            frappe.cache.set_value(key, catalog, expires_in_sec=900 if catalog else 60)
+        add(row, catalog)
+    return routes
 
 
 @frappe.whitelist(methods=["POST"])

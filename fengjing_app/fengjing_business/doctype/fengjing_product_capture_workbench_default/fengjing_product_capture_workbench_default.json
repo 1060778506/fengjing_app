@@ -1,0 +1,15 @@
+{
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["platform", "crop_width", "crop_height", "ai_model", "product_prompt"],
+ "fields": [
+  {"fieldname": "platform", "fieldtype": "Select", "label": "适用工作台", "options": "\nB2B\nOzon", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "crop_width", "fieldtype": "Int", "label": "默认裁切宽度（像素）", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "crop_height", "fieldtype": "Int", "label": "默认裁切高度（像素）", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "ai_model", "fieldtype": "Data", "label": "默认商品 AI 模型", "reqd": 1, "in_list_view": 1, "columns": 4},
+  {"fieldname": "product_prompt", "fieldtype": "Long Text", "label": "商品提示词", "reqd": 1}
+ ],
+ "istable": 1,
+ "module": "Fengjing Business",
+ "name": "Fengjing Product Capture Workbench Default"
+}

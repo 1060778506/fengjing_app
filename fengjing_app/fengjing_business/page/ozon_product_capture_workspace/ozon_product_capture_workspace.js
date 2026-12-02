@@ -8,14 +8,21 @@ class OzonProductCaptureWorkspace {
 	constructor(page) {
 		this.api = "fengjing_app.fengjing_business.doctype.ozon_product_capture.ozon_product_capture.";
 		this.redrawApi = this.api.replace(/ozon_product_capture\.$/, "ozon_image_redraw.");
+		this.categoryApi = this.api.replace(/ozon_product_capture\.$/, "ozon_capture_category.");
+		this.productAiApi = this.api.replace(/ozon_product_capture\.$/, "ozon_product_ai.");
 		this.root = $("<div class='ozon-capture'></div>").appendTo(page.main);
 		this.page = 1;
 		this.listRequest = 0;
 		this.detailRequest = 0;
 		this.selected = "";
 		this.skuDrafts = new Map();
+		this.skuGallerySelection = { main: new Map(), detail: new Map() };
+		this.productAiJobs = new Map();
 		this.root.html(`
 			<aside class="ozon-capture-list">
+				<select data-ozon-store class="form-control" aria-label="Ozon 店铺" disabled>
+					<option value="">正在读取 Ozon 店铺…</option>
+				</select>
 				<input type="search" data-search class="form-control" placeholder="搜索标题或来源商品编号" aria-label="搜索采集记录">
 				<div data-records></div>
 				<nav data-pages aria-label="采集记录分页"></nav>
@@ -23,6 +30,7 @@ class OzonProductCaptureWorkspace {
 			<section data-detail class="ozon-capture-detail" aria-label="商品详情">
 				<p class="text-muted">请选择一条采集记录。</p>
 			</section>`);
+		this.root.on("change", "[data-ozon-store]", () => this.loadTemplateCategory());
 		this.root.on("input", "[data-search]", () => {
 			clearTimeout(this.searchTimer);
 			this.searchTimer = setTimeout(() => { this.page = 1; void this.loadList(); }, 250);
@@ -45,7 +53,50 @@ class OzonProductCaptureWorkspace {
 		this.root.on("click", "[data-remove]", () => this.confirmDelete());
 		this.root.on("click", "[data-remove-image]", event => void this.removeImage(event.currentTarget));
 		this.root.on("click", "[data-image-editor]", event => void this.openImageEditor(event.currentTarget));
+		this.root.on("change", "[data-ozon-copy-select]", event => this.selectSkuGallerySource(event.currentTarget));
+		this.root.on("click", "[data-add-selected-sku]", event => {
+			const { addSelectedSku: group, sourceType } = event.currentTarget.dataset;
+			const sources = this.selectedSkuGallerySources(sourceType);
+			if (sources.length) void this.saveSkuGallery({ group, action: "copy", sources });
+		});
+		this.root.on("click", "[data-pick-sku-gallery]", event => {
+			const button = event.currentTarget;
+			const picker = button.closest("[data-sku-gallery-drop]").querySelector("[data-sku-gallery-picker]");
+			picker.dataset.replaceSlot = button.dataset.replaceSlot ?? "";
+			picker.multiple = !picker.dataset.replaceSlot;
+			picker.click();
+		});
+		this.root.on("change", "[data-sku-gallery-picker]", event => {
+			const picker = event.currentTarget;
+			const files = Array.from(picker.files);
+			picker.value = "";
+			if (files.length) void this.saveSkuGallery({
+				group: picker.dataset.skuGalleryPicker, action: "upload", files, slot: picker.dataset.replaceSlot,
+			});
+		});
+		this.root.on("dragover", "[data-sku-gallery-drop]", event => {
+			const transfer = event.originalEvent.dataTransfer;
+			if (!transfer?.types.includes("Files")) return;
+			event.preventDefault();
+			transfer.dropEffect = "copy";
+		});
+		this.root.on("drop", "[data-sku-gallery-drop]", event => {
+			event.preventDefault();
+			const files = Array.from(event.originalEvent.dataTransfer?.files || []);
+			if (!files.length) return;
+			const slot = files.length === 1 ? event.target.closest("[data-sku-gallery-slot]")?.dataset.skuGallerySlot : undefined;
+			void this.saveSkuGallery({ group: event.currentTarget.dataset.skuGalleryDrop, action: "upload", files, slot });
+		});
+		this.root.on("click", "[data-remove-sku-gallery]", event => {
+			const { removeSkuGallery: group, imageSlot: slot } = event.currentTarget.dataset;
+			void this.saveSkuGallery({ group, action: "remove", slot });
+		});
 		this.root.on("click", "[data-open-json]", event => this.openRawJson(event.currentTarget));
+		this.root.on("click keydown", "[data-sync-sku-field]", event => {
+			if (event.type === "keydown" && event.key !== "Enter" && event.key !== " ") return;
+			event.preventDefault();
+			void this.syncSkuField(event.currentTarget.htmlFor);
+		});
 		this.root.on("input", "[data-sku-form] input, [data-sku-form] textarea", event => this.updateSkuDraft(event.currentTarget));
 		this.root.on("change", "[data-sku-form] select[data-template-key]", event => this.updateSkuDraft(event.currentTarget));
 		this.root.on("change", "[data-add-template-option]", event => this.addTemplateOption(event.currentTarget));
@@ -63,8 +114,13 @@ class OzonProductCaptureWorkspace {
 			input.value = "";
 			if (file) void this.uploadSkuTemplate(file);
 		});
-		this.root.on("click", "[data-product-ai]", event => this.openProductAi(event.currentTarget));
+		this.root.on("click", "[data-product-ai]", () => void this.runProductAi());
+		this.root.on("click", "[data-open-product-prompt]", event => void this.openProductPrompt(event.currentTarget));
+		this.root.on("change", "[data-product-ai-model]", event => { this.selectedProductAiModel = event.currentTarget.value; });
 		page.set_secondary_action("刷新", () => {
+			this.categoryLookup = null;
+			void this.loadStores();
+			void this.loadProductAiModels();
 			void this.loadList();
 			if (this.selected && !this.dirty && !this.skuDrafts.size && !this.working) void this.loadRecord(this.selected);
 		}, "refresh");
@@ -74,9 +130,85 @@ class OzonProductCaptureWorkspace {
 			if (name === this.selected && !this.dirty && !this.skuDrafts.size && !this.working &&
 				!this.openingPictureEditor && !this.root.find(".ozon-picture-editor[open]").length) void this.loadRecord(name);
 		});
+		void this.loadStores();
+		void this.loadProductAiModels();
 	}
 
 	esc(value) { return frappe.utils.escape_html(String(value ?? "")); }
+
+	async loadProductAiModels() {
+		try {
+			this.productAiOptions = await frappe.xcall(this.productAiApi + "get_ozon_product_ai_options", {}, "GET");
+		} catch {
+			this.productAiOptions = { models: [], error: true };
+		}
+		this.renderProductAiModels();
+	}
+
+	renderProductAiModels() {
+		const select = this.root.find("[data-product-ai-model]")[0];
+		if (!select || !this.productAiOptions) return;
+		const { models, default_model: preferred, error } = this.productAiOptions;
+		const available = models.includes(preferred);
+		const label = error ? "AI 模型读取失败" : !models.length ? "暂无可用 AI 模型" :
+			available ? "选择 AI 模型" : `${preferred} 不可用，请选择模型`;
+		select.replaceChildren(new Option(label, ""), ...models.map(model => new Option(model, model)));
+		select.value = models.includes(this.selectedProductAiModel) ? this.selectedProductAiModel : available ? preferred : "";
+		select.disabled = !models.length;
+	}
+
+	async loadStores() {
+		const select = this.root.find("[data-ozon-store]")[0];
+		select.disabled = true;
+		try {
+			const stores = await frappe.xcall(this.categoryApi + "list_ozon_capture_stores", {}, "GET");
+			const previous = select.value;
+			select.replaceChildren(new Option(stores.length ? "选择 Ozon 店铺" : "没有可用的 Ozon 店铺", ""),
+				...stores.map(store => new Option(store.store_name, store.name)));
+			if (stores.length === 1) select.value = stores[0].name;
+			else if (stores.some(store => store.name === previous)) select.value = previous;
+			select.disabled = !stores.length;
+		} catch {
+			select.replaceChildren(new Option("读取 Ozon 店铺失败", ""));
+		}
+		this.loadTemplateCategory();
+	}
+
+	loadTemplateCategory() {
+		const { record, template } = this.data || {};
+		const store = this.root.find("[data-ozon-store]").val();
+		const output = this.root.find("[data-category-path]");
+		if (!template) return;
+		const label = template.category ? `类目 · ${template.category}` : "类目";
+		if (!store || !template.file) {
+			this.categoryLookup = null;
+			output.text(label);
+			return;
+		}
+		const previous = this.categoryLookup;
+		if (previous?.template === template && previous.store === store) {
+			output.text(previous.text);
+			return;
+		}
+		const lookup = { template, store, text: `${label} · 正在查询路径…` };
+		this.categoryLookup = lookup;
+		output.text(lookup.text);
+		const show = text => {
+			if (this.categoryLookup !== lookup || this.data?.template !== template) return;
+			lookup.text = text;
+			this.root.find("[data-category-path]").text(text);
+		};
+		frappe.xcall(this.categoryApi + "get_ozon_capture_category", {
+			name: record.name, store, template_file: template.file,
+		}, "GET").then(result => {
+			if (!result.path?.length) {
+				show(`${label} · ${result.message || "未找到完整路径"}`);
+				return;
+			}
+			const matchNote = result.matched_by === "name" ? "（按模板名称匹配）" : "";
+			show(`类目 · ${result.path.join(" › ")}${matchNote}`);
+		}).catch(() => show(`${label} · 类目路径查询失败，请刷新重试`));
+	}
 
 	async loadList() {
 		const request = ++this.listRequest;
@@ -115,7 +247,11 @@ class OzonProductCaptureWorkspace {
 			return;
 		}
 		const request = ++this.detailRequest;
-		if (name !== this.selected) this.skuDrafts.clear();
+		if (name !== this.selected) {
+			this.skuDrafts.clear();
+			this.skuGallerySelection.main.clear();
+			this.skuGallerySelection.detail.clear();
+		}
 		this.selected = name;
 		this.dirty = false;
 		this.data = null;
@@ -140,10 +276,37 @@ class OzonProductCaptureWorkspace {
 		const editable = this.data.can_edit && (group === "main" || group === "detail");
 		return files.map(file => `
 			<figure class="ozon-capture-image-card">
+				${editable ? `<label class="ozon-capture-image-select">
+					<input type="checkbox" data-ozon-copy-select="${group}" data-image-slot="${file.slot}"
+						aria-label="${group === "main" ? "选择主图" : "选择详情图"}"
+						${this.skuGallerySelection[group].get(file.slot) === file.name ? "checked" : ""}>
+				</label>` : ""}
 				${this.imagePreview(file, editable ? group : "")}
 				${editable ? `<button type="button" class="btn btn-default btn-xs" data-remove-image="${group}"
 					data-image-slot="${file.slot}">移除</button>` : ""}
 			</figure>`).join("") || '<span class="text-muted">暂无图片</span>';
+	}
+
+	selectedSkuGallerySources(group) {
+		return (this.data?.images[group] || []).filter(file => this.skuGallerySelection[group]?.get(file.slot) === file.name)
+			.map(({ name, slot }) => ({ name, slot }));
+	}
+
+	selectSkuGallerySource(input) {
+		const { ozonCopySelect: group, imageSlot } = input.dataset;
+		const slot = Number(imageSlot);
+		const file = this.data?.images[group]?.find(image => image.slot === slot);
+		if (input.checked && file) this.skuGallerySelection[group].set(slot, file.name);
+		else this.skuGallerySelection[group].delete(slot);
+		this.refreshSkuGalleryButtons();
+	}
+
+	refreshSkuGalleryButtons() {
+		for (const group of ["main", "detail"]) {
+			const enabled = this.selectedSkuGallerySources(group).length > 0;
+			this.root.find(`[data-add-selected-sku][data-source-type="${group}"]`).prop("disabled", !enabled)
+				.toggleClass("btn-default", !enabled).toggleClass("btn-primary", enabled);
+		}
 	}
 
 	imagePreview(file, group = "", className = "ozon-capture-image") {
@@ -165,18 +328,26 @@ class OzonProductCaptureWorkspace {
 						${can_edit ? `<button type="button" class="btn btn-default btn-sm" data-select-template>Ozon 模板</button>
 							<input type="file" accept=".xlsx" data-template-file hidden>` : ""}
 						${template ? `<small class="ozon-capture-template-name text-muted" title="${this.esc(template.filename)}">
-							${this.esc(template.category || template.filename)}</small>` : ""}
+							${this.esc(template.filename)}</small>` : ""}
 						${template?.file_url ? `<a class="btn btn-default btn-sm" data-download-template href="${this.esc(template.file_url)}"
 							download="${this.esc(template.filename)}">下载原始模板</a>
 							<button type="button" class="btn btn-default btn-sm" data-download-filled-template>下载 Ozon 模板</button>` : ""}
-						<button type="button" class="btn btn-default btn-sm ozon-capture-ai-action" data-product-ai>商品 AI</button>
+						<div class="ozon-capture-ai-action">
+							<button type="button" class="btn btn-default btn-sm" data-open-product-prompt>商品提示词</button>
+							<select class="form-control input-sm" data-product-ai-model aria-label="商品 AI 模型" disabled>
+								<option value="">正在读取 AI 模型…</option>
+							</select>
+							<button type="button" class="btn btn-default btn-sm" data-product-ai>商品 AI</button>
+						</div>
 					</div>
+					<small class="text-muted" data-product-ai-progress role="status"></small>
 				</header>
 				<div class="ozon-capture-product">
 					<div class="ozon-capture-title-field">
 						<button type="button" class="ozon-capture-title-label" data-open-json title="查看插件原始 JSON">商品标题</button>
 						<input class="form-control" data-product-title aria-label="商品标题" maxlength="140"
 							value="${this.esc(title)}" ${can_edit ? "" : "readonly"}>
+						<small class="text-muted ozon-capture-category-path" data-category-path role="status"></small>
 					</div>
 					<section class="ozon-capture-section" data-gallery="main"><h4>主图</h4><div class="ozon-capture-images">${this.gallery(images.main, "main")}</div></section>
 					<section class="ozon-capture-section" data-gallery="detail"><h4>详情图</h4><div class="ozon-capture-images">${this.gallery(images.detail, "detail")}</div></section>
@@ -189,6 +360,9 @@ class OzonProductCaptureWorkspace {
 				<p class="text-muted" role="status" data-save-status></p>
 			</article>`);
 		this.renderSkuEditor(skuScroll);
+		this.loadTemplateCategory();
+		this.renderProductAiModels();
+		this.renderProductAiProgress();
 	}
 
 	openDialog(button, title, content) {
@@ -217,52 +391,189 @@ class OzonProductCaptureWorkspace {
 		dialog.querySelector("pre").textContent = content;
 	}
 
-	openProductAi(button) {
-		if (!this.data) return;
-		const { record, images, skus } = this.data;
-		this.openDialog(button, "商品 AI", `
-				<div class="ozon-capture-ai-input">
-					<h4>${this.esc(this.root.find("[data-product-title]").val().trim() || record.source_title)}</h4>
-					<div class="ozon-capture-images">${this.gallery(images.main)}</div>
-					<small class="text-muted">${skus.length} 个 SKU · ${images.detail?.length || 0} 张详情图</small>
-				</div>
+	async openProductPrompt(button) {
+		const dialog = this.openDialog(button, "商品提示词", `
+			<form>
+				<textarea class="form-control ozon-product-prompt-input" aria-label="Ozon 商品提示词" required disabled></textarea>
 				<footer>
-					<small class="text-muted">Ozon 商品生成规则待设置</small>
+					<small class="text-muted" role="status">正在读取提示词…</small>
+					<button type="submit" class="btn btn-primary btn-sm" disabled>保存</button>
 					<button type="button" class="btn btn-default btn-sm" data-close-dialog>关闭</button>
-				</footer>`);
+				</footer>
+			</form>`);
+		const form = dialog.querySelector("form");
+		const input = form.querySelector("textarea");
+		const status = form.querySelector("[role=status]");
+		const save = form.querySelector("[type=submit]");
+		const close = form.querySelector("[data-close-dialog]");
+		try {
+			const result = await frappe.xcall(this.productAiApi + "get_ozon_product_prompt_options", {}, "GET");
+			if (!dialog.open) return;
+			input.value = result.prompt;
+			input.maxLength = result.max_length;
+			input.disabled = false;
+			input.readOnly = !result.can_edit;
+			save.disabled = !result.can_edit;
+			status.textContent = result.can_edit ? "" : "当前账号可以查看提示词。";
+			form.addEventListener("submit", async event => {
+				event.preventDefault();
+				if (save.disabled) return;
+				const prompt = input.value.trim();
+				if (!prompt) {
+					status.textContent = "请填写商品提示词。";
+					input.focus();
+					return;
+				}
+				save.disabled = close.disabled = input.readOnly = true;
+				status.textContent = "正在保存提示词…";
+				try {
+					await frappe.xcall(this.productAiApi + "save_ozon_product_prompt", { prompt, modified: result.modified });
+					dialog.close();
+				} catch (error) {
+					status.textContent = this.errorText(error, "商品提示词保存失败，请重试。");
+				} finally {
+					save.disabled = close.disabled = input.readOnly = false;
+				}
+			});
+		} catch (error) {
+			status.textContent = this.errorText(error, "商品提示词读取失败，请重试。");
+		}
 	}
 
-	renderSkuEditor(scroll = this.root.find("[data-sku-scroll]").scrollLeft()) {
+	renderProductAiProgress() {
+		const job = this.productAiJobs.get(this.data?.record.name);
+		this.root.find("[data-product-ai-progress]").text(job?.message || "");
+		this.root.find("[data-product-ai]").prop("disabled", Boolean(job?.running) || !this.data?.can_edit);
+	}
+
+	async runProductAi() {
+		const current = this.data;
+		if (!current?.can_edit || this.productAiJobs.get(current.record.name)?.running) return;
+		const { record } = current;
+		const model = this.root.find("[data-product-ai-model]").val();
+		const job = { running: Boolean(model), message: model ? "正在准备商品和 SKU…" : "请先选择商品 AI 模型。" };
+		this.productAiJobs.set(record.name, job);
+		this.renderProductAiProgress();
+		if (!model) return;
+		try {
+			await this.titleSave;
+			do {
+				if (this.data !== current) throw new Error("商品已切换，请重新发起商品 AI。");
+				if (!await this.flushSkuEdits()) throw new Error("SKU 修改尚未保存，请稍后重试。");
+			} while (this.skuDrafts.size);
+			if (this.dirty) throw new Error("商品标题尚未保存，请稍后重试。");
+			const { task } = await frappe.xcall(this.productAiApi + "start_ozon_product_ai", {
+				name: record.name, modified: record.modified, model,
+			});
+			if (!task) throw new Error("无法加入商品 AI 队列。");
+			const query = new URLSearchParams({ name: record.name, task });
+			const endpoint = "/api/method/" + this.productAiApi + "ozon_product_ai_status?" + query;
+			const deadline = Date.now() + 40 * 60 * 1000;
+			while (Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 2500));
+				const poll = await fetch(endpoint, { cache: "no-store", signal: AbortSignal.timeout(15000) }).catch(() => null);
+				if (poll?.status === 401 || poll?.status === 403) throw new Error("请重新登录后查看商品 AI 结果。");
+				if (!poll?.ok) continue;
+				const { message: state } = await poll.json();
+				if (!state) continue;
+				job.message = state.message;
+				this.renderProductAiProgress();
+				if (state.status === "failed") return;
+				if (state.status !== "ready") continue;
+				if (this.data?.record.name === record.name && !this.dirty && !this.skuDrafts.size && !this.working) {
+					const updated = await frappe.xcall(this.api + "get_ozon_capture", { name: record.name }, "GET");
+					if (this.data?.record.name === record.name && !this.dirty && !this.skuDrafts.size && !this.working) {
+						this.data = updated;
+						this.renderRecord();
+					}
+				}
+				return;
+			}
+			throw new Error("等待商品 AI 结果超时，请刷新查看。");
+		} catch (error) {
+			job.message = this.errorText(error, "商品 AI 处理失败，请重试。");
+		} finally {
+			job.running = false;
+			this.renderProductAiProgress();
+		}
+	}
+
+	renderSkuGallery(group, sourceType, images, editable, canCopy) {
+		const label = sourceType === "main" ? "SKU主图" : "SKU详情页";
+		return `<section class="ozon-capture-sku-gallery" ${editable ? `data-sku-gallery-drop="${group}"` : ""}>
+			<header class="ozon-capture-sku-gallery-heading">
+				<strong>${label}</strong>
+				${editable ? `<button type="button" class="btn ${canCopy ? "btn-primary" : "btn-default"} btn-xs" data-add-selected-sku="${group}"
+					data-source-type="${sourceType}" ${canCopy ? "" : "disabled"}>添加</button>` : ""}
+			</header>
+			<div class="ozon-capture-sku-gallery-grid">
+				${images.map(image => `<figure class="ozon-capture-image-card" data-sku-gallery-slot="${image.slot}">
+					${this.imagePreview(image, editable ? group : "", "ozon-capture-sku-photo")}
+					${editable ? `<div class="ozon-capture-sku-gallery-actions">
+						<button type="button" class="btn btn-default btn-xs" data-pick-sku-gallery data-replace-slot="${image.slot}">替换</button>
+						<button type="button" class="btn btn-default btn-xs" data-remove-sku-gallery="${group}" data-image-slot="${image.slot}">移除</button>
+					</div>` : ""}
+				</figure>`).join("")}
+				${editable ? `<button type="button" class="ozon-capture-sku-gallery-placeholder" data-pick-sku-gallery>选择或拖拽图片</button>` :
+					images.length ? "" : '<span class="text-muted">暂无图片</span>'}
+			</div>
+			${editable ? `<input type="file" accept="image/*" data-sku-gallery-picker="${group}" hidden>` : ""}
+		</section>`;
+	}
+
+	renderSkuEditor(scroll = 0) {
 		const container = this.root.find("[data-sku-table]");
 		const { can_edit, images, skus, template, record } = this.data;
 		if (!skus.length) return container.html('<p class="text-muted">暂无 SKU</p>');
 		const fields = template?.fields || [];
 		const { cells, widths, bands } = this.skuFieldLayout(fields);
+		const copyMain = this.selectedSkuGallerySources("main").length > 0;
+		const copyDetail = this.selectedSkuGallerySources("detail").length > 0;
 		const rows = skus.map((sku, index) => {
 			const photo = images[sku.group]?.[0];
+			const suffix = sku.group.replace(/^sku_/, "");
+			const mainGroup = "sku_main_" + suffix;
+			const detailGroup = "sku_detail_" + suffix;
 			const draft = this.skuDrafts.get(sku.group);
 			const sourcePrice = sku.source_price || "—";
-			return `<form class="ozon-capture-sku-card" data-sku-form="${this.esc(sku.group)}" aria-label="SKU ${index + 1}">
+			const measurements = sku.ai_measurements || {};
+			const measurementLabels = { length_mm: "长", width_mm: "宽", height_mm: "高", weight_g: "重" };
+			const measured = Object.entries(measurementLabels).filter(([key]) => measurements[key])
+				.map(([key, label]) => `${label} ${measurements[key]} ${key === "weight_g" ? "g" : "mm"}`).join(" · ");
+			return `<div class="ozon-capture-sku-scroll" data-sku-scroll tabindex="0" role="region" aria-label="SKU ${index + 1} 明细">
+			<form class="ozon-capture-sku-card" data-sku-form="${this.esc(sku.group)}" aria-label="SKU ${index + 1}">
 				<div class="ozon-capture-sku-summary">
 					${photo ? this.imagePreview(photo, can_edit ? sku.group : "", "ozon-capture-sku-photo") : '<span class="ozon-capture-sku-photo">无图</span>'}
 					<span class="ozon-capture-sku-source-price"><small class="text-muted">原始价格</small><strong>${this.esc(sourcePrice)}</strong></span>
 					<span class="ozon-capture-sku-name">${this.esc(sku.name || `SKU ${index + 1}`)}</span>
+					${measured ? `<small class="text-muted ozon-capture-sku-measured">商品尺寸与重量<br>${this.esc(measured)}</small>` : ""}
 					<small class="text-muted" role="status" data-save-status></small>
 				</div>
+				${this.renderSkuGallery(this.esc(mainGroup), "main", images[mainGroup] || [], can_edit, copyMain)}
+				${this.renderSkuGallery(this.esc(detailGroup), "detail", images[detailGroup] || [], can_edit, copyDetail)}
 				${fields.length ? `<div class="ozon-capture-sku-fields">
 					${bands.map(({ zone, column, span }) => `<div class="ozon-capture-sku-zone" data-sku-zone-background="${zone}" aria-hidden="true"
 						style="grid-column:${column} / span ${span}"></div>`).join("")}
 					${cells.map((cell, fieldIndex) => this.templateField(cell,
 						draft?.get(cell.field.key) ?? sku.template_values?.[cell.field.key] ??
 							(cell.field.key === "name" ? (record.product_title || record.source_title) : undefined),
-						sku.group, fieldIndex, can_edit)).join("")}
+						sku.group, fieldIndex, can_edit, draft?.has(cell.field.key) ? "" : sku.ai_translations?.[cell.field.key])).join("")}
 				</div>` : '<p class="text-muted">上传 Ozon 模板后可填写商品字段。</p>'}
-			</form>`;
+			</form></div>`;
 		}).join("");
-		container.html(`<div class="ozon-capture-sku-scroll" data-sku-scroll tabindex="0" role="region" aria-label="SKU 明细">
-			<div class="ozon-capture-sku-cards" style="--ozon-sku-columns:${widths.map(width => width + "px").join(" ")}">${rows}</div>
-		</div>`);
-		container.find("[data-sku-scroll]").scrollLeft(scroll || 0);
+		container.html(`<div class="ozon-capture-sku-cards" style="--ozon-sku-columns:${widths.map(width => width + "px").join(" ")}">${rows}</div>`);
+		const scrollers = container.find("[data-sku-scroll]").scrollLeft(scroll).get();
+		let syncedPosition = scrollers[0].scrollLeft;
+		for (const scroller of scrollers) {
+			scroller.addEventListener("scroll", () => {
+				const position = scroller.scrollLeft;
+				if (position === syncedPosition) return;
+				syncedPosition = position;
+				for (const other of scrollers) {
+					if (other !== scroller) other.scrollLeft = position;
+				}
+			});
+		}
 	}
 
 	skuFieldLayout(fields) {
@@ -312,7 +623,7 @@ class OzonProductCaptureWorkspace {
 		return { cells, widths, bands };
 	}
 
-	templateField({ field, zone, row, column, span }, saved, group, index, editable) {
+	templateField({ field, zone, row, column, span }, saved, group, index, editable, translation) {
 		const id = `ozon-template-${group}-${index}`;
 		const value = saved ?? field.default_value ?? "";
 		const choices = field.options || [];
@@ -335,17 +646,43 @@ class OzonProductCaptureWorkspace {
 		const addOption = editable && field.multiple && choices.length
 			? `<select class="form-control" data-add-template-option="${id}" aria-label="添加${this.esc(field.label)}"><option value="">添加选项</option>${options}</select>`
 			: "";
+		const sync = editable && this.data.skus.length > 1;
+		const hint = [sync && "点击将此字段同步到其他 SKU", field.hint, translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
 		return `<div class="ozon-capture-template-field" data-sku-field-zone="${zone}" style="grid-row:${row};grid-column:${column} / span ${span}">
-			<label for="${id}" title="${this.esc(field.hint)}">${this.esc(field.label)}
+			<label for="${id}" data-field-hint="${this.esc(field.hint)}"
+				${sync ? 'data-sync-sku-field role="button" tabindex="0"' : ""} title="${this.esc(hint)}">${this.esc(field.label)}
 				${field.required ? '<span class="text-danger" title="必填">*</span>' : ""}</label>
 			<div class="ozon-capture-template-input${addOption ? " has-options" : ""}">${input}${addOption}</div>
 		</div>`;
+	}
+
+	async syncSkuField(inputId) {
+		const source = document.getElementById(inputId);
+		if (!this.data?.can_edit || !source?.value.trim()) return;
+		const key = CSS.escape(source.dataset.templateKey);
+		const targets = this.root.find(`[data-sku-form] [data-template-key="${key}"]`).get()
+			.filter(input => input !== source && input.value !== source.value);
+		for (const input of targets) {
+			if (input.tagName === "SELECT" && !Array.from(input.options).some(option => option.value === source.value)) {
+				input.add(new Option(source.value, source.value));
+			}
+			input.value = source.value;
+			this.updateSkuDraft(input);
+		}
+		if (targets.length && await this.flushSkuEdits()) {
+			frappe.show_alert({ message: `已同步到 ${targets.length} 个 SKU。`, indicator: "green" });
+		}
 	}
 
 	updateSkuDraft(input) {
 		const group = input.form?.dataset.skuForm;
 		const key = input.dataset.templateKey;
 		if (!group || !key) return;
+		const label = input.labels?.[0];
+		const sku = this.data?.skus.find(row => row.group === group);
+		const translation = sku?.template_values?.[key] === input.value ? sku.ai_translations?.[key] : "";
+		if (label) label.title = [label.hasAttribute("data-sync-sku-field") && "点击将此字段同步到其他 SKU",
+			label.dataset.fieldHint, translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
 		if (!this.skuDrafts.has(group)) this.skuDrafts.set(group, new Map());
 		this.skuDrafts.get(group).set(key, input.value);
 		this.scheduleSkuSave();
@@ -399,6 +736,9 @@ class OzonProductCaptureWorkspace {
 			for (const sku of skus) {
 				const changes = updates[sku.group];
 				if (!changes) continue;
+				for (const [key, value] of Object.entries(changes)) {
+					if (sku.template_values?.[key] !== value && sku.ai_translations) delete sku.ai_translations[key];
+				}
 				Object.assign(sku.template_values ||= {}, changes);
 				const draft = this.skuDrafts.get(sku.group);
 				for (const [key, value] of Object.entries(changes)) {
@@ -499,16 +839,36 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=2");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=12");
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const details = () => ({ name: current.record.name, modified: current.record.modified, group, slot, source: image.name });
+			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
+			for (const [index, sku] of current.skus.entries()) {
+				const suffix = sku.group.slice(4);
+				const title = sku.name || `SKU ${index + 1}`;
+				labels.set(sku.group, `${title} · 原图`);
+				labels.set(`sku_main_${suffix}`, `${title} · 主图`);
+				labels.set(`sku_detail_${suffix}`, `${title} · 详情图`);
+			}
+			const images = [...labels].flatMap(([group, label]) => (current.images[group] || []).map(file => ({ ...file, group, label })));
+			const active = images.find(file => file.group === group && file.slot === slot);
+			if (!active) return;
+			const details = file => ({ name: current.record.name, modified: current.record.modified,
+				group: file.group, slot: file.slot, source: file.name });
 			openOzonImageEditor({
-				root: this.root[0], image,
+				root: this.root[0], image: active, images,
 				detailImages: current.images.detail || [],
+				results: current.redraw_results || [],
+				referenceImages: preset => (current.images[`redraw_ref_${preset}`] || []),
 				canCropDetails: Boolean(current.record.upload_complete),
 				loadOptions: () => frappe.xcall(this.redrawApi + "ozon_redraw_options", {}, "GET"),
-				redraw: values => this.redrawImage({ ...details(), ...values }),
-				save: blob => this.saveEditedImage(current, details(), blob),
+				redraw: async (file, values) => {
+					const { result, modified } = await this.redrawImage({ ...details(file), ...values });
+					current.record.modified = modified;
+					current.redraw_results = [...(current.redraw_results || []).filter(row => row.id !== result.id), result];
+					return result;
+				},
+				editRedraw: (action, parameters, files) => this.editRedrawGallery(current, action, parameters, files),
+				save: (file, blob) => this.saveEditedImage(current, details(file), blob),
 				saveDetails: (sources, files) => this.saveDetailCrop(current, sources, files),
 				onClose: () => this.root.find(`[data-image-editor="${group}"][data-image-slot="${slot}"]`)[0]?.focus({ preventScroll: true }),
 			});
@@ -536,21 +896,67 @@ class OzonProductCaptureWorkspace {
 			if (message?.status === "failed") throw new Error([message.error, message.warning].filter(Boolean).join(" ") || "重绘失败。");
 			if (message?.status !== "ready") continue;
 			if (message.warning) frappe.show_alert({ message: message.warning, indicator: "orange" });
-			const result = await fetch(endpoint + "ozon_redraw_result" + query, { cache: "no-store", signal: AbortSignal.timeout(30000) });
-			if (result.ok && result.headers.get("content-type")?.startsWith("image/")) return result.blob();
-			throw new Error("无法读取重绘结果。");
+			if (message.result && message.modified) return message;
+			throw new Error("无法读取已保存的重绘结果，请重新打开。");
 		}
 		throw new Error("等待重绘结果超时。");
+	}
+
+	async editRedrawGallery(current, action, parameters, files = []) {
+		const payload = new FormData();
+		payload.set("name", current.record.name);
+		payload.set("modified", current.record.modified);
+		payload.set("action", action);
+		for (const [key, value] of Object.entries(parameters)) payload.set(key, value);
+		for (const file of files) payload.append("image", file);
+		return this.savePictureChanges(current, "edit_ozon_redraw_gallery", payload, result => {
+			if (result.images) current.images[result.group] = result.images;
+			if (result.result) (current.redraw_results ||= []).push(result.result);
+			if (result.image) {
+				current.images[result.group] = current.images[result.group].map(row =>
+					row.slot === result.image.slot ? result.image : row);
+				const saved = current.redraw_results?.find(row => row.id === parameters.result_id);
+				if (saved) saved.applied = true;
+			}
+			if (action === "remove_result") {
+				current.redraw_results = (current.redraw_results || []).filter(row => row.id !== parameters.result_id);
+			}
+		});
 	}
 
 	async saveEditedImage(current, details, blob) {
 		const payload = new FormData();
 		for (const [key, value] of Object.entries(details)) payload.set(key, value);
 		payload.set("image", blob, "edited.webp");
-		return this.savePictureChanges(current, "save_ozon_edited_image", payload, result => {
+		const result = await this.savePictureChanges(current, "save_ozon_edited_image", payload, result => {
 			const { group, slot } = details;
 			current.images[group] = current.images[group].map(row => row.slot === slot ? result.image : row);
 		});
+		return result.image;
+	}
+
+	async saveSkuGallery({ group, action, slot, files = [], sources }) {
+		const current = this.data;
+		if (!current?.can_edit) return;
+		try {
+			await this.titleSave;
+			do {
+				if (this.data !== current || !await this.flushSkuEdits()) return;
+			} while (this.skuDrafts.size);
+			const payload = new FormData();
+			payload.set("name", current.record.name);
+			payload.set("modified", current.record.modified);
+			payload.set("group", group);
+			payload.set("action", action);
+			if (slot !== undefined && slot !== "") payload.set("slot", slot);
+			if (sources) payload.set("sources", JSON.stringify(sources));
+			for (const file of files) payload.append("image", file);
+			await this.savePictureChanges(current, "save_ozon_sku_gallery", payload, result => {
+				current.images[group] = result.images;
+			});
+		} catch (error) {
+			frappe.msgprint(this.errorText(error, "SKU 图片保存失败，请重试。"));
+		}
 	}
 
 	async saveDetailCrop(current, sources, files) {
@@ -580,6 +986,7 @@ class OzonProductCaptureWorkspace {
 			current.record.modified = result.message.modified;
 			this.renderRecord();
 			void this.loadList();
+			return result.message;
 		} finally {
 			this.working = false;
 		}
@@ -638,6 +1045,7 @@ class OzonProductCaptureWorkspace {
 			record.modified = result.modified;
 			images[group] = images[group].filter(file => file.slot !== slot);
 			this.root.find(`[data-gallery="${group}"] .ozon-capture-images`).html(this.gallery(images[group], group));
+			this.refreshSkuGalleryButtons();
 			if (group === "main" || images.main?.length === 0) void this.loadList();
 		} catch (error) {
 			status.text(this.errorText(error, "移除图片失败，请刷新后重试。"));

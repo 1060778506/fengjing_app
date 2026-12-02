@@ -1,19 +1,13 @@
 {
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": ["shared_section", "crop_width", "crop_height", "ai_model", "prompts_section", "listing_instructions", "prompt_templates", "drawing_section", "drawing_presets", "overrides_section", "workbench_overrides"],
+ "field_order": ["workbench_section", "workbench_defaults", "drawing_section", "drawing_presets", "drawing_prompts"],
  "fields": [
-  {"fieldname": "shared_section", "fieldtype": "Section Break", "label": "共用设置"},
-  {"fieldname": "crop_width", "fieldtype": "Int", "label": "默认裁切宽度（像素）", "default": "1728"},
-  {"fieldname": "crop_height", "fieldtype": "Int", "label": "默认裁切高度（像素）", "default": "1728"},
-  {"fieldname": "ai_model", "fieldtype": "Data", "label": "默认 AI 模型", "default": "gemini-4", "description": "填写模型名称，例如 gemini-4-argon。填写 gemini-4 时也会匹配同系列的可用模型。"},
-  {"fieldname": "prompts_section", "fieldtype": "Section Break", "label": "AI 提示词"},
-  {"fieldname": "listing_instructions", "fieldtype": "Long Text", "label": "商品资料和 SKU 明细默认提示词", "default": "## 商品资料\n- **识别商品** — 结合自然语言描述和主图。描述为空时，以图片中能确认的信息为准。省略无法确认的材质、规格、功能、认证和配件。\n- **英文标题（SEO）** — 用美国买家常用的商品名称，把核心关键词放在前部，再补充可核实的款式、规格或用途。避免关键词堆砌。代工或贴牌词只有在符合采购搜索意图、读起来自然时才放进标题。\n- **英文描述（SEO）** — 首段自然带出核心关键词，说明商品是什么、主要用于什么。后续按段落说明可核实的特点、规格和场景。\n- **代工与贴牌** — 英文描述写明「OEM and private-label services available」，中文描述在对应位置写明「支持代工与贴牌」。仅在输入明确提供时写入起订量、交期、认证和具体定制范围。\n- **中文翻译** — 忠实翻译英文标题和描述，保留信息、数值和段落顺序。\n- **产品系列** — 优先选用已有系列，返回原 ID、英文名称和中文翻译。没有合适系列时，将 `action` 设为 `create`、`id` 设为 `null`，并提供适合归纳同类商品的中英文系列名。\n\n## SKU 明细\n- **中英文名称** — 根据各 SKU 对应图片生成简洁的英文名称，只写图中能确认的颜色、款式、规格或套装数量。中文名称忠实翻译，保留规格、数值、单位和数量。\n- **尺寸与重量** — 长、宽、高统一为厘米，重量统一为千克，数值字段只填数字。只提取能明确归属于该 SKU 商品本身的参数，省略包装尺寸、局部尺寸和其他 SKU 的参数。未标注、看不清、缺少单位或尺寸方向不明确时，填 `null`。"},
-  {"fieldname": "prompt_templates", "fieldtype": "Table", "label": "提示词模板", "options": "Fengjing Product Capture Prompt Template"},
+  {"fieldname": "workbench_section", "fieldtype": "Section Break", "label": "商品资料与裁切"},
+  {"fieldname": "workbench_defaults", "fieldtype": "Table", "label": "工作台默认设置", "options": "Fengjing Product Capture Workbench Default", "description": "B2B 和 Ozon 各保留一条。展开行可编辑完整的商品提示词。"},
   {"fieldname": "drawing_section", "fieldtype": "Section Break", "label": "AI 绘图"},
-  {"fieldname": "drawing_presets", "fieldtype": "Table", "label": "绘图预设", "options": "Fengjing Product Capture Drawing Preset", "description": "工作台默认选用第一条预设。空表使用 App 自带预设。"},
-  {"fieldname": "overrides_section", "fieldtype": "Section Break", "label": "工作台专用设置"},
-  {"fieldname": "workbench_overrides", "fieldtype": "Table", "label": "工作台专用参数", "options": "Fengjing Product Capture Workbench Override", "description": "当前工作台标识为 product_capture_workspace。各参数留空时沿用共用值。"}
+  {"fieldname": "drawing_presets", "fieldtype": "Table", "label": "绘图预设", "options": "Fengjing Product Capture Drawing Preset", "description": "每条 Ozon 预设对应一个手风琴。B2B 工作台默认选用第一条 B2B 预设。"},
+  {"fieldname": "drawing_prompts", "fieldtype": "Table", "label": "绘图提示词", "options": "Fengjing Product Capture Drawing Prompt", "description": "选择所属绘图预设。每个预设可添加多条提示词，工作台默认使用该预设下的第一条。"}
  ],
  "issingle": 1,
  "module": "Fengjing Business",

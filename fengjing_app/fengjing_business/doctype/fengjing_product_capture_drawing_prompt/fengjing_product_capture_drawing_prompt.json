@@ -1,0 +1,14 @@
+{
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["drawing_preset", "prompt_name", "instructions", "preset_key"],
+ "fields": [
+  {"fieldname": "drawing_preset", "fieldtype": "Select", "label": "所属绘图预设", "reqd": 1, "in_list_view": 1, "columns": 5},
+  {"fieldname": "prompt_name", "fieldtype": "Data", "label": "提示词名称", "reqd": 1, "in_list_view": 1, "columns": 5},
+  {"fieldname": "instructions", "fieldtype": "Long Text", "label": "提示词正文", "reqd": 1},
+  {"fieldname": "preset_key", "fieldtype": "Data", "label": "预设标识", "hidden": 1, "read_only": 1}
+ ],
+ "istable": 1,
+ "module": "Fengjing Business",
+ "name": "Fengjing Product Capture Drawing Prompt"
+}

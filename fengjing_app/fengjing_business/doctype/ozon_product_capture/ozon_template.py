@@ -146,6 +146,10 @@ def _product_sheet(workbook):
 	config_sheet = workbook["configs"] if "configs" in workbook else None
 	config = {row[0]: row[1] for row in config_sheet.iter_rows(max_row=60, max_col=2, values_only=True)} if config_sheet else {}
 	metadata = _metadata(workbook, config_sheet)
+	category_id = str(config.get("DESCRIPTION_CATEGORY_ID") or metadata.get("description_category_id") or "").strip()
+	metadata["description_category_id"] = (
+		category_id if category_id.isascii() and category_id.isdecimal() and len(category_id) <= 20 else None
+	)
 	sheet_name = metadata.get("additional_column_by_name", {}).get("list_name")
 	sheet = next((workbook[name] for name in (sheet_name, "模板", "Шаблон", "Template")
 		if name in workbook.sheetnames), None)
@@ -180,8 +184,18 @@ def read_ozon_template(upload):
 			frappe.throw("模板缺少 Ozon 商品货号字段，请上传商品发布模板。")
 		return {
 			"filename": filename[:200], "category": str(metadata.get("name") or "")[:160],
+			"description_category_id": metadata.get("description_category_id"),
 			"fields": fields,
 		}, content
+	finally:
+		workbook.close()
+
+
+def get_saved_template_category_id(content):
+	workbook = load_workbook(io.BytesIO(content), data_only=True, keep_links=False)
+	try:
+		_, _, _, metadata = _product_sheet(workbook)
+		return metadata.get("description_category_id")
 	finally:
 		workbook.close()
 

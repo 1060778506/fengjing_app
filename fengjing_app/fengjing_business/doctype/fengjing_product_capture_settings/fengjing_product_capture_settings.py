@@ -4,14 +4,16 @@ import frappe
 from frappe.model.document import Document
 from frappe.utils import cint
 
+from .workbench_defaults import B2B, OZON, WORKBENCH_DEFAULTS
+
 
 DOCTYPE = "Fengjing Product Capture Settings"
 DEFAULT_WORKBENCH = "product_capture_workspace"
 LISTING_PROMPT = "product_listing"
 OPTION_FIELDS = ("crop_width", "crop_height", "ai_model")
 MAX_PROMPT_LENGTH = 24000
+DEFAULT_DRAWING_PROMPT_NAME = "默认提示词"
 REMOVE_GIFTS_INSTRUCTION = "去掉画面中所有赠品和赠品相关文字；保留商品本体、原本随货销售的配件及其规格。"
-OLD_DRAWING_RESTRICTION = "仅处理水印和文字，不重绘或改动产品，不添加原图没有的信息。"
 DRAWING_RESTRICTION = "仅处理水印、文字和赠品，不改动商品本体，不添加原图没有的信息。"
 DEFAULT_DRAWING_PRESET = {
 	"preset_name": "商品图英文整理",
@@ -22,11 +24,23 @@ DEFAULT_DRAWING_PRESET = {
 		"移除图片中的半透明水印，自然还原水印覆盖的区域。"
 		"将图片中的说明文字翻译成准确、自然的英文，并保持排版清晰。"
 		"完整保留原图中的尺寸、重量、单位和标注对应的位置，不修改任何数值。"
-		"保持商品本体的形状、比例、颜色、材质、结构和数量。"
-		+ REMOVE_GIFTS_INSTRUCTION
-		+ DRAWING_RESTRICTION
+		"保持产品的形状、比例、颜色、材质、结构、配件和数量。"
+		+ DRAWING_RESTRICTION + "\n" + REMOVE_GIFTS_INSTRUCTION + "\n"
 	),
 }
+DEFAULT_OZON_DRAWING_PRESET = {
+	"preset_name": "商品图基础重绘",
+	"width": 768,
+	"height": 1024,
+	"model": "gpt-image-2.6-sunburst",
+	"instructions": "保持商品的外形、颜色和比例，整理背景，让商品清晰可见。",
+}
+SECOND_OZON_DRAWING_PRESET = {
+	**DEFAULT_OZON_DRAWING_PRESET,
+	"preset_name": "商品图俄语整理",
+	"instructions": "将商品说明文字翻译成自然的俄语，保留尺寸、重量、单位和对应标注。保持商品的形状、比例、颜色、结构和数量，清理背景并保持排版清晰。",
+}
+DEFAULT_DRAWING_PRESETS = {B2B: DEFAULT_DRAWING_PRESET, OZON: DEFAULT_OZON_DRAWING_PRESET}
 
 
 def settings_key(value):
@@ -35,90 +49,169 @@ def settings_key(value):
 	return value
 
 
+def validate_ozon_redraw_size(width, height):
+	if (min(width, height) < 16 or max(width, height) > 3840 or width % 16 or height % 16
+		or max(width, height) > min(width, height) * 3 or not 655360 <= width * height <= 8294400):
+		frappe.throw("Ozon 重绘宽高需为 16 的倍数，最长边不超过 3840，宽高比在 1:3 到 3:1 之间，总像素在 655360 到 8294400 之间。")
+
+
+def get_workbench_defaults(platform, settings=None):
+	settings = settings if settings is not None else frappe.get_cached_doc(DOCTYPE)
+	row = next((row for row in settings.get("workbench_defaults", []) if row.platform == platform), {})
+	return {field: row.get(field) or default for field, default in WORKBENCH_DEFAULTS[platform].items()}
+
+
+def get_ozon_product_ai_model():
+	return get_workbench_defaults(OZON)["ai_model"]
+
+
+def get_ozon_product_prompt(settings=None):
+	return get_workbench_defaults(OZON, settings)["product_prompt"]
+
+
+def set_ozon_product_prompt(settings, prompt):
+	row = next((row for row in settings.workbench_defaults if row.platform == OZON), None)
+	if row is None:
+		row = settings.append("workbench_defaults", {"platform": OZON, **WORKBENCH_DEFAULTS[OZON]})
+	row.product_prompt = prompt
+
+
+def get_ozon_image_settings(settings=None):
+	settings = settings if settings is not None else frappe.get_cached_doc(DOCTYPE)
+	defaults = get_workbench_defaults(OZON, settings)
+	presets = get_drawing_presets(OZON, settings)
+	first = presets[0] if presets else DEFAULT_OZON_DRAWING_PRESET
+	return {
+		"redraw": {
+			"model": first["model"], "width": first["width"], "height": first["height"], "prompt": first["instructions"],
+		},
+		"drawing_presets": presets,
+		"crop": {
+			"width": defaults["crop_width"], "height": defaults["crop_height"],
+		},
+	}
+
+
+def _drawing_preset_label(preset):
+	return f"{preset.platform or B2B} · {preset.preset_name}"
+
+
 class FengjingProductCaptureSettings(Document):
 	def validate(self):
-		workbenches = set()
-		for row in self.workbench_overrides:
-			workbench = settings_key(row.workbench)
-			if workbench in workbenches:
-				frappe.throw(f"工作台「{workbench}」的专用设置重复。")
-			workbenches.add(workbench)
-		for row in [self, *self.workbench_overrides]:
-			if cint(row.crop_width) < 0 or cint(row.crop_height) < 0:
-				frappe.throw("裁切宽度和高度需要为正整数，留空时沿用默认值。")
-
-		if len(self.listing_instructions or "") > MAX_PROMPT_LENGTH:
-			frappe.throw(f"每份提示词最多可以保存 {MAX_PROMPT_LENGTH} 个字符。")
-		prompts = set()
-		for row in self.prompt_templates:
-			workbench = settings_key(row.workbench) if row.workbench else ""
-			prompt_key = settings_key(row.prompt_key)
-			key = (workbench, prompt_key)
-			if key in prompts:
-				frappe.throw(f"提示词「{prompt_key}」在同一工作台范围内重复。")
-			prompts.add(key)
-			if not (row.instructions or "").strip():
-				frappe.throw("请填写提示词正文。")
-			if len(row.instructions) > MAX_PROMPT_LENGTH:
+		platforms = set()
+		for row in self.workbench_defaults:
+			if row.platform not in WORKBENCH_DEFAULTS or row.platform in platforms:
+				frappe.throw("工作台默认设置中，B2B 和 Ozon 各只能填写一条。")
+			platforms.add(row.platform)
+			width, height = cint(row.crop_width), cint(row.crop_height)
+			if min(width, height) < 1:
+				frappe.throw("默认裁切宽度和高度需要为正整数。")
+			if row.platform == OZON and (max(width, height) > 32767 or width * height > 32 * 1024 * 1024):
+				frappe.throw("Ozon 裁切尺寸的最长边不超过 32767，总像素不超过 33554432。")
+			row.ai_model = (row.ai_model or "").strip()
+			if not row.ai_model or not (row.product_prompt or "").strip():
+				frappe.throw("请填写默认商品 AI 模型和商品提示词。")
+			if len(row.product_prompt) > MAX_PROMPT_LENGTH:
 				frappe.throw(f"每份提示词最多可以保存 {MAX_PROMPT_LENGTH} 个字符。")
 
 		preset_names = set()
+		presets_by_key = {}
+		presets_by_label = {}
 		for row in self.drawing_presets:
 			row.preset_name = (row.preset_name or "").strip()
 			row.model = (row.model or "").strip()
-			key = row.preset_name.casefold()
-			if not key or not row.model:
+			row.platform = row.platform or B2B
+			if row.platform not in DEFAULT_DRAWING_PRESETS:
+				frappe.throw("请选择绘图预设的适用工作台。")
+			key = (row.platform, row.preset_name.casefold())
+			if not row.preset_name or not row.model:
 				frappe.throw("请填写绘图预设名称和模型。")
 			if key in preset_names:
-				frappe.throw(f"绘图预设「{row.preset_name}」重复。")
+				frappe.throw(f"{row.platform} 绘图预设「{row.preset_name}」重复。")
 			preset_names.add(key)
 			if cint(row.width) < 1 or cint(row.height) < 1:
 				frappe.throw("绘图预设的宽度和高度必须大于零。")
-			if not (row.instructions or "").strip():
-				frappe.throw("请填写绘图提示词。")
+			if row.platform == OZON:
+				validate_ozon_redraw_size(cint(row.width), cint(row.height))
+			row.preset_key = row.preset_key or row.name or frappe.generate_hash(length=20)
+			if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", row.preset_key) or row.preset_key in presets_by_key:
+				frappe.throw("绘图预设标识无效或重复。")
+			presets_by_key[row.preset_key] = row
+			presets_by_label[_drawing_preset_label(row)] = row
+
+		prompt_names = set()
+		for row in self.drawing_prompts:
+			preset = presets_by_key.get(row.preset_key) if row.preset_key else presets_by_label.get(row.drawing_preset)
+			if not preset:
+				frappe.throw(f"第 {row.idx} 行绘图提示词请选择有效的所属绘图预设。")
+			row.preset_key = preset.preset_key
+			row.drawing_preset = _drawing_preset_label(preset)
+			row.prompt_name = (row.prompt_name or "").strip()
+			if not row.prompt_name or not (row.instructions or "").strip():
+				frappe.throw("请填写绘图提示词名称和正文。")
+			key = (row.preset_key, row.prompt_name.casefold())
+			if key in prompt_names:
+				frappe.throw(f"「{row.drawing_preset}」下的提示词名称「{row.prompt_name}」重复。")
+			prompt_names.add(key)
 			if len(row.instructions) > MAX_PROMPT_LENGTH:
 				frappe.throw(f"每份提示词最多可以保存 {MAX_PROMPT_LENGTH} 个字符。")
 
 
-def seed_drawing_presets():
+def seed_product_capture_settings():
 	settings = frappe.get_doc(DOCTYPE, for_update=True)
-	if not settings.drawing_presets:
-		settings.append("drawing_presets", DEFAULT_DRAWING_PRESET.copy())
-		settings.save(ignore_permissions=True)
-		return
-	preset = next((row for row in settings.drawing_presets if row.preset_name == DEFAULT_DRAWING_PRESET["preset_name"]), None)
-	if preset and REMOVE_GIFTS_INSTRUCTION not in preset.instructions:
-		preset.instructions = preset.instructions.replace(OLD_DRAWING_RESTRICTION, DRAWING_RESTRICTION).rstrip()
-		preset.instructions += "\n" + REMOVE_GIFTS_INSTRUCTION
+	updated = False
+	for platform, defaults in WORKBENCH_DEFAULTS.items():
+		if not any(row.platform == platform for row in settings.workbench_defaults):
+			settings.append("workbench_defaults", {"platform": platform, **defaults})
+			updated = True
+		if not any((row.platform or B2B) == platform for row in settings.drawing_presets):
+			settings.append("drawing_presets", {"platform": platform, **DEFAULT_DRAWING_PRESETS[platform]})
+			if platform == OZON:
+				settings.append("drawing_presets", {"platform": OZON, **SECOND_OZON_DRAWING_PRESET})
+			updated = True
+	for preset in settings.drawing_presets:
+		if not preset.preset_key:
+			preset.preset_key = preset.name or frappe.generate_hash(length=20)
+			updated = True
+		if (preset.instructions or "").strip():
+			settings.append("drawing_prompts", {
+				"preset_key": preset.preset_key, "drawing_preset": _drawing_preset_label(preset),
+				"prompt_name": DEFAULT_DRAWING_PROMPT_NAME, "instructions": preset.instructions,
+			})
+			preset.instructions = ""
+			updated = True
+	if updated:
 		settings.save(ignore_permissions=True)
 
 
 def get_product_capture_settings(workbench=DEFAULT_WORKBENCH, prompt_key=LISTING_PROMPT):
-	workbench, prompt_key = settings_key(workbench), settings_key(prompt_key)
-	meta = frappe.get_meta(DOCTYPE)
-	settings = frappe.get_cached_doc(DOCTYPE)
-	override = next((row for row in settings.workbench_overrides if row.workbench == workbench), frappe._dict())
-
-	options = {
-		field: override.get(field) or settings.get(field) or meta.get_field(field).default
-		for field in OPTION_FIELDS
-	}
+	settings_key(workbench)
+	prompt_key = settings_key(prompt_key)
+	defaults = get_workbench_defaults(B2B)
+	options = {field: defaults[field] for field in OPTION_FIELDS}
 	options["crop_width"] = cint(options["crop_width"])
 	options["crop_height"] = cint(options["crop_height"])
-	prompts = {
-		(row.workbench or "", row.prompt_key): row.instructions
-		for row in settings.prompt_templates
-		if row.prompt_key == prompt_key and (row.instructions or "").strip()
-	}
-	options["instructions"] = prompts.get((workbench, prompt_key)) or prompts.get(("", prompt_key))
-	if options["instructions"] is None and prompt_key == LISTING_PROMPT:
-		options["instructions"] = settings.listing_instructions or meta.get_field("listing_instructions").default
+	options["instructions"] = defaults["product_prompt"] if prompt_key == LISTING_PROMPT else None
 	return options
 
 
-def get_drawing_presets():
-	settings = frappe.get_cached_doc(DOCTYPE)
-	return [
-		{field: row.get(field) for field in DEFAULT_DRAWING_PRESET}
-		for row in settings.drawing_presets
-	] or [DEFAULT_DRAWING_PRESET.copy()]
+def get_drawing_presets(platform=B2B, settings=None):
+	settings = settings if settings is not None else frappe.get_cached_doc(DOCTYPE)
+	defaults = DEFAULT_DRAWING_PRESETS[platform]
+	prompts = {}
+	for row in settings.get("drawing_prompts", []):
+		prompts.setdefault(row.preset_key, []).append({"prompt_name": row.prompt_name, "instructions": row.instructions})
+	rows = []
+	for row in settings.drawing_presets:
+		if (row.platform or B2B) != platform:
+			continue
+		options = prompts.get(row.get("preset_key"), [])
+		instructions = options[0]["instructions"] if options else row.instructions or ""
+		preset = {field: row.get(field) for field in defaults}
+		preset.update(instructions=instructions, prompts=options)
+		if platform == OZON:
+			preset["id"] = row.name
+		rows.append(preset)
+	if platform == OZON:
+		return rows
+	return rows or [{**defaults, "prompts": [{"prompt_name": DEFAULT_DRAWING_PROMPT_NAME, "instructions": defaults["instructions"]}]}]

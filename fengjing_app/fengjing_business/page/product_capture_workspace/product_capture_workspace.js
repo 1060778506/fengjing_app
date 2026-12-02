@@ -1778,7 +1778,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=20"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=21"), this.optionsRequest,
 			]);
 			if (!button.isConnected || this.working || this.readonlyCapture(editor) || this.activeDraft !== draftId) return;
 			const products = this.aiEditors().map(editor => {

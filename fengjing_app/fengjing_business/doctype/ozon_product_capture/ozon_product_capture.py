@@ -3,6 +3,7 @@ import io
 import json
 import re
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
@@ -10,6 +11,7 @@ from frappe.utils import cint, get_datetime
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
+from ..fengjing_product_capture_settings.fengjing_product_capture_settings import OZON, get_drawing_presets
 from .ozon_template import export_ozon_template, read_ozon_template, with_ozon_field_defaults
 
 
@@ -147,6 +149,9 @@ def _upload_state(doc):
 def _visible_image_slots(groups, edits):
 	removed = edits.get("removed_images", {})
 	replacements = edits.get("image_replacements", {})
+	sku_main = edits.get("sku_main_images", {})
+	groups = {**groups, **{group: [name] for group, name in sku_main.items()}, **edits.get("sku_gallery_images", {}),
+		**edits.get("redraw_reference_images", {})}
 	visible = {}
 	for group, names in groups.items():
 		if group == "detail":
@@ -307,6 +312,8 @@ def get_ozon_capture(name):
 			"received": sum(min(len(urls), len(groups.get(group, []))) for group, urls in plan.items())},
 		"images": {group: [{**files[file], "slot": slot} for slot, file in slots if file in files]
 			for group, slots in _visible_image_slots(groups, edits).items()},
+		"redraw_results": [{**row, **files[row["name"]], "id": key}
+			for key, row in edits.get("redraw_results", {}).items() if row["name"] in files],
 		"skus": skus,
 		"template": _template_with_download(doc, edits.get("template")),
 		"raw_json": doc.raw_json,
@@ -346,15 +353,167 @@ def remove_ozon_capture_image(name, modified, group, slot):
 	return {"modified": doc.modified}
 
 
+@frappe.whitelist(methods=["POST"])
+def save_ozon_sku_main_image(name, modified, group, remove=0):
+	if not re.fullmatch(r"sku_main_[0-9a-f]{32}", str(group or "")):
+		frappe.throw("请选择当前商品的 SKU 主图。")
+	result = save_ozon_sku_gallery(name, modified, group, "remove" if cint(remove) else "upload", slot=0)
+	return {"modified": result["modified"], "image": result["images"][0] if result["images"] else None}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None):
+	doc = _capture(name, "write", for_update=True)
+	_check_modified(doc, modified)
+	match = re.fullmatch(r"sku_(main|detail)_([0-9a-f]{32})", str(group or ""))
+	skus = frappe.parse_json(doc.raw_json).get("skus", [])
+	if not match or not any(_sku_group(name, index) == "sku_" + match[2] for index in range(len(skus))):
+		frappe.throw("请选择当前商品的 SKU 图片区域。")
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	groups = frappe.parse_json(doc.image_groups or "{}")
+	visible = _visible_image_slots(groups, edits)
+	names = [file for _, file in visible.get(group, [])]
+	if slot is not None:
+		if not re.fullmatch(r"[0-9]+", str(slot)) or cint(slot) >= max(1, len(names)):
+			frappe.throw("SKU 图片已变更，请刷新后重试。")
+		slot = cint(slot)
+	if action == "remove":
+		if slot is None:
+			frappe.throw("请选择要移除的 SKU 图片。")
+		if names:
+			names.pop(slot)
+	elif action == "copy":
+		selected = frappe.parse_json(sources or "[]")
+		source_slots = dict(visible.get(match[1], []))
+		if not isinstance(selected, list) or not selected or any(
+			not isinstance(item, dict) or type(item.get("slot")) is not int
+			or not isinstance(item.get("name"), str) or source_slots.get(item["slot"]) != item["name"]
+			for item in selected
+		):
+			frappe.throw("所选图片与目标图库类型不符，或图片已变更。")
+		names = list(dict.fromkeys([*names, *(item["name"] for item in selected)]))
+	elif action == "upload":
+		uploads = frappe.request.files.getlist("image")
+		if not uploads or (slot is not None and len(uploads) != 1):
+			frappe.throw("请选择要添加的图片，替换时请选择一张。")
+		uploaded = [_store_image(doc, *_read_image(upload)).name for upload in uploads]
+		if slot is None:
+			names.extend(uploaded)
+		else:
+			names[slot:slot + 1] = uploaded
+	else:
+		frappe.throw("SKU 图片操作无效。")
+
+	attachments = _image_files({"attached_to_name": name, "name": ["in", names]}) if names else []
+	urls = {row.name: row.file_url for row in attachments}
+	if any(file not in urls for file in names):
+		frappe.throw("有 SKU 图片附件已不存在，请刷新后重试。")
+	edits.setdefault("sku_gallery_images", {})[group] = names
+	for key in ("sku_main_images", "image_replacements", "removed_images"):
+		edits.get(key, {}).pop(group, None)
+	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+	doc.save()
+	return {"modified": doc.modified, "images": [
+		{"name": file, "url": urls[file], "slot": index} for index, file in enumerate(names)
+	]}
+
+
 def _editable_image(doc, group, slot, source):
-	if not re.fullmatch(r"(?:main|detail|sku_[0-9a-f]{32})", str(group or "")) or not re.fullmatch(r"[0-9]+", str(slot)):
-		frappe.throw("请选择要编辑的主图、详情图或 SKU 图片。")
+	if not re.fullmatch(r"(?:main|detail|review|sku_(?:(?:main|detail)_)?[0-9a-f]{32}|redraw_ref_[a-zA-Z0-9_-]{1,64})",
+		str(group or "")) or not re.fullmatch(r"[0-9]+", str(slot)):
+		frappe.throw("请选择要编辑的商品图片。")
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	groups = frappe.parse_json(doc.image_groups or "{}")
 	current = dict(_visible_image_slots({group: groups.get(group, [])}, edits)[group]).get(cint(slot))
 	if not current or current != source:
 		frappe.throw("图片已变更，请关闭窗口后重新打开。", frappe.TimestampMismatchError)
 	return edits
+
+
+def _redraw_preset(preset):
+	row = next((row for row in get_drawing_presets(OZON) if row["id"] == preset), None)
+	if not row or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", str(preset)):
+		frappe.throw("绘图预设已变更，请重新打开图片编辑器。")
+	return row
+
+
+def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, original=False):
+	results = edits.setdefault("redraw_results", {})
+	row = results[result_id] = {"name": file.name, "preset": preset["id"], "preset_name": preset["preset_name"],
+		"group": group, "slot": cint(slot), "source": source}
+	if original:
+		row["original"] = True
+	return {**row, "url": file.file_url, "id": result_id}
+
+
+def _save_redraw_result(name, task, preset, group, slot, source, content):
+	doc = _capture(name, "write", for_update=True)
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	file = _store_image(doc, content, get_content_hash(content), "webp")
+	row = _add_redraw_result(edits, task, preset, group, slot, source, file)
+	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+	doc.save()
+	return {"result": row, "modified": str(doc.modified)}
+
+
+@frappe.whitelist(methods=["POST"])
+def edit_ozon_redraw_gallery(name, modified, action, preset=None, slot=None, result_id=None, source_group=None, source=None):
+	doc = _capture(name, "write", for_update=True)
+	_check_modified(doc, modified)
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	response = {}
+	if action in ("upload_reference", "remove_reference"):
+		group = "redraw_ref_" + _redraw_preset(preset)["id"]
+		names = edits.setdefault("redraw_reference_images", {}).setdefault(group, [])
+		if action == "upload_reference":
+			uploads = frappe.request.files.getlist("image")
+			if not 1 <= len(uploads) <= 20:
+				frappe.throw("每次请选择 1 至 20 张参考图。")
+			names.extend(_store_image(doc, *_read_image(file)).name for file in uploads)
+		else:
+			if not re.fullmatch(r"[0-9]+", str(slot)) or cint(slot) >= len(names):
+				frappe.throw("参考图已变更，请重新打开。")
+			removed = edits.setdefault("removed_images", {}).setdefault(group, [])
+			if cint(slot) not in removed:
+				removed.append(cint(slot))
+		visible = _visible_image_slots({}, edits)[group]
+		attachments = _image_files({"attached_to_name": name, "name": ["in", [file for _, file in visible]]}) if visible else []
+		urls = {row.name: row.file_url for row in attachments}
+		response = {"group": group, "images": [{"name": file, "url": urls[file], "slot": index}
+			for index, file in visible if file in urls]}
+	elif action == "keep_original":
+		preset = _redraw_preset(preset)
+		_editable_image(doc, source_group, slot, source)
+		if source_group.startswith("redraw_ref_") and source_group != "redraw_ref_" + preset["id"]:
+			frappe.throw("这张参考图不属于当前绘图预设。")
+		file = next(iter(_image_files({"attached_to_name": name, "name": source})), None)
+		if not file:
+			frappe.throw("原图附件已不存在，请重新打开。")
+		response["result"] = _add_redraw_result(edits, uuid4().hex, preset, source_group, slot, source, file, original=True)
+	elif action in ("remove_result", "apply_result"):
+		if not re.fullmatch(r"[0-9a-f]{32}", str(result_id or "")):
+			frappe.throw("请选择有效的重绘结果。")
+		result = edits.get("redraw_results", {}).get(result_id)
+		if not result:
+			frappe.throw("重绘结果已移除，请重新打开。")
+		if action == "remove_result":
+			del edits["redraw_results"][result_id]
+		else:
+			if result.get("original"):
+				frappe.throw("这张图片已保留原图，无需应用重绘结果。")
+			group, index, source = (result[field] for field in ("group", "slot", "source"))
+			_editable_image(doc, group, index, source)
+			file = next(iter(_image_files({"attached_to_name": name, "name": result["name"]})), None)
+			if not file:
+				frappe.throw("重绘图片附件已不存在。")
+			edits.setdefault("image_replacements", {}).setdefault(group, {})[str(index)] = file.name
+			response = {"group": group, "image": {"name": file.name, "url": file.file_url, "slot": index}}
+			result["applied"] = True
+	else:
+		frappe.throw("AI 绘图图片操作无效。")
+	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+	doc.save()
+	return {**response, "modified": doc.modified}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -448,11 +607,26 @@ def _template_with_download(doc, template):
 def save_ozon_template_values(name, modified, updates):
 	doc = _capture(name, "write", for_update=True)
 	_check_modified(doc, modified)
+	return _save_template_values(doc, frappe.parse_json(updates))
+
+
+def _merge_sku_template_values(sku, values, translations=None):
+	current = sku.setdefault("template_values", {})
+	stored = sku.get("ai_translations")
+	if stored:
+		for key, value in values.items():
+			if value != current.get(key):
+				stored.pop(key, None)
+	current.update(values)
+	if translations:
+		sku.setdefault("ai_translations", {}).update(translations)
+
+
+def _save_template_values(doc, updates, measurements=None, translations=None):
 	raw = frappe.parse_json(doc.raw_json)
-	groups = {_sku_group(name, index) for index in range(len(raw.get("skus", [])))}
+	groups = {_sku_group(doc.name, index) for index in range(len(raw.get("skus", [])))}
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	keys = {field["key"] for field in (edits.get("template") or {}).get("fields", [])}
-	updates = frappe.parse_json(updates)
 	if not isinstance(updates, dict) or updates.keys() - groups or any(
 		not isinstance(values, dict) or values.keys() - keys or any(
 			not isinstance(value, str) or len(value) > 32767 for value in values.values()
@@ -461,7 +635,9 @@ def save_ozon_template_values(name, modified, updates):
 		frappe.throw("SKU 或模板字段已变更，或者字段内容过长。")
 	skus = edits.setdefault("skus", {})
 	for group, values in updates.items():
-		skus.setdefault(group, {}).setdefault("template_values", {}).update(values)
+		_merge_sku_template_values(skus.setdefault(group, {}), values, (translations or {}).get(group))
+	for group, values in (measurements or {}).items():
+		skus.setdefault(group, {}).setdefault("ai_measurements", {}).update(values)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 	return {"modified": doc.modified}
@@ -507,7 +683,7 @@ def save_ozon_capture_sku(name, modified, group, sku_name="", price="", template
 			not isinstance(value, str) or len(value) > 50000 for value in values.values()
 		):
 			frappe.throw("模板字段已变更或内容过长，请核对后重试。")
-		sku.setdefault("template_values", {}).update(values)
+		_merge_sku_template_values(sku, values)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 	return {"modified": doc.modified, "sku": {"group": group, **sku}}

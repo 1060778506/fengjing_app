@@ -275,14 +275,14 @@ fixtures = [
 
 # 1. 安装 App 后执行（包含翻译和科目同步）
 after_install = [
-    "fengjing_app.fengjing_business.doctype.fengjing_product_capture_settings.fengjing_product_capture_settings.seed_drawing_presets",
+    "fengjing_app.fengjing_business.doctype.fengjing_product_capture_settings.fengjing_product_capture_settings.seed_product_capture_settings",
     "fengjing_app.install.追加科目表入口"                # 第三步：同步会计科目
 ]
 
 # 2. 升级/迁移后执行（包含翻译和科目同步）
 # 注意：这里只保留这一处，把后面那个重复的 after_migrate 删掉！
 after_migrate = [
-    "fengjing_app.fengjing_business.doctype.fengjing_product_capture_settings.fengjing_product_capture_settings.seed_drawing_presets",
+    "fengjing_app.fengjing_business.doctype.fengjing_product_capture_settings.fengjing_product_capture_settings.seed_product_capture_settings",
     "fengjing_app.install.追加科目表入口"     #加载新的科目表
 ]
 

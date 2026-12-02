@@ -533,12 +533,14 @@ export function openProductImageEditor({
 						<input class="form-control" type="number" min="1" step="1" data-ai-height aria-label="生成高度（像素）">
 					</div>
 				</div>
+					<label>提示词方案<select class="form-control" data-ai-draw-prompt-choice></select></label>
 					<label>提示词<textarea class="form-control" rows="5" data-ai-draw-prompt maxlength="24000"></textarea></label>
 				</div>
 			</div>`;
 		aiProduct.querySelector("h4").textContent = group.title;
 		const aiImages = aiProduct.querySelector(".pcap-ai-images");
 		const aiPrompt = aiProduct.querySelector("[data-ai-draw-prompt]");
+		const promptChoice = aiProduct.querySelector("[data-ai-draw-prompt-choice]");
 		const aiPreset = aiProduct.querySelector("[data-ai-draw-preset]");
 		const aiModel = aiProduct.querySelector("[data-ai-draw-model]");
 		const aiWidth = aiProduct.querySelector("[data-ai-width]");
@@ -550,20 +552,24 @@ export function openProductImageEditor({
 		aiHeight.value = defaultHeight;
 		const applyPreset = () => {
 			const preset = drawingPresets[aiPreset.value];
+			const prompts = preset?.prompts || [];
+			promptChoice.replaceChildren(new Option("自定义", ""),
+				...prompts.map((prompt, index) => new Option(prompt.prompt_name, String(index))));
 			if (!preset) return;
-			aiPrompt.value = preset.instructions;
+			if (prompts.length) promptChoice.value = "0";
+			aiPrompt.value = prompts[0]?.instructions ?? preset.instructions ?? "";
 			aiWidth.value = preset.width;
 			aiHeight.value = preset.height;
 			aiModel.value = preset.model;
 		};
 		aiPreset.addEventListener("change", applyPreset);
-		for (const field of [aiPrompt, aiWidth, aiHeight, aiModel]) {
-			field.addEventListener("input", () => { aiPreset.value = ""; });
-		}
-		if (drawingPresets.length) {
-			aiPreset.value = "0";
-			applyPreset();
-		}
+		promptChoice.addEventListener("change", () => {
+			const prompt = drawingPresets[aiPreset.value]?.prompts?.[promptChoice.value];
+			if (prompt) aiPrompt.value = prompt.instructions;
+		});
+		aiPrompt.addEventListener("input", () => { promptChoice.value = ""; });
+		if (drawingPresets.length) aiPreset.value = "0";
+		applyPreset();
 		aiProducts.append(aiProduct);
 
 		const section = document.createElement("section");

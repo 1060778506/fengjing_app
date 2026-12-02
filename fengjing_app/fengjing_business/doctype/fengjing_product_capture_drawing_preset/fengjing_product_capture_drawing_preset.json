@@ -1,13 +1,15 @@
 {
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": ["preset_name", "width", "height", "model", "instructions"],
+ "field_order": ["preset_name", "platform", "width", "height", "model", "preset_key", "instructions"],
  "fields": [
   {"fieldname": "preset_name", "fieldtype": "Data", "label": "预设名称", "reqd": 1, "in_list_view": 1, "columns": 3},
-  {"fieldname": "width", "fieldtype": "Int", "label": "生成宽度（像素）", "reqd": 1, "in_list_view": 1, "columns": 2},
-  {"fieldname": "height", "fieldtype": "Int", "label": "生成高度（像素）", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "platform", "fieldtype": "Select", "label": "适用工作台", "options": "B2B\nOzon", "default": "B2B", "reqd": 1, "in_list_view": 1, "columns": 2},
+  {"fieldname": "width", "fieldtype": "Int", "label": "生成宽度（像素）", "reqd": 1, "in_list_view": 1, "columns": 1},
+  {"fieldname": "height", "fieldtype": "Int", "label": "生成高度（像素）", "reqd": 1, "in_list_view": 1, "columns": 1},
   {"fieldname": "model", "fieldtype": "Data", "label": "绘图模型", "reqd": 1, "in_list_view": 1, "columns": 3},
-  {"fieldname": "instructions", "fieldtype": "Long Text", "label": "绘图提示词", "reqd": 1}
+  {"fieldname": "preset_key", "fieldtype": "Data", "label": "预设标识", "hidden": 1, "read_only": 1},
+  {"fieldname": "instructions", "fieldtype": "Long Text", "label": "旧绘图提示词", "hidden": 1, "read_only": 1}
  ],
  "istable": 1,
  "module": "Fengjing Business",

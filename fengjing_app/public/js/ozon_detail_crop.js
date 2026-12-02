@@ -8,7 +8,7 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 	const saveButton = panel.querySelector("[data-save-detail-crop]");
 	const cuts = new Map();
 	let layout, drag;
-	let loading = false;
+	let loading;
 	let saving = false;
 
 	function updateControls() {
@@ -92,7 +92,8 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 			status.textContent = available ? "当前商品没有详情图。" : "请等待商品图片上传完成后再裁切。";
 			return;
 		}
-		loading = true;
+		const request = Symbol();
+		loading = request;
 		status.textContent = "正在拼接详情图…";
 		try {
 			const decoded = await Promise.all(images.map(async (file, index) => {
@@ -103,7 +104,7 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 				await image.decode();
 				return image;
 			}));
-			if (!panel.isConnected) return;
+			if (!panel.isConnected || loading !== request) return;
 			const width = Math.max(...decoded.map(image => image.naturalWidth));
 			let height = 0;
 			const parts = decoded.map(image => {
@@ -118,9 +119,9 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 			strip.hidden = false;
 			status.textContent = CUT_INSTRUCTIONS;
 		} catch {
-			status.textContent = "详情图读取失败，请重新打开详情裁切。";
+			if (loading === request) status.textContent = "详情图读取失败，请重新打开详情裁切。";
 		} finally {
-			loading = false;
+			if (loading === request) loading = undefined;
 		}
 	}
 
@@ -166,5 +167,17 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 		}
 	});
 
-	return { show };
+	function replaceImage(file) {
+		const index = images.findIndex(image => image.slot === file.slot);
+		if (index < 0) return;
+		images[index] = file;
+		layout = undefined;
+		loading = undefined;
+		cuts.clear();
+		strip.replaceChildren();
+		strip.hidden = true;
+		updateControls();
+	}
+
+	return { show, replaceImage };
 }
