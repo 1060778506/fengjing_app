@@ -17,6 +17,7 @@ from frappe.utils.background_jobs import is_job_enqueued
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
+from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
 	DEFAULT_WORKBENCH,
 	LISTING_PROMPT,
@@ -54,8 +55,12 @@ UNTITLED_DRAFT = "未命名商品"
 class FengjingProductCapture(Document):
 	def validate(self):
 		before = self.get_doc_before_save()
+		if (before or self.upload_complete) and self.has_value_changed("upload_complete") and not self.flags.capture_upload:
+			frappe.throw("上传完成状态由采集接口写入。")
 		if before:
 			require_editable_capture(before)
+			if self.has_value_changed(VIDEO_FIELD) and not self.flags.capture_upload:
+				frappe.throw("采集视频由视频上传接口写入。")
 			if self.has_value_changed("shopify_state"):
 				frappe.throw("Shopify 关联由推送和核验功能更新。")
 		if self.seo_handle and (len(self.seo_handle) > 140 or not SEO_HANDLE.fullmatch(self.seo_handle)):
@@ -153,6 +158,7 @@ def _manual_image_uploads(files, groups, upload_groups):
 def _images(name, doctype=DOCTYPE):
 	return frappe.get_all("File", filters={
 		"attached_to_doctype": doctype, "attached_to_name": name, "is_folder": 0,
+		"attached_to_field": ["!=", VIDEO_FIELD],
 		"is_private": 1, "file_url": ["like", "/private/files/%"],
 	}, fields=["name", "file_name", "file_url", "content_hash"], order_by="creation asc, name asc")
 
@@ -319,20 +325,46 @@ def _b2b_document(name, *, for_update=False):
 	return doc, data
 
 
-def _b2b_progress(doc, data):
-	complete = not doc.workbench_draft or bool(doc.draft_group)
+def _pending_b2b_images(doc, data):
 	plan = _capture_image_plan(data, doc.name)
 	current = frappe.parse_json(doc.image_groups or "{}")
+	attached = {row.name for row in _images(doc.name)} if any(current.values()) else set()
+	if (doc.draft_group or not doc.workbench_draft) and _legacy_b2b_images_present(plan, current, attached):
+		return []
+	return [
+		{"group": group, "index": index, "url": url}
+		for group, urls in plan.items()
+		for index, url in enumerate(urls)
+		if index >= len(current.get(group, [])) or current[group][index] not in attached
+	]
+
+
+def _legacy_b2b_images_present(plan, groups, attached):
+	def saved(group):
+		names = [*groups.get(group, []), *groups.get(REMOVED_IMAGE_PREFIX + group, [])]
+		return [name for name in names if name in attached]
+
+	main_files = saved("main")
+	# The old finish step removed main images already represented by a SKU image.
+	shared_urls = {
+		urls[0] for group, urls in plan.items() if group.startswith("sku_") and urls
+		if any(name not in main_files for name in saved(group))
+	}
+	main_count = len(main_files) + len(shared_urls.intersection(plan["main"]))
+	return main_count >= len(plan["main"]) and all(
+		len(saved(group)) >= len(urls) for group, urls in plan.items() if group != "main"
+	)
+
+
+def _b2b_progress(doc, data):
+	complete = bool(doc.upload_complete)
+	videos = video_upload_progress(doc, {} if complete else data)
 	return {
 		"name": doc.name,
 		"complete": complete,
 		"max_file_size": get_max_file_size(),
-		"pending": [
-			{"group": group, "index": index, "url": url}
-			for group, urls in plan.items()
-			for index, url in enumerate(urls)
-			if not complete and index >= len(current.get(group, []))
-		],
+		"pending": [] if complete else _pending_b2b_images(doc, data),
+		**videos,
 	}
 
 
@@ -380,6 +412,7 @@ def begin_b2b_capture(capture_id, product):
 		"captured_at": now_datetime(),
 		"raw_json": raw,
 		"workbench_draft": 1,
+		"upload_complete": 0,
 		"natural_language": title,
 		"image_groups": json.dumps({group: [] for group in plan}),
 	})
@@ -405,29 +438,43 @@ def upload_b2b_capture_image(name, group, index):
 		frappe.throw("图片分组或位置无效。")
 	groups = frappe.parse_json(doc.image_groups or "{}")
 	slots = groups.setdefault(group, [])
-	if index < len(slots):
+	attached = {row.name: row for row in _images(doc.name)}
+	if index < len(slots) and slots[index] in attached:
 		return {"name": slots[index]}
-	if not doc.workbench_draft or doc.draft_group or index != len(slots):
+	if doc.upload_complete or index > len(slots):
 		frappe.throw("请按顺序上传图片，或重新读取图片进度。")
 
 	files = frappe.request.files.getlist("image")
 	if len(files) != 1:
 		frappe.throw("请选择一张图片。")
 	content, digest, suffix = _uploaded_images(files)[0]
-	existing = next((row.name for row in _images(doc.name) if row.content_hash == digest), None)
+	existing = next((row.name for row in attached.values() if row.content_hash == digest), None)
 	file_name = existing or _insert_image(doc, content, digest, suffix).name
-	slots.append(file_name)
+	slots[index:index + 1] = [file_name]
 	doc.image_groups = json.dumps(groups)
 	doc.save()
 	return {"name": file_name}
 
 
 @frappe.whitelist(methods=["POST"])
+def upload_b2b_capture_video(name, group, index):
+	doc, data = _b2b_document(name, for_update=True)
+	return save_capture_video(doc, data, group, index)
+
+
+@frappe.whitelist(methods=["POST"])
 def finish_b2b_capture(name):
 	doc, data = _b2b_document(name, for_update=True)
+	if doc.upload_complete:
+		return {"name": doc.name, "group": doc.draft_group, "complete": True}
+	progress = _b2b_progress(doc, data)
+	if progress["pending_videos"]:
+		frappe.throw("还有视频尚未上传。")
+	if progress["pending"]:
+		frappe.throw("还有图片尚未上传。")
+	doc.upload_complete = 1
+	doc.flags.capture_upload = True
 	if doc.workbench_draft and not doc.draft_group:
-		if _b2b_progress(doc, data)["pending"]:
-			frappe.throw("还有图片尚未上传。")
 		groups = frappe.parse_json(doc.image_groups or "{}")
 		_drop_b2b_sku_main_images(groups, data, doc.name)
 		doc.image_groups = json.dumps(groups)
@@ -437,8 +484,10 @@ def finish_b2b_capture(name):
 				group = uuid4().hex
 			doc.draft_group = state["active"] = group
 			doc.save()
-		frappe.publish_realtime(B2B_IMPORTED_EVENT, {"name": doc.name}, user=doc.owner, after_commit=True)
-	return {"name": doc.name, "group": doc.draft_group}
+	else:
+		doc.save()
+	frappe.publish_realtime(B2B_IMPORTED_EVENT, {"name": doc.name}, user=doc.owner, after_commit=True)
+	return {"name": doc.name, "group": doc.draft_group, "complete": True}
 
 
 def _drop_b2b_sku_main_images(groups, data, name):
@@ -849,7 +898,8 @@ def list_captures(search=None, platform=None, page=1):
 	page = max(1, min(cint(page), 10000))
 	rows = frappe.get_list(
 		DOCTYPE, fields=["name", "source_title", "source_title_zh", "platform", "market", "source_product_id", "product_category",
-			"shopify_category_id", "captured_at", "push_status", "push_requested_at", "push_task", "shopify_state", "image_groups"],
+			"shopify_category_id", "captured_at", "push_status", "push_requested_at", "push_task", "shopify_state", "image_groups",
+			"upload_complete"],
 		filters=filters, or_filters=or_filters, limit_start=(page - 1) * 30, limit_page_length=31,
 		order_by="creation desc, name desc",
 	)
@@ -858,6 +908,7 @@ def list_captures(search=None, platform=None, page=1):
 	if page_rows:
 		for file in frappe.get_all("File", filters={
 			"attached_to_doctype": DOCTYPE, "attached_to_name": ["in", [row.name for row in page_rows]],
+			"attached_to_field": ["!=", VIDEO_FIELD],
 			"is_folder": 0, "is_private": 1, "file_url": ["like", "/private/files/%"],
 		}, fields=["name", "attached_to_name", "file_url"], order_by="creation asc, name asc"):
 			files[file.name] = file
@@ -897,7 +948,7 @@ def get_capture_review(name):
 	return {
 		"record": {field: doc.get(field) for field in (
 			"name", "owner", "creation", "modified", "captured_at", "platform", "market", "source_product_id",
-			"source_url", "source_title", "source_price", "source_currency", "workbench_draft", "push_status", "push_message",
+			"source_url", "source_title", "source_price", "source_currency", "workbench_draft", "upload_complete", "push_status", "push_message",
 		)},
 		"raw_json": doc.raw_json,
 		"archive": archive,
@@ -919,7 +970,7 @@ def _capture_data(doc):
 		"shopify_collection_id", "shopify_collection_title", "shopify_collection_store", "collection_title_zh",
 		"shopify_collection_suggestion",
 		"description_zh", "description_en", "natural_language", "seo_title", "seo_title_zh",
-		"seo_description", "seo_description_zh", "seo_handle", "workbench_draft", "draft_group",
+		"seo_description", "seo_description_zh", "seo_handle", "workbench_draft", "upload_complete", "draft_group",
 	)
 	record = {field: doc.get(field) for field in fields}
 	if doc.shopify_category_id:

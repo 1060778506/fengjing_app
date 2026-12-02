@@ -11,6 +11,7 @@ from frappe.utils import cint, get_datetime
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
+from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import OZON, get_drawing_presets
 from .ozon_template import export_ozon_template, read_ozon_template, with_ozon_field_defaults
 
@@ -29,7 +30,7 @@ class OzonProductCapture(Document):
 	def validate(self):
 		if self.flags.capture_upload:
 			return
-		protected_fields = (*SOURCE_FIELDS, "upload_complete", "image_folder", "image_groups")
+		protected_fields = (*SOURCE_FIELDS, "upload_complete", "image_folder", "image_groups", VIDEO_FIELD)
 		if self.is_new() or any(self.has_value_changed(field) for field in protected_fields):
 			frappe.throw("采集原始资料和图片由采集接口写入。")
 
@@ -61,6 +62,7 @@ def _folder(parent, label):
 def _image_files(filters):
 	return frappe.get_all("File", filters={
 		"attached_to_doctype": DOCTYPE, "is_folder": 0,
+		"attached_to_field": ["!=", VIDEO_FIELD],
 		"is_private": 1, "file_url": ["like", "/private/files/%"], **filters,
 	}, fields=["name", "file_url", "content_hash", "attached_to_name"], order_by="creation asc, name asc")
 
@@ -126,19 +128,21 @@ def _capture(name, permission, *, for_update=False):
 	return doc
 
 
-def _upload_progress(doc, plan, images):
+def _upload_progress(doc, plan, images, data):
 	pending = [
 		{"group": group, "index": index, "url": url}
 		for group, urls in plan.items()
 		for index, url in enumerate(urls)
 		if not doc.upload_complete and index >= len(images.get(group, []))
 	]
-	return {"name": doc.name, "complete": bool(doc.upload_complete),
-		"max_file_size": get_max_file_size(), "pending": pending}
+	videos = video_upload_progress(doc, data)
+	return {"name": doc.name, "complete": bool(doc.upload_complete) and not videos["pending_videos"],
+		"max_file_size": get_max_file_size(), "pending": pending, **videos}
 
 
-def _upload_state(doc):
-	data = frappe.parse_json(doc.raw_json)
+def _upload_state(doc, data=None):
+	if data is None:
+		data = frappe.parse_json(doc.raw_json)
 	plan = _capture_image_plan(data, doc.name)
 	images = frappe.parse_json(doc.image_groups or "{}")
 	if doc.upload_complete and "review" not in images:
@@ -180,7 +184,8 @@ def begin_ozon_capture(capture_id, product):
 	name = hashlib.sha256(f"ozon:{owner}:{capture_id}".encode()).hexdigest()
 	if frappe.db.exists(DOCTYPE, name):
 		doc = _capture(name, "write")
-		return _upload_progress(doc, *_upload_state(doc))
+		stored = frappe.parse_json(doc.raw_json)
+		return _upload_progress(doc, *_upload_state(doc, stored), stored)
 
 	plan = _capture_image_plan(data, name)
 	title = _text(data.get("title"), 140)
@@ -203,9 +208,10 @@ def begin_ozon_capture(capture_id, product):
 	except frappe.DuplicateEntryError:
 		frappe.db.rollback(save_point="ozon_capture_insert")
 		doc = _capture(name, "write", for_update=True)
-		return _upload_progress(doc, *_upload_state(doc))
+		stored = frappe.parse_json(doc.raw_json)
+		return _upload_progress(doc, *_upload_state(doc, stored), stored)
 	frappe.publish_realtime(CAPTURE_EVENT, {"name": doc.name}, user=owner, after_commit=True)
-	return _upload_progress(doc, plan, {})
+	return _upload_progress(doc, plan, {}, data)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -237,10 +243,20 @@ def upload_ozon_capture_image(name, group, index):
 
 
 @frappe.whitelist(methods=["POST"])
+def upload_ozon_capture_video(name, group, index):
+	doc = _capture(name, "write", for_update=True)
+	return save_capture_video(doc, frappe.parse_json(doc.raw_json), group, index)
+
+
+@frappe.whitelist(methods=["POST"])
 def finish_ozon_capture(name):
 	doc = _capture(name, "write", for_update=True)
+	data = frappe.parse_json(doc.raw_json)
+	progress = _upload_progress(doc, *_upload_state(doc, data), data)
+	if progress["pending_videos"]:
+		frappe.throw("还有视频尚未上传。")
 	if not doc.upload_complete:
-		if _upload_progress(doc, *_upload_state(doc))["pending"]:
+		if progress["pending"]:
 			frappe.throw("还有图片尚未上传。")
 		doc.upload_complete = 1
 		doc.flags.capture_upload = True
@@ -312,7 +328,8 @@ def get_ozon_capture(name):
 			"received": sum(min(len(urls), len(groups.get(group, []))) for group, urls in plan.items())},
 		"images": {group: [{**files[file], "slot": slot} for slot, file in slots if file in files]
 			for group, slots in _visible_image_slots(groups, edits).items()},
-		"redraw_results": [{**row, **files[row["name"]], "id": key}
+		"redraw_results": [{**row, **files[row["name"]], "id": key,
+			"sku_groups": row.get("sku_groups") or _redraw_sku_groups([row.get("group")])}
 			for key, row in edits.get("redraw_results", {}).items() if row["name"] in files],
 		"skus": skus,
 		"template": _template_with_download(doc, edits.get("template")),
@@ -373,6 +390,7 @@ def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None
 	groups = frappe.parse_json(doc.image_groups or "{}")
 	visible = _visible_image_slots(groups, edits)
 	names = [file for _, file in visible.get(group, [])]
+	added = None
 	if slot is not None:
 		if not re.fullmatch(r"[0-9]+", str(slot)) or cint(slot) >= max(1, len(names)):
 			frappe.throw("SKU 图片已变更，请刷新后重试。")
@@ -392,6 +410,10 @@ def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None
 		):
 			frappe.throw("所选图片与目标图库类型不符，或图片已变更。")
 		names = list(dict.fromkeys([*names, *(item["name"] for item in selected)]))
+	elif action == "add_redraw_results":
+		previous_count = len(names)
+		names.extend(file for file in _redraw_gallery_files(edits, sources) if file not in names)
+		added = len(names) - previous_count
 	elif action == "upload":
 		uploads = frappe.request.files.getlist("image")
 		if not uploads or (slot is not None and len(uploads) != 1):
@@ -404,18 +426,59 @@ def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None
 	else:
 		frappe.throw("SKU 图片操作无效。")
 
-	attachments = _image_files({"attached_to_name": name, "name": ["in", names]}) if names else []
+	images = _save_sku_galleries(doc, edits, {group: names})
+	response = {"images": images[group], "modified": doc.modified}
+	if added is not None:
+		response["added"] = added
+	return response
+
+
+def _redraw_gallery_files(edits, selected):
+	selected = frappe.parse_json(selected or "[]")
+	results = edits.get("redraw_results", {})
+	if not isinstance(selected, list) or not selected or any(
+		not isinstance(result_id, str) or result_id not in results for result_id in selected
+	):
+		frappe.throw("有重绘结果已移除，请重新打开图片编辑器。")
+	return list(dict.fromkeys(results[result_id]["name"] for result_id in selected))
+
+
+def _save_sku_galleries(doc, edits, galleries):
+	names = {file for files in galleries.values() for file in files}
+	attachments = _image_files({"attached_to_name": doc.name, "name": ["in", list(names)]}) if names else []
 	urls = {row.name: row.file_url for row in attachments}
 	if any(file not in urls for file in names):
 		frappe.throw("有 SKU 图片附件已不存在，请刷新后重试。")
-	edits.setdefault("sku_gallery_images", {})[group] = names
+	edits.setdefault("sku_gallery_images", {}).update(galleries)
 	for key in ("sku_main_images", "image_replacements", "removed_images"):
-		edits.get(key, {}).pop(group, None)
+		for group in galleries:
+			edits.get(key, {}).pop(group, None)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
-	return {"modified": doc.modified, "images": [
-		{"name": file, "url": urls[file], "slot": index} for index, file in enumerate(names)
-	]}
+	return {group: [{"name": file, "url": urls[file], "slot": index} for index, file in enumerate(files)]
+		for group, files in galleries.items()}
+
+
+@frappe.whitelist(methods=["POST"])
+def add_ozon_redraw_to_all_skus(name, modified, gallery, result_ids):
+	doc = _capture(name, "write", for_update=True)
+	_check_modified(doc, modified)
+	skus = frappe.parse_json(doc.raw_json).get("skus", [])
+	if gallery not in ("main", "detail") or not skus:
+		frappe.throw("请选择当前商品的 SKU 主图或详情页。")
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	selected = _redraw_gallery_files(edits, result_ids)
+	visible = _visible_image_slots(frappe.parse_json(doc.image_groups or "{}"), edits)
+	galleries = {}
+	added = 0
+	for index in range(len(skus)):
+		group = f"sku_{gallery}_{_sku_group(name, index)[4:]}"
+		names = [file for _, file in visible.get(group, [])]
+		new_names = [file for file in selected if file not in names]
+		galleries[group] = names + new_names
+		added += len(new_names)
+	images = _save_sku_galleries(doc, edits, galleries)
+	return {"modified": doc.modified, "galleries": images, "added": added}
 
 
 def _editable_image(doc, group, slot, source):
@@ -437,20 +500,39 @@ def _redraw_preset(preset):
 	return row
 
 
-def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, original=False):
+def _redraw_sku_group(group):
+	if match := re.fullmatch(r"sku_(?:(?:main|detail)_)?([0-9a-f]{32})", group or ""):
+		return "sku_" + match[1]
+	return None
+
+
+def _redraw_sku_groups(groups):
+	return list(dict.fromkeys(sku for group in groups if (sku := _redraw_sku_group(group))))
+
+
+def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, original=False, combined=False,
+	reference_groups=None):
 	results = edits.setdefault("redraw_results", {})
-	row = results[result_id] = {"name": file.name, "preset": preset["id"], "preset_name": preset["preset_name"],
-		"group": group, "slot": cint(slot), "source": source}
+	row = results[result_id] = {"name": file.name, "preset": preset["id"], "preset_name": preset["preset_name"]}
+	if combined:
+		row["combined"] = True
+	else:
+		row.update(group=group, slot=cint(slot), source=source)
+	sources = reference_groups or [group]
+	row["sku_groups"] = _redraw_sku_groups(sources)
+	if len(row["sku_groups"]) == 1 and all(_redraw_sku_group(source_group) for source_group in sources):
+		row["source_sku"] = row["sku_groups"][0]
 	if original:
 		row["original"] = True
 	return {**row, "url": file.file_url, "id": result_id}
 
 
-def _save_redraw_result(name, task, preset, group, slot, source, content):
+def _save_redraw_result(name, task, preset, group, slot, source, content, *, combined=False, reference_groups=None):
 	doc = _capture(name, "write", for_update=True)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	file = _store_image(doc, content, get_content_hash(content), "webp")
-	row = _add_redraw_result(edits, task, preset, group, slot, source, file)
+	row = _add_redraw_result(edits, task, preset, group, slot, source, file, combined=combined,
+		reference_groups=reference_groups)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 	return {"result": row, "modified": str(doc.modified)}
@@ -501,6 +583,8 @@ def edit_ozon_redraw_gallery(name, modified, action, preset=None, slot=None, res
 		else:
 			if result.get("original"):
 				frappe.throw("这张图片已保留原图，无需应用重绘结果。")
+			if result.get("combined"):
+				frappe.throw("合并生成的图片已保存在重绘结果区。")
 			group, index, source = (result[field] for field in ("group", "slot", "source"))
 			_editable_image(doc, group, index, source)
 			file = next(iter(_image_files({"attached_to_name": name, "name": result["name"]})), None)

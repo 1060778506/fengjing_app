@@ -12,6 +12,8 @@ DEFAULT_WORKBENCH = "product_capture_workspace"
 LISTING_PROMPT = "product_listing"
 OPTION_FIELDS = ("crop_width", "crop_height", "ai_model")
 MAX_PROMPT_LENGTH = 24000
+REDRAW_INDIVIDUAL = "逐张重绘"
+REDRAW_COMBINED = "合并参考图"
 DEFAULT_DRAWING_PROMPT_NAME = "默认提示词"
 REMOVE_GIFTS_INSTRUCTION = "去掉画面中所有赠品和赠品相关文字；保留商品本体、原本随货销售的配件及其规格。"
 DRAWING_RESTRICTION = "仅处理水印、文字和赠品，不改动商品本体，不添加原图没有的信息。"
@@ -133,6 +135,9 @@ class FengjingProductCaptureSettings(Document):
 				frappe.throw("绘图预设的宽度和高度必须大于零。")
 			if row.platform == OZON:
 				validate_ozon_redraw_size(cint(row.width), cint(row.height))
+				row.redraw_mode = row.get("redraw_mode") or REDRAW_INDIVIDUAL
+				if row.redraw_mode == REDRAW_COMBINED and cint(row.result_count) < 1:
+					frappe.throw(f"绘图预设「{row.preset_name}」的最终生成数量至少为 1。")
 			row.preset_key = row.preset_key or row.name or frappe.generate_hash(length=20)
 			if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", row.preset_key) or row.preset_key in presets_by_key:
 				frappe.throw("绘图预设标识无效或重复。")
@@ -210,7 +215,11 @@ def get_drawing_presets(platform=B2B, settings=None):
 		preset = {field: row.get(field) for field in defaults}
 		preset.update(instructions=instructions, prompts=options)
 		if platform == OZON:
-			preset["id"] = row.name
+			preset.update(
+				id=row.name,
+				redraw_mode=row.get("redraw_mode") or REDRAW_INDIVIDUAL,
+				result_count=max(1, cint(row.get("result_count"))),
+			)
 		rows.append(preset)
 	if platform == OZON:
 		return rows

@@ -27,6 +27,7 @@
   "upload_complete",
   "image_folder",
   "image_groups",
+  "video_groups",
   "product_title",
   "notes",
   "workbench_edits",
@@ -97,6 +98,14 @@
    "fieldtype": "Long Text",
    "read_only": 1,
    "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "video_groups",
+   "label": "采集视频分组",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "read_only": 1,
    "no_copy": 1
   },
   {

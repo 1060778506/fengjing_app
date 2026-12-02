@@ -1,13 +1,15 @@
 {
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": ["preset_name", "platform", "width", "height", "model", "preset_key", "instructions"],
+ "field_order": ["preset_name", "platform", "width", "height", "model", "redraw_mode", "result_count", "preset_key", "instructions"],
  "fields": [
   {"fieldname": "preset_name", "fieldtype": "Data", "label": "预设名称", "reqd": 1, "in_list_view": 1, "columns": 3},
   {"fieldname": "platform", "fieldtype": "Select", "label": "适用工作台", "options": "B2B\nOzon", "default": "B2B", "reqd": 1, "in_list_view": 1, "columns": 2},
   {"fieldname": "width", "fieldtype": "Int", "label": "生成宽度（像素）", "reqd": 1, "in_list_view": 1, "columns": 1},
   {"fieldname": "height", "fieldtype": "Int", "label": "生成高度（像素）", "reqd": 1, "in_list_view": 1, "columns": 1},
   {"fieldname": "model", "fieldtype": "Data", "label": "绘图模型", "reqd": 1, "in_list_view": 1, "columns": 3},
+  {"fieldname": "redraw_mode", "fieldtype": "Select", "label": "生成方式", "options": "逐张重绘\n合并参考图", "default": "逐张重绘", "depends_on": "eval:doc.platform == 'Ozon'"},
+  {"fieldname": "result_count", "fieldtype": "Int", "label": "最终生成数量", "default": "1", "depends_on": "eval:doc.platform == 'Ozon' && doc.redraw_mode == '合并参考图'"},
   {"fieldname": "preset_key", "fieldtype": "Data", "label": "预设标识", "hidden": 1, "read_only": 1},
   {"fieldname": "instructions", "fieldtype": "Long Text", "label": "旧绘图提示词", "hidden": 1, "read_only": 1}
  ],

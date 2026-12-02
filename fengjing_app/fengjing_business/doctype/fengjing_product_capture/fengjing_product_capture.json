@@ -39,6 +39,15 @@
    "in_standard_filter": 1
   },
   {
+   "fieldname": "upload_complete",
+   "label": "上传完成",
+   "fieldtype": "Check",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_standard_filter": 1
+  },
+  {
    "fieldname": "draft_group",
    "label": "商品组",
    "fieldtype": "Data",
@@ -195,6 +204,14 @@
    "read_only": 1
   },
   {
+   "fieldname": "video_groups",
+   "label": "采集视频分组",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "sku_rows",
    "label": "SKU 明细",
    "fieldtype": "Code",
@@ -309,6 +326,7 @@
  "field_order": [
   "identity_key",
   "workbench_draft",
+  "upload_complete",
   "draft_group",
   "draft_image_edits",
   "platform",
@@ -332,6 +350,7 @@
   "description_en",
   "natural_language",
   "image_groups",
+  "video_groups",
   "sku_rows",
   "draft_section",
   "publish_title",

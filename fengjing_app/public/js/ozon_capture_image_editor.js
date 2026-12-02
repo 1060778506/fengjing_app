@@ -2,6 +2,9 @@ import { mountOzonDetailCrop } from "./ozon_detail_crop.js?v=2";
 
 const DEFAULT_IMAGE_SIZE = { width: 768, height: 1024 };
 const IMAGE_SECTIONS = [["main", "主图"], ["sku", "SKU"], ["detail", "详情图"], ["review", "评论图"]];
+const INDIVIDUAL_MODE = "逐张重绘";
+const COMBINED_MODE = "合并参考图";
+const PARALLEL_REDRAWS = 3;
 
 function drawingGroupMarkup(number) {
 	return `<section class="ozon-picture-draw-group" data-draw-group="${number}">
@@ -15,11 +18,15 @@ function drawingGroupMarkup(number) {
 				<label data-shop-field>临时图片店铺<select name="shop" class="form-control" required></select></label>
 				<label>宽度（px）<input type="number" name="width" class="form-control" value="${DEFAULT_IMAGE_SIZE.width}" min="16" max="3840" step="16" required></label>
 				<label>高度（px）<input type="number" name="height" class="form-control" value="${DEFAULT_IMAGE_SIZE.height}" min="16" max="3840" step="16" required></label>
-				<label class="ozon-picture-prompt">提示词方案<select class="form-control" data-draw-prompt-choice></select></label>
+				<label>生成方式<select name="redraw_mode" class="form-control">
+					<option>${INDIVIDUAL_MODE}</option>
+					<option>${COMBINED_MODE}</option>
+				</select></label>
+				<label data-result-count-field hidden>最终生成数量<input type="number" name="result_count" class="form-control" min="1" step="1" required disabled></label>
+				<div class="ozon-picture-prompt ozon-picture-prompt-options" data-draw-prompt-options role="group" aria-label="提示词方案" hidden></div>
 				<label class="ozon-picture-prompt">提示词<textarea name="prompt" class="form-control" rows="3" maxlength="24000" required></textarea></label>
 				<footer>
 					<button type="submit" class="btn btn-default btn-sm" data-run disabled>进行重绘</button>
-					<button type="button" class="btn btn-primary btn-sm" data-save-redraw disabled>应用重绘结果</button>
 				</footer>
 			</form>
 			<div class="ozon-picture-selection" data-image-selection role="group" aria-label="已选图片">
@@ -30,8 +37,8 @@ function drawingGroupMarkup(number) {
 	</section>`;
 }
 
-export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, referenceImages, canCropDetails,
-	loadOptions, redraw, editRedraw, save, saveDetails, onClose }) {
+export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, skuLabels, referenceImages, canCropDetails,
+	loadOptions, redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
 	const dialog = document.createElement("dialog");
 	dialog.className = "ozon-picture-editor";
 	dialog.setAttribute("aria-label", "Ozon 图片编辑");
@@ -45,7 +52,21 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			<button type="button" class="btn btn-default btn-sm" data-close>关闭</button>
 		</header>
 		<section class="ozon-picture-ai" data-ai-panel>
-			<div class="ozon-picture-results" data-draw-results role="group" aria-label="重绘结果"></div>
+			<div class="ozon-picture-ai-results">
+				<div class="ozon-picture-bulk-results" role="group" aria-label="批量添加重绘图">
+					<button type="button" class="btn btn-default btn-sm ozon-sku-picker-trigger"
+						data-bulk-sku aria-expanded="false" disabled>批量添加到 SKU</button>
+					<div class="ozon-picture-all-sku-actions">
+						<button type="button" class="btn btn-default btn-sm" data-all-sku-gallery="main" disabled>添加到全部主图</button>
+						<button type="button" class="btn btn-default btn-sm" data-all-sku-gallery="detail" disabled>添加到全部详情</button>
+					</div>
+					<div>
+						<button type="button" class="btn btn-default btn-sm" data-clear-results disabled>清除选择</button>
+						<span class="text-muted" data-selected-results aria-live="polite"></span>
+					</div>
+				</div>
+				<div class="ozon-picture-results" data-draw-results role="group" aria-label="重绘结果"></div>
+			</div>
 			<div class="ozon-picture-ai-body">
 				<div class="ozon-picture-source-library" data-image-sources role="group" aria-label="商品图片">
 					${IMAGE_SECTIONS.map(([key, label]) => `<section data-source-section="${key}" hidden>
@@ -72,7 +93,9 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 				<button type="button" class="btn btn-primary btn-sm" data-save-detail-crop disabled>裁切并保存</button>
 			</footer>
 		</section>
-		<p role="status" class="text-muted" data-status></p>`;
+		<p role="status" class="text-muted" data-status></p>
+		<img class="ozon-picture-outside-preview" data-outside-preview popover="manual" alt="" aria-hidden="true">
+		<div class="ozon-sku-picker" data-sku-picker popover="auto" role="group" aria-label="添加到 SKU"></div>`;
 	root.append(dialog);
 	const find = selector => dialog.querySelector(selector);
 	const original = new Image();
@@ -84,6 +107,18 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	const saveCrop = find("[data-save-crop]");
 	const groups = [];
 	const results = new Map(savedResults.map(row => [row.id, row]));
+	const selectedResults = new Set();
+	const skuTargets = new Map();
+	for (const [sku, title] of skuLabels) {
+		skuTargets.set(`sku_main_${sku.slice(4)}`, `${title} · 主图`);
+		skuTargets.set(`sku_detail_${sku.slice(4)}`, `${title} · 详情页`);
+	}
+	const bulkSku = find("[data-bulk-sku]");
+	const allSkuButtons = dialog.querySelectorAll("[data-all-sku-gallery]");
+	const clearResults = find("[data-clear-results]");
+	const selectedCount = find("[data-selected-results]");
+	const skuPicker = find("[data-sku-picker]");
+	let skuPickerTrigger;
 	let activeGroup;
 	const sourceControls = new Map();
 	let area, drag;
@@ -94,12 +129,45 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	let optionsStatus = "";
 	let cropStatus = "正在读取原图…";
 	let mode = "ai";
+	const hoverPreview = find("[data-outside-preview]");
+	let hoveredImage;
+	const hidePreview = () => {
+		hoveredImage = null;
+		if (hoverPreview.matches(":popover-open")) hoverPreview.hidePopover();
+	};
+	const positionPreview = () => {
+		if (!hoveredImage?.isConnected || !dialog.open || !hoverPreview.naturalHeight) return hidePreview();
+		const bounds = dialog.getBoundingClientRect();
+		const ratio = hoverPreview.naturalWidth / hoverPreview.naturalHeight;
+		const width = Math.min(700, innerWidth - 24, (innerHeight - 24) * ratio);
+		const height = width / ratio;
+		hoverPreview.style.width = `${width}px`;
+		hoverPreview.style.left = `${Math.max(12, bounds.left - 12 - width)}px`;
+		hoverPreview.style.top = `${Math.max(12, Math.min(bounds.top + (bounds.height - height) / 2, innerHeight - 12 - height))}px`;
+		if (!hoverPreview.matches(":popover-open")) hoverPreview.showPopover();
+	};
+	hoverPreview.addEventListener("load", positionPreview);
+	window.addEventListener("resize", positionPreview);
+	dialog.addEventListener("pointerover", event => {
+		if (mode !== "ai" || event.pointerType === "touch" || skuPicker.matches(":popover-open")) return;
+		const image = event.target.closest("img[data-ozon-hover]");
+		if (!image || image === hoveredImage) return;
+		hidePreview();
+		hoveredImage = image;
+		hoverPreview.src = image.currentSrc || image.src;
+		if (hoverPreview.complete) positionPreview();
+	});
+	dialog.addEventListener("pointerout", event => {
+		if (event.target === hoveredImage) hidePreview();
+	});
+	dialog.addEventListener("scroll", hidePreview, true);
 
 	const thumbnail = (url, description) => {
 		const preview = new Image();
 		preview.alt = description;
 		preview.loading = "lazy";
 		preview.src = url;
+		preview.dataset.ozonHover = "";
 		return preview;
 	};
 	const imageCard = (url, label, description, remove) => {
@@ -118,6 +186,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		return card;
 	};
 	const renderSelection = group => {
+		if (group.selection.contains(hoveredImage)) hidePreview();
 		const cards = Array.from(group.selected, file => {
 			const remove = () => {
 				group.skipped.delete(file);
@@ -154,19 +223,173 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		group.count.textContent = `${group.selected.size} 张已选`;
 	};
 	const renderResults = () => {
+		if (output.contains(hoveredImage)) hidePreview();
 		const cards = Array.from(results.values(), result => {
 			const label = groups.find(group => group.preset.id === result.preset)?.preset.preset_name || result.preset_name;
-			const caption = result.original ? `${label} · 保留原图` : result.applied ? `${label} · 已应用` : label;
-			return imageCard(result.url, caption, result.original ? "保留的原图" : "重绘结果", () => {
+			const caption = [label, result.original ? "保留原图" : result.combined ? "合并生成" : result.applied ? "已应用" : ""]
+				.filter(Boolean).join(" · ");
+			const card = imageCard(result.url, caption, result.original ? "保留的原图" : "重绘结果", () => {
 				void changePictures(activeGroup, async () => {
 					await editRedraw("remove_result", { result_id: result.id });
 					results.delete(result.id);
+					selectedResults.delete(result.id);
 					renderResults();
 				});
 			});
+			const sourceSku = result.source_sku || (!result.combined ? result.sku_groups?.[0] || result.group : null);
+			const skuName = skuLabels.get(sourceSku);
+			if (skuName) {
+				const sku = document.createElement("span");
+				sku.className = "ozon-picture-result-sku";
+				sku.textContent = skuName;
+				card.querySelector("figcaption").append(sku);
+			}
+			const selectImage = document.createElement("button");
+			selectImage.type = "button";
+			selectImage.dataset.redrawResultSelect = result.id;
+			selectImage.setAttribute("aria-pressed", String(selectedResults.has(result.id)));
+			selectImage.setAttribute("aria-label", `选择 ${[caption, skuName].filter(Boolean).join(" ")}`);
+			selectImage.disabled = busy;
+			selectImage.append(card.firstElementChild);
+			card.prepend(selectImage);
+			selectImage.addEventListener("click", () => {
+				if (!selectedResults.has(result.id)) selectedResults.add(result.id);
+				else selectedResults.delete(result.id);
+				updateResultControls();
+			});
+			const target = document.createElement("button");
+			target.type = "button";
+			target.className = "btn btn-default btn-xs ozon-sku-picker-trigger";
+			target.dataset.resultSku = "";
+			target.textContent = "添加到 SKU";
+			target.setAttribute("aria-expanded", "false");
+			target.disabled = busy || !skuTargets.size;
+			target.addEventListener("click", () => openSkuPicker(target, [result.id], sourceSku));
+			card.insertBefore(target, card.querySelector("[data-picture-remove]"));
+			return card;
 		});
 		if (cards.length) output.replaceChildren(...cards);
 		else output.textContent = "暂无重绘结果";
+	};
+	const updateResultControls = () => {
+		bulkSku.disabled = busy || !skuTargets.size || !selectedResults.size;
+		for (const button of allSkuButtons) button.disabled = bulkSku.disabled;
+		clearResults.disabled = busy || !selectedResults.size;
+		selectedCount.textContent = selectedResults.size ? `已选 ${selectedResults.size} 张` : "";
+		for (const button of output.querySelectorAll("[data-redraw-result-select]")) {
+			button.disabled = busy;
+			button.setAttribute("aria-pressed", String(selectedResults.has(button.dataset.redrawResultSelect)));
+		}
+		for (const button of output.querySelectorAll("[data-result-sku]")) button.disabled = busy || !skuTargets.size;
+	};
+	bulkSku.addEventListener("click", () => openSkuPicker(bulkSku, Array.from(selectedResults)));
+	for (const button of allSkuButtons) {
+		button.addEventListener("click", () => {
+			const active = activeGroup;
+			const gallery = button.dataset.allSkuGallery;
+			const resultIds = Array.from(selectedResults);
+			void changePictures(active, async () => {
+				const { galleries, added } = await addToAllSkus(gallery, resultIds);
+				refreshSkuSources(galleries);
+				const label = gallery === "main" ? "主图" : "详情页";
+				const message = added ? `已添加到全部 SKU 的${label}，共新增 ${added} 张。` :
+					`全部 SKU 的${label}已包含所选图片。`;
+				if (active) active.status = message;
+				else optionsStatus = message;
+			});
+		});
+	}
+	clearResults.addEventListener("click", () => {
+		selectedResults.clear();
+		updateResultControls();
+	});
+	const positionSkuPicker = () => {
+		if (!skuPicker.matches(":popover-open") || !skuPickerTrigger) return;
+		const margin = 12;
+		const gap = 6;
+		const anchor = skuPickerTrigger.getBoundingClientRect();
+		const width = Math.min(590, innerWidth - margin * 2);
+		const below = innerHeight - anchor.bottom - gap - margin;
+		const above = anchor.top - gap - margin;
+		const openAbove = below < 260 && above > below;
+		skuPicker.style.width = `${width}px`;
+		skuPicker.style.maxHeight = `${Math.max(0, openAbove ? above : below)}px`;
+		skuPicker.style.left = `${Math.max(margin, Math.min(anchor.left, innerWidth - width - margin))}px`;
+		skuPicker.style.top = `${openAbove ? anchor.top - gap - skuPicker.offsetHeight : anchor.bottom + gap}px`;
+	};
+	const closeSkuPicker = () => {
+		if (skuPicker.matches(":popover-open")) skuPicker.hidePopover();
+		skuPickerTrigger?.setAttribute("aria-expanded", "false");
+		skuPickerTrigger = null;
+	};
+	const openSkuPicker = (trigger, ids, sourceSku) => {
+		if (busy || !ids.length || !skuLabels.size) return;
+		const toggleClosed = skuPickerTrigger === trigger && skuPicker.matches(":popover-open");
+		closeSkuPicker();
+		if (toggleClosed) return;
+		hidePreview();
+		const firstImages = new Map();
+		for (const file of sourceControls.keys()) {
+			if (!firstImages.has(file.group)) firstImages.set(file.group, file.url);
+		}
+		skuPicker.replaceChildren(...Array.from(skuLabels, ([sku, name]) => {
+			const card = document.createElement("article");
+			card.className = "ozon-sku-picker-card";
+			if (sku === sourceSku) card.dataset.sourceSku = "";
+			const title = document.createElement("strong");
+			title.textContent = name;
+			const media = document.createElement("div");
+			media.className = "ozon-sku-picker-media";
+			const main = `sku_main_${sku.slice(4)}`;
+			const url = firstImages.get(sku) || firstImages.get(main);
+			if (url) {
+				const photo = new Image();
+				photo.alt = "";
+				photo.src = url;
+				media.append(photo);
+			} else media.textContent = "无图";
+			const actions = document.createElement("div");
+			actions.className = "ozon-sku-picker-actions";
+			for (const [group, label] of [[main, "主图"], [`sku_detail_${sku.slice(4)}`, "详情页"]]) {
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "btn btn-default btn-sm";
+				button.dataset.skuDestination = group;
+				button.textContent = label;
+				button.setAttribute("aria-label", `添加到 ${name} 的${label}`);
+				button.addEventListener("click", () => {
+					closeSkuPicker();
+					trigger.focus({ preventScroll: true });
+					addResults(group, ids);
+				});
+				actions.append(button);
+			}
+			card.append(media, title, actions);
+			return card;
+		}));
+		skuPickerTrigger = trigger;
+		skuPicker.showPopover({ source: trigger });
+		trigger.setAttribute("aria-expanded", "true");
+		positionSkuPicker();
+		skuPicker.querySelector("button")?.focus({ preventScroll: true });
+	};
+	skuPicker.addEventListener("toggle", () => {
+		if (!skuPicker.matches(":popover-open")) closeSkuPicker();
+	});
+	dialog.addEventListener("scroll", event => {
+		if (!skuPicker.contains(event.target)) closeSkuPicker();
+	}, true);
+	window.addEventListener("resize", positionSkuPicker);
+	const addResults = (target, ids) => {
+		const active = activeGroup;
+		void changePictures(active, async () => {
+			const { images, added } = await addToSku(target, ids);
+			refreshSkuSources({ [target]: images });
+			const label = skuTargets.get(target);
+			const message = added ? `已向「${label}」添加 ${added} 张图片。` : `所选图片已在「${label}」中。`;
+			if (active) active.status = message;
+			else optionsStatus = message;
+		});
 	};
 	const latestResult = (group, file) => {
 		if (group.skipped.has(file)) return;
@@ -183,17 +406,22 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			group.toggle.disabled = busy;
 			group.toggle.setAttribute("aria-expanded", String(open));
 			group.panel.hidden = !open;
-			for (const field of group.form.querySelectorAll("input,select,textarea")) field.disabled = busy;
+			for (const field of group.form.querySelectorAll("input,select,textarea,[data-draw-prompt-option]")) field.disabled = busy;
+			const combined = group.form.elements.redraw_mode.value === COMBINED_MODE;
+			group.resultCountField.hidden = !combined;
+			group.form.elements.result_count.disabled = busy || !combined;
 			group.upload.disabled = busy || !open;
 			const needsAI = [...group.selected].some(file => !group.skipped.has(file));
 			group.start.disabled = busy || !open || loadingOptions || !group.selected.size ||
 				(needsAI && (!group.form.elements.model.value || !group.form.elements.shop.value));
 			group.start.formNoValidate = !needsAI;
 			group.start.textContent = needsAI || !group.selected.size ? "进行重绘" : "加入结果";
-			group.saveButton.disabled = busy || !open || ![...group.selected].some(file => latestResult(group, file));
 		}
-		for (const control of dialog.querySelectorAll("[data-picture-remove], [data-ai-participation]")) control.disabled = busy;
-		for (const [file, { checkbox }] of sourceControls) {
+		for (const control of dialog.querySelectorAll("[data-picture-remove], [data-ai-participation]")) {
+			control.disabled = busy;
+		}
+		updateResultControls();
+		for (const [file, checkbox] of sourceControls) {
 			checkbox.disabled = busy || !activeGroup;
 			checkbox.checked = Boolean(activeGroup?.selected.has(file));
 		}
@@ -201,13 +429,13 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		status.textContent = mode === "ai" ? (loadingOptions ? "正在读取绘图配置…" : activeGroup?.status || optionsStatus) :
 			mode === "crop" ? cropStatus : "";
 	};
-	for (const [index, file] of images.entries()) {
+	const addSource = file => {
 		const kind = file.group.startsWith("sku_") ? "sku" : file.group;
 		const section = find(`[data-source-section="${kind}"]`);
 		const label = document.createElement("label");
 		const checkbox = document.createElement("input");
 		checkbox.type = "checkbox";
-		checkbox.setAttribute("aria-label", `选择 ${file.label} ${index + 1}`);
+		checkbox.setAttribute("aria-label", `选择 ${file.label} ${file.slot + 1}`);
 		const caption = document.createElement("span");
 		caption.textContent = file.label;
 		const preview = thumbnail(file.url, "");
@@ -222,10 +450,40 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			renderSelection(activeGroup);
 			update();
 		});
-		sourceControls.set(file, { checkbox, preview });
+		sourceControls.set(file, checkbox);
 		section.hidden = false;
 		section.querySelector(".ozon-picture-source-grid").append(label);
-	}
+	};
+	const updateSkuSources = (group, rows) => {
+		const existing = new Map();
+		for (const file of sourceControls.keys()) {
+			if (file.group !== group) continue;
+			if (!existing.has(file.name)) existing.set(file.name, []);
+			existing.get(file.name).push(file);
+		}
+		for (const row of rows) {
+			const file = existing.get(row.name)?.shift();
+			if (file) {
+				Object.assign(file, row);
+				sourceControls.get(file).setAttribute("aria-label", `选择 ${file.label} ${file.slot + 1}`);
+			} else addSource({ ...row, group, label: skuTargets.get(group) });
+		}
+		for (const files of existing.values()) {
+			for (const file of files) {
+				sourceControls.get(file).closest("label").remove();
+				sourceControls.delete(file);
+				for (const group of groups) {
+					group.selected.delete(file);
+					group.skipped.delete(file);
+				}
+			}
+		}
+	};
+	const refreshSkuSources = galleries => {
+		for (const [group, rows] of Object.entries(galleries)) updateSkuSources(group, rows);
+		for (const group of groups) renderSelection(group);
+	};
+	for (const file of images) addSource(file);
 	renderResults();
 	const getSourceCrop = () => {
 		const sx = original.naturalWidth / canvas.width;
@@ -335,6 +593,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 
 	for (const tab of dialog.querySelectorAll("[data-mode]")) {
 		tab.addEventListener("click", () => {
+			hidePreview();
+			closeSkuPicker();
 			mode = tab.dataset.mode;
 			find("[data-ai-panel]").hidden = mode !== "ai";
 			find("[data-crop-panel]").hidden = mode !== "crop";
@@ -351,6 +611,10 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	find("[data-close]").addEventListener("click", close);
 	dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
 	dialog.addEventListener("close", () => {
+		hidePreview();
+		closeSkuPicker();
+		window.removeEventListener("resize", positionPreview);
+		window.removeEventListener("resize", positionSkuPicker);
 		dialog.remove();
 		onClose();
 	}, { once: true });
@@ -382,8 +646,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			toggle: field("[data-draw-toggle]"),
 			panel: field("[data-draw-panel]"),
 			form: field("[data-redraw]"),
+			resultCountField: field("[data-result-count-field]"),
 			start: field("[data-run]"),
-			saveButton: field("[data-save-redraw]"),
 			selection: field("[data-image-selection]"),
 			count: field("[data-draw-count]"),
 			upload: field("[data-reference-add]"),
@@ -392,24 +656,37 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			skipped: new Set(),
 			status: "",
 		};
-		const { form, selected, start, saveButton, selection, upload, picker } = group;
+		const { form, selected, start, selection, upload, picker } = group;
 		field("[data-draw-name]").textContent = preset.preset_name;
+		form.elements.redraw_mode.value = preset.redraw_mode === COMBINED_MODE ? COMBINED_MODE : INDIVIDUAL_MODE;
+		form.elements.result_count.value = preset.result_count || 1;
 		form.elements.model.replaceChildren(...models.map(model => new Option(model, model)));
 		if (models.includes(preset.model)) form.elements.model.value = preset.model;
 		form.elements.shop.replaceChildren(...shops.map(shop => new Option(shop.label, shop.id)));
 		field("[data-shop-field]").hidden = shops.length === 1;
 		form.elements.width.value = preset.width;
 		form.elements.height.value = preset.height;
-		const promptChoice = field("[data-draw-prompt-choice]");
+		const promptOptions = field("[data-draw-prompt-options]");
 		const prompts = preset.prompts || [];
-		promptChoice.replaceChildren(new Option("自定义", ""), ...prompts.map((prompt, index) => new Option(prompt.prompt_name, String(index))));
-		if (prompts.length) promptChoice.value = "0";
 		form.elements.prompt.value = prompts[0]?.instructions ?? preset.instructions ?? "";
-		promptChoice.addEventListener("change", () => {
-			const prompt = prompts[promptChoice.value];
-			if (prompt) form.elements.prompt.value = prompt.instructions;
+		const buttons = prompts.map((prompt, index) => {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "btn btn-default btn-sm";
+			button.dataset.drawPromptOption = "";
+			button.textContent = prompt.prompt_name;
+			button.setAttribute("aria-pressed", String(index === 0));
+			button.addEventListener("click", () => {
+				form.elements.prompt.value = prompt.instructions;
+				for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
+			});
+			return button;
 		});
-		form.elements.prompt.addEventListener("input", () => { promptChoice.value = ""; });
+		promptOptions.replaceChildren(...buttons);
+		promptOptions.hidden = !buttons.length;
+		form.elements.prompt.addEventListener("input", () => {
+			for (const button of buttons) button.setAttribute("aria-pressed", "false");
+		});
 		const referenceGroup = `redraw_ref_${preset.id}`;
 		const addReferences = references => {
 			const known = new Set(Array.from(selected).filter(file => file.group === referenceGroup).map(file => file.slot));
@@ -454,57 +731,77 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		form.addEventListener("submit", event => {
 			event.preventDefault();
 			if (start.disabled) return;
-			const values = { ...Object.fromEntries(new FormData(form)), preset: preset.id };
+			const { redraw_mode, result_count, ...options } = Object.fromEntries(new FormData(form));
+			const combined = redraw_mode === COMBINED_MODE;
+			const resultCount = Number(result_count);
+			if (combined && !start.formNoValidate && (!Number.isSafeInteger(resultCount) || resultCount < 1)) {
+				group.status = "最终生成数量必须是大于零的整数。";
+				update();
+				return;
+			}
+			const values = { ...options, preset: preset.id };
 			void changePictures(group, async () => {
 				const batch = [...selected];
-				const failures = [];
+				const participating = batch.filter(file => !group.skipped.has(file));
+				const requests = [];
+				const references = combined ? participating.map(file => ({
+					group: file.group, slot: file.slot, source: file.name,
+				})) : undefined;
+				for (const file of batch) {
+					if (group.skipped.has(file)) requests.push({ file, keepOriginal: true });
+					else if (!combined) requests.push({ file });
+					else if (file === participating[0]) {
+						requests.push({ file, references, count: resultCount });
+					}
+				}
+				const total = requests.reduce((sum, request) => sum + (request.count ?? 1), 0);
+				let failure = "";
+				let processed = 0;
 				let generated = 0;
 				let kept = 0;
-				for (const [position, file] of batch.entries()) {
-					group.status = `正在处理 ${position + 1}/${batch.length}…`;
+				let pending = [];
+				const flush = async () => {
+					if (!pending.length) return;
+					group.status = `正在处理 ${processed + 1}–${processed + pending.length}/${total}…`;
 					update();
 					try {
-						let result;
-						if (group.skipped.has(file)) {
-							({ result } = await editRedraw("keep_original", {
-								preset: preset.id, source_group: file.group, slot: file.slot, source: file.name,
-							}));
-							kept++;
-						} else {
-							result = await redraw(file, values);
-							generated++;
+						for (const item of await redraw(pending, values)) {
+							if (item.status === "fulfilled") {
+								results.set(item.value.id, item.value);
+								generated++;
+							} else failure ||= item.reason?.message || "图片处理失败。";
 						}
-						results.set(result.id, result);
-						renderResults();
 					} catch (error) {
-						failures.push(error.message || "图片处理失败。");
+						failure ||= error.message || "图片处理失败。";
 					}
-				}
-				group.status = `已保存 ${generated + kept}/${batch.length} 张，重绘 ${generated} 张，保留原图 ${kept} 张。${failures[0] || ""}`;
-			});
-		});
-		saveButton.addEventListener("click", () => {
-			if (saveButton.disabled) return;
-			void changePictures(group, async () => {
-				group.status = "正在应用重绘结果…";
-				update();
-				for (const file of selected) {
-					const result = latestResult(group, file);
-					if (!result) continue;
-					const updated = await editRedraw("apply_result", { result_id: result.id });
-					Object.assign(file, updated.image);
-					const control = sourceControls.get(file);
-					if (control) control.preview.src = file.url;
-					if (file.group === "detail") detailCrop.replaceImage(file);
-					if (file === image) {
-						ready = false;
-						original.src = file.url;
-					}
-					result.applied = true;
-					for (const item of groups) renderSelection(item);
+					processed += pending.length;
+					pending = [];
 					renderResults();
+				};
+				for (const request of requests) {
+					if (request.keepOriginal) {
+						await flush();
+						const { file } = request;
+						try {
+							const { result } = await editRedraw("keep_original", {
+								preset: preset.id, source_group: file.group, slot: file.slot, source: file.name,
+							});
+							results.set(result.id, result);
+							kept++;
+							renderResults();
+						} catch (error) {
+							failure ||= error.message || "图片处理失败。";
+						}
+						processed++;
+						continue;
+					}
+					for (let remaining = request.count ?? 1; remaining > 0; remaining--) {
+						pending.push(request);
+						if (pending.length === PARALLEL_REDRAWS) await flush();
+					}
 				}
-				group.status = "已应用选中图片的重绘结果。";
+				await flush();
+				group.status = `已保存 ${generated + kept}/${total} 张，重绘 ${generated} 张，保留原图 ${kept} 张。${failure}`;
 			});
 		});
 		renderSelection(group);

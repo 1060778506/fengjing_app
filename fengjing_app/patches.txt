@@ -9,3 +9,4 @@ fengjing_app.patches.fill_calendar_detail_item_names
 fengjing_app.patches.migrate_tiktok_credentials_to_text
 fengjing_app.patches.migrate_product_capture_workbench_settings
 fengjing_app.patches.add_ozon_russian_drawing_preset
+fengjing_app.patches.backfill_b2b_capture_upload_complete

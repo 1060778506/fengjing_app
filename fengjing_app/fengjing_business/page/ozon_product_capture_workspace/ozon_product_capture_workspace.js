@@ -839,12 +839,14 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=12");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=20");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
+			const skuLabels = new Map();
 			for (const [index, sku] of current.skus.entries()) {
 				const suffix = sku.group.slice(4);
 				const title = sku.name || `SKU ${index + 1}`;
+				skuLabels.set(sku.group, title);
 				labels.set(sku.group, `${title} · 原图`);
 				labels.set(`sku_main_${suffix}`, `${title} · 主图`);
 				labels.set(`sku_detail_${suffix}`, `${title} · 详情图`);
@@ -855,19 +857,16 @@ class OzonProductCaptureWorkspace {
 			const details = file => ({ name: current.record.name, modified: current.record.modified,
 				group: file.group, slot: file.slot, source: file.name });
 			openOzonImageEditor({
-				root: this.root[0], image: active, images,
+				root: this.root[0], image: active, images, skuLabels,
 				detailImages: current.images.detail || [],
 				results: current.redraw_results || [],
 				referenceImages: preset => (current.images[`redraw_ref_${preset}`] || []),
 				canCropDetails: Boolean(current.record.upload_complete),
 				loadOptions: () => frappe.xcall(this.redrawApi + "ozon_redraw_options", {}, "GET"),
-				redraw: async (file, values) => {
-					const { result, modified } = await this.redrawImage({ ...details(file), ...values });
-					current.record.modified = modified;
-					current.redraw_results = [...(current.redraw_results || []).filter(row => row.id !== result.id), result];
-					return result;
-				},
+				redraw: (jobs, options) => this.redrawImages(current, jobs, options),
 				editRedraw: (action, parameters, files) => this.editRedrawGallery(current, action, parameters, files),
+				addToSku: (group, resultIds) => this.updateSkuGallery(current, { group, action: "add_redraw_results", sources: resultIds }),
+				addToAllSkus: (gallery, resultIds) => this.addRedrawToAllSkus(current, gallery, resultIds),
 				save: (file, blob) => this.saveEditedImage(current, details(file), blob),
 				saveDetails: (sources, files) => this.saveDetailCrop(current, sources, files),
 				onClose: () => this.root.find(`[data-image-editor="${group}"][data-image-slot="${slot}"]`)[0]?.focus({ preventScroll: true }),
@@ -879,20 +878,40 @@ class OzonProductCaptureWorkspace {
 		}
 	}
 
-	async redrawImage(values) {
-		const { task } = await frappe.xcall(this.redrawApi + "start_ozon_redraw", values);
-		if (!task) throw new Error("无法启动重绘。");
+	async redrawImages(current, jobs, options) {
+		const { name, modified } = current.record;
+		const { tasks } = await frappe.xcall(this.redrawApi + "start_ozon_redraw_batch", {
+			...options, name, modified,
+			jobs: JSON.stringify(jobs.map(({ file, references }) => ({
+				group: file.group, slot: file.slot, source: file.name, references,
+			}))),
+		});
+		if (tasks?.length !== jobs.length) throw new Error("无法启动重绘。");
+		return Promise.allSettled(tasks.map(async task => {
+			const { result, modified } = await this.waitForRedraw(name, task);
+			if (modified > String(current.record.modified)) current.record.modified = modified;
+			current.redraw_results = [...(current.redraw_results || []).filter(row => row.id !== result.id), result];
+			return result;
+		}));
+	}
+
+	async waitForRedraw(name, task) {
 		const endpoint = "/api/method/" + this.redrawApi;
-		const query = "?" + new URLSearchParams({ task });
+		const query = "?" + new URLSearchParams({ task, name });
 		const deadline = Date.now() + 1160000;
+		let denied = 0;
 		while (Date.now() < deadline) {
 			await new Promise(resolve => setTimeout(resolve, 2000));
 			const poll = await fetch(endpoint + "ozon_redraw_status" + query, {
 				cache: "no-store", signal: AbortSignal.timeout(15000),
 			}).catch(() => null);
-			if (poll?.status === 401 || poll?.status === 403) throw new Error("重绘任务已过期或无权查看。");
+			if (poll?.status === 401 || poll?.status === 403) {
+				if (++denied >= 3) throw new Error("暂时无法查询重绘结果，请重新打开商品查看已保存的图片。");
+				continue;
+			}
 			if (!poll?.ok) continue;
-			const { message } = await poll.json();
+			denied = 0;
+			const { message } = await poll.json().catch(() => ({}));
 			if (message?.status === "failed") throw new Error([message.error, message.warning].filter(Boolean).join(" ") || "重绘失败。");
 			if (message?.status !== "ready") continue;
 			if (message.warning) frappe.show_alert({ message: message.warning, indicator: "orange" });
@@ -912,12 +931,6 @@ class OzonProductCaptureWorkspace {
 		return this.savePictureChanges(current, "edit_ozon_redraw_gallery", payload, result => {
 			if (result.images) current.images[result.group] = result.images;
 			if (result.result) (current.redraw_results ||= []).push(result.result);
-			if (result.image) {
-				current.images[result.group] = current.images[result.group].map(row =>
-					row.slot === result.image.slot ? result.image : row);
-				const saved = current.redraw_results?.find(row => row.id === parameters.result_id);
-				if (saved) saved.applied = true;
-			}
 			if (action === "remove_result") {
 				current.redraw_results = (current.redraw_results || []).filter(row => row.id !== parameters.result_id);
 			}
@@ -943,20 +956,35 @@ class OzonProductCaptureWorkspace {
 			do {
 				if (this.data !== current || !await this.flushSkuEdits()) return;
 			} while (this.skuDrafts.size);
-			const payload = new FormData();
-			payload.set("name", current.record.name);
-			payload.set("modified", current.record.modified);
-			payload.set("group", group);
-			payload.set("action", action);
-			if (slot !== undefined && slot !== "") payload.set("slot", slot);
-			if (sources) payload.set("sources", JSON.stringify(sources));
-			for (const file of files) payload.append("image", file);
-			await this.savePictureChanges(current, "save_ozon_sku_gallery", payload, result => {
-				current.images[group] = result.images;
-			});
+			await this.updateSkuGallery(current, { group, action, slot, files, sources });
 		} catch (error) {
 			frappe.msgprint(this.errorText(error, "SKU 图片保存失败，请重试。"));
 		}
+	}
+
+	async updateSkuGallery(current, { group, action, slot, files = [], sources }) {
+		const payload = new FormData();
+		payload.set("name", current.record.name);
+		payload.set("modified", current.record.modified);
+		payload.set("group", group);
+		payload.set("action", action);
+		if (slot !== undefined && slot !== "") payload.set("slot", slot);
+		if (sources) payload.set("sources", JSON.stringify(sources));
+		for (const file of files) payload.append("image", file);
+		return this.savePictureChanges(current, "save_ozon_sku_gallery", payload, result => {
+			current.images[group] = result.images;
+		});
+	}
+
+	async addRedrawToAllSkus(current, gallery, resultIds) {
+		const payload = new FormData();
+		payload.set("name", current.record.name);
+		payload.set("modified", current.record.modified);
+		payload.set("gallery", gallery);
+		payload.set("result_ids", JSON.stringify(resultIds));
+		return this.savePictureChanges(current, "add_ozon_redraw_to_all_skus", payload, result => {
+			Object.assign(current.images, result.galleries);
+		});
 	}
 
 	async saveDetailCrop(current, sources, files) {
