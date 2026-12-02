@@ -51,6 +51,6 @@ def ozon_export_image_urls(doc, files, *, publish=False):
 
 def ozon_sku_template_images(visible, group):
 	suffix = group.removeprefix("sku_")
-	main = visible.get(f"sku_main_{suffix}") or visible.get(group) or visible.get("main") or []
+	main = visible.get(f"sku_main_{suffix}") or visible.get("main") or visible.get(group) or []
 	detail = visible.get(f"sku_detail_{suffix}") or visible.get("detail") or []
 	return (main[0][1] if main else None), list(dict.fromkeys(file for _, file in detail))

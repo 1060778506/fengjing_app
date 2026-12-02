@@ -80,10 +80,6 @@
 .ozon-capture-section h4 { font-size: 14px; font-weight: 600; }
 .ozon-capture-images { display: flex; flex-wrap: wrap; align-items: start; gap: 6px; }
 .ozon-capture-image-card { display: grid; gap: 4px; margin: 0; padding: 4px; border: 1px solid var(--border-color); border-radius: 5px; }
-.ozon-capture-image-select { display: grid; place-items: center; min-height: 28px; margin: -4px -4px 0;
-	border-radius: 4px 4px 0 0; background: var(--control-bg, var(--bg-color)); cursor: pointer; }
-.ozon-capture-image-select:hover { background: var(--fg-hover-color, var(--bg-color)); }
-.ozon-capture-image-select input { margin: 0; cursor: pointer; }
 .ozon-capture-image { display: block; overflow: hidden; padding: 0; border: 0; border-radius: 3px; background: var(--bg-color); }
 .ozon-capture-images img { display: block; width: 78px; height: 78px; object-fit: contain; }
 .ozon-capture-sku-cards { border: 1px solid var(--border-color); border-radius: 5px; }
@@ -99,7 +95,6 @@
 .ozon-capture-sku-name { width: 112px; font-weight: 500; overflow-wrap: anywhere; }
 .ozon-capture-sku-measured { width: 112px; overflow-wrap: anywhere; }
 .ozon-capture-sku-gallery { display: grid; gap: 6px; }
-.ozon-capture-sku-gallery-heading { display: flex; align-items: center; gap: 6px; }
 .ozon-capture-sku-gallery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 6px; }
 .ozon-capture-sku-gallery-grid .ozon-capture-sku-photo { width: 100%; height: 96px; }
 .ozon-capture-sku-gallery-actions { display: flex; justify-content: space-between; gap: 4px; }
@@ -128,6 +123,10 @@
 .ozon-capture-ai-input h4 { margin: 0; }
 .ozon-capture-template-field { position: relative; display: grid; align-content: start; gap: 4px; min-width: 0; }
 .ozon-capture-template-input.has-options { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 4px; }
+.ozon-capture-template-input [data-template-options] { white-space: nowrap; }
+.ozon-template-options { display: grid; gap: 5px; max-height: 45vh; overflow: auto; margin-block: 8px; }
+.ozon-template-options button { text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.ozon-template-options button[aria-pressed="true"] { border-color: var(--primary); }
 .ozon-capture-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .ozon-capture-dialog footer small { margin-inline-end: auto; }
 .ozon-capture-dialog.ozon-sku-price-dialog { width: min(1260px, calc(100% - 28px)); }
