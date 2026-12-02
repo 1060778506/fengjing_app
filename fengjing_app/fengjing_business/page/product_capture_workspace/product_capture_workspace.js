@@ -260,6 +260,17 @@ class ProductCaptureWorkspace {
 			event.preventDefault();
 			this.openMainVideo(event.currentTarget);
 		});
+		this.root.on("click", "[data-pick-shopify-video]", ({ currentTarget: button }) => {
+			button.closest("figure").querySelector("[data-shopify-video-file]").click();
+		});
+		this.root.on("change", "[data-shopify-video-file]", ({ currentTarget: input }) => {
+			const file = input.files[0];
+			input.value = "";
+			if (file) void this.updateShopifyVideo(this.editorFor(input), file);
+		});
+		this.root.on("click", "[data-remove-shopify-video]", ({ currentTarget: button }) => {
+			void this.updateShopifyVideo(this.editorFor(button), null);
+		});
 		this.root.on("click", "[data-image-to-sku]", (event) => {
 			const button = event.currentTarget;
 			this.useMainImageForSku(this.editorFor(button), Number(button.dataset.imageToSku));
@@ -1495,6 +1506,8 @@ class ProductCaptureWorkspace {
 		const upload = record.b2b_upload;
 		const id = Number(editor.data("productDraft"));
 		editor.data("mainVideoUrl", record.main_video_url || "");
+		editor.data("shopifyVideoUrl", record.shopify_video_url || "");
+		editor.data("shopifyVideoLimit", record.max_shopify_video_size || 1_000_000_000);
 		if (!id) this.imageGroups = { main: [], detail: [], review: [], ...groups };
 		const imageSection = (group, label) => `
 			<section class="pcap-manual-images${group === "review" ? " pcap-review-photos" : ""}">
@@ -1595,11 +1608,15 @@ class ProductCaptureWorkspace {
 
 	openMainVideo(link) {
 		this.hideHoverPreview();
+		const title = this.esc(link.dataset.videoTitle || "商品视频");
 		const dialog = $(`
-			<dialog class="pcap-video-dialog" aria-label="商品视频">
-				<video controls playsinline preload="metadata" aria-label="商品视频"></video>
+			<dialog class="pcap-video-dialog" aria-label="${title}">
+				<video controls playsinline preload="metadata" aria-label="${title}"></video>
 				<p role="status" hidden>视频加载失败，请刷新后重试。</p>
-				<div class="pcap-prompt-actions"><button type="button" class="btn btn-default" data-close-video>关闭</button></div>
+				<div class="pcap-prompt-actions">
+					<a class="btn btn-default" href="${this.esc(link.href)}" download>下载视频</a>
+					<button type="button" class="btn btn-default" data-close-video>关闭</button>
+				</div>
 			</dialog>`).appendTo(this.root)[0];
 		const video = dialog.querySelector("video");
 		video.addEventListener("error", () => { dialog.querySelector('[role="status"]').hidden = false; });
@@ -1614,6 +1631,49 @@ class ProductCaptureWorkspace {
 		video.src = link.href;
 		dialog.showModal();
 		void video.play().catch(() => {});
+	}
+
+	async updateShopifyVideo(editor, file) {
+		if (this.working || this.readonlyCapture(editor)) return;
+		const maxSize = editor.data("shopifyVideoLimit");
+		if (file?.size > maxSize) {
+			const limit = maxSize >= 1_000_000_000 ? "1 GB" : `${Math.floor(maxSize / 1048576)} MiB`;
+			return frappe.msgprint(`视频超过 ${limit} 的上传限制。`);
+		}
+		const draft = this.drafts.get(Number(editor.data("productDraft")));
+		const status = editor.find("[data-shopify-video-status]");
+		this.working = true;
+		this.updateButtons();
+		status.text(file ? "正在上传独立站视频…" : "正在移除视频…");
+		try {
+			if (draft) await this.saveWorkbenchDraft(draft);
+			const record = draft ? draft.record : this.data?.record;
+			if (!record?.name) throw new Error("请先保存商品草稿。");
+			const payload = new FormData();
+			payload.set("name", record.name);
+			payload.set("modified", record.modified);
+			if (file) payload.set("video", file);
+			else payload.set("remove", "1");
+			const response = await fetch("/api/method/" + this.api + "set_shopify_video", {
+				method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: payload,
+			});
+			const data = await response.json().catch(() => ({}));
+			if (!response.ok || !data.message?.modified) {
+				const messages = JSON.parse(data._server_messages || "[]").map(message => JSON.parse(message).message);
+				throw new Error(messages.join("\n") || (response.status === 413 ? "视频超过服务器的上传限制。" : "保存独立站视频失败。"));
+			}
+			record.modified = data.message.modified;
+			record.shopify_video_url = data.message.url;
+			editor.data("shopifyVideoUrl", data.message.url || "");
+			this.renderImages("main", editor);
+			frappe.show_alert({ message: file ? "视频已保存，将随商品推送到 Shopify。" : "独立站视频已移除。", indicator: "green" });
+		} catch (error) {
+			frappe.msgprint(this.esc(error.message || "保存独立站视频失败。"));
+		} finally {
+			status.empty();
+			this.working = false;
+			this.updateButtons();
+		}
 	}
 
 	async openCaptureReview(button) {
@@ -2159,15 +2219,36 @@ class ProductCaptureWorkspace {
 				${this.imageFileInput(group, !sku)}
 			</div>`;
 		const videoUrl = group === "main" ? editor.data("mainVideoUrl") : "";
+		const videoPreview = (url, title) => `
+			<a class="pcap-video-preview" href="${this.esc(url)}" data-play-main-video data-video-title="${title}"
+				aria-label="播放${title}" aria-haspopup="dialog" draggable="false">
+				<video src="${this.esc(url)}" muted playsinline preload="metadata" aria-hidden="true"></video>
+				<span aria-hidden="true">▶</span>
+			</a>`;
 		const mainVideo = videoUrl?.startsWith("/private/files/") ? `
 			<figure data-main-video-card>
-				<a class="pcap-video-preview" href="${this.esc(videoUrl)}" data-play-main-video aria-label="播放商品视频" aria-haspopup="dialog" draggable="false">
-					<video src="${this.esc(videoUrl)}" muted playsinline preload="metadata" aria-hidden="true"></video>
-					<span aria-hidden="true">▶</span>
-				</a>
-				<figcaption>商品视频</figcaption>
+				${videoPreview(videoUrl, "采集视频")}
+				<figcaption>采集视频</figcaption>
+				<div class="pcap-image-actions">
+					<a class="btn btn-default btn-xs" href="${this.esc(videoUrl)}" download draggable="false">下载视频</a>
+				</div>
 			</figure>` : "";
-		const grid = editor.find(`[data-image-group="${group}"]`).html(mainVideo + cards + upload);
+		const shopifyUrl = group === "main" ? editor.data("shopifyVideoUrl") : "";
+		const shopifyVideo = group === "main" ? `
+			<figure class="pcap-shopify-video-card" data-main-video-card data-shopify-video-card>
+				${shopifyUrl ? videoPreview(shopifyUrl, "独立站视频") : `
+					<button type="button" class="pcap-shopify-video-upload" data-pick-shopify-video>
+						<span aria-hidden="true">＋</span>上传独立站视频
+					</button>`}
+				<input type="file" data-shopify-video-file accept=".mp4,.mov,.webm" hidden>
+				${shopifyUrl ? `<figcaption>独立站视频</figcaption><div class="pcap-image-actions">
+					<button type="button" class="btn btn-default btn-xs" data-pick-shopify-video>替换</button>
+					<button type="button" class="btn btn-default btn-xs" data-remove-shopify-video>移除</button>
+				</div>` : ""}
+				<small class="pcap-shopify-video-hint">1080 × 1080（1:1）<br>1920 × 1080（16:9）<br>1080 × 1920（9:16）<br>单个最大 1 GB</small>
+				<small class="pcap-shopify-video-hint" data-shopify-video-status role="status"></small>
+			</figure>` : "";
+		const grid = editor.find(`[data-image-group="${group}"]`).html(mainVideo + shopifyVideo + cards + upload);
 		grid.find("[data-preview]").each((_, image) => this.showImageSize(image));
 		if (group === "main" || sku) {
 			this.updateMainSkuButtons(editor);

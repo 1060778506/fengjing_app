@@ -438,12 +438,23 @@ class OzonProductCaptureWorkspace {
 
 	gallery(files = [], group = "") {
 		const editable = this.data.can_edit && Boolean(group);
-		return files.map(file => `
+		const videoUrl = group === "main" ? this.data.videos?.main?.[0] : "";
+		const video = videoUrl?.startsWith("/private/files/") ? `
+			<figure class="ozon-capture-image-card" data-ozon-main-video>
+				<button type="button" class="ozon-capture-video-card" data-capture-video="${this.esc(videoUrl)}"
+					aria-label="播放商品视频" aria-haspopup="dialog">
+					<video src="${this.esc(videoUrl)}" muted playsinline preload="metadata" aria-hidden="true"></video>
+					<span aria-hidden="true">▶</span>
+				</button>
+				<a class="btn btn-default btn-xs" href="${this.esc(videoUrl)}" download draggable="false">下载视频</a>
+			</figure>` : "";
+		const cards = files.map(file => `
 			<figure class="ozon-capture-image-card">
 				${this.imagePreview(file, editable && group !== "review" ? group : "")}
 				${editable ? `<button type="button" class="btn btn-default btn-xs" data-remove-image="${group}"
 					data-image-slot="${file.slot}">移除</button>` : ""}
-			</figure>`).join("") || '<span class="text-muted">暂无图片</span>';
+			</figure>`).join("");
+		return (video + cards) || '<span class="text-muted">暂无图片</span>';
 	}
 
 	imagePreview(file, group = "", className = "ozon-capture-image") {
@@ -463,6 +474,7 @@ class OzonProductCaptureWorkspace {
 			</div><div class="ozon-capture-images">${this.gallery(images[group], group)}</div>
 		</section>`;
 		const videoButtons = Object.entries(videos || {}).flatMap(([group, urls]) => urls.map((url, index) => {
+			if (group === "main" && index === 0) return "";
 			const label = group === "main" ? "商品视频" : "评论视频";
 			return `<button type="button" class="btn btn-default btn-sm" data-capture-video="${this.esc(url)}"
 				aria-haspopup="dialog">${label} ${group === "main" ? index + 1 : `${Number(group.slice(7)) + 1}.${index + 1}`}</button>`;
@@ -544,19 +556,22 @@ class OzonProductCaptureWorkspace {
 			return;
 		}
 		const cover = kind === "cover";
+		const download = !cover && url.origin === window.location.origin && url.pathname.startsWith("/private/files/");
 		const dialog = this.openDialog(button, cover ? "视频封面预览" : "视频预览", `
 			<div class="ozon-capture-media-preview">
 				${cover ? '<img alt="视频封面">' : '<video controls playsinline preload="metadata"></video>'}
 			</div>
 			<p class="text-muted" role="status"></p>
 			<footer>
-				<a class="btn btn-default btn-sm" href="${this.esc(url.href)}" target="_blank" rel="noopener noreferrer">打开链接</a>
+				${download ? `<a class="btn btn-default btn-sm" href="${this.esc(url.href)}" download>下载视频</a>` :
+					`<a class="btn btn-default btn-sm" href="${this.esc(url.href)}" target="_blank" rel="noopener noreferrer">打开链接</a>`}
 				<button type="button" class="btn btn-default btn-sm" data-close-dialog>关闭</button>
 			</footer>`);
 		const media = dialog.querySelector(cover ? "img" : "video");
 		media.addEventListener("error", () => {
 			dialog.querySelector('[role="status"]').textContent = cover
-				? "封面加载失败，可以打开链接查看。" : "此链接无法直接播放，可以打开链接查看。";
+				? "封面加载失败，可以打开链接查看。" :
+					download ? "视频无法直接播放，可以下载视频查看。" : "此链接无法直接播放，可以打开链接查看。";
 		});
 		if (!cover) dialog.addEventListener("close", () => {
 			media.pause();

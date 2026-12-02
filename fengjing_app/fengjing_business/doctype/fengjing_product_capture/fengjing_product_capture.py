@@ -18,7 +18,10 @@ from frappe.utils.file_manager import check_max_file_size, get_content_hash, get
 from PIL import Image, UnidentifiedImageError
 
 from ...capture_search import json_object, object_rows, search_pattern, search_text, variant_search_values
-from ...capture_videos import VIDEO_FIELD, save_capture_video, stored_capture_video_groups, video_upload_progress
+from ...capture_videos import (
+	VIDEO_FIELD, _stored_video_files, save_capture_video, store_video_upload, stored_capture_video_groups,
+	video_upload_limit, video_upload_progress,
+)
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
 	DEFAULT_WORKBENCH,
 	LISTING_PROMPT,
@@ -480,6 +483,45 @@ def upload_b2b_capture_image(name, group, index):
 def upload_b2b_capture_video(name, group, index):
 	doc, data = _b2b_document(name, for_update=True)
 	return save_capture_video(doc, data, group, index)
+
+
+def shopify_video_file(doc):
+	if doc.platform != MANUAL_PLATFORM:
+		return None
+	groups = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	name = groups.get("shopify", {}).get("0")
+	if not name:
+		return None
+	filters = {"name": name, "attached_to_doctype": DOCTYPE, "attached_to_name": doc.name,
+		"attached_to_field": VIDEO_FIELD, "is_private": 1, "is_folder": 0,
+		"file_url": ["like", "/private/files/%"]}
+	return frappe.db.get_value("File", filters, ["name", "file_name", "file_url", "file_size", "content_hash"], as_dict=True)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_shopify_video(name, modified, remove=0):
+	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+	doc.check_permission("write")
+	if doc.platform != MANUAL_PLATFORM or (doc.workbench_draft and (doc.owner != frappe.session.user or not doc.draft_group)):
+		frappe.throw("请选择自己可编辑的 B2B 商品。", frappe.PermissionError)
+	require_editable_capture(doc)
+	if not modified or get_datetime(modified) != get_datetime(doc.modified):
+		frappe.throw("商品已更新，请重新打开后再编辑。", frappe.TimestampMismatchError)
+	groups = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	previous = shopify_video_file(doc)
+	if cint(remove):
+		groups.pop("shopify", None)
+	else:
+		hashes = {file.name: file.content_hash for file in _stored_video_files(doc)}
+		attachment = store_video_upload(doc, "shopify-video", hashes, shopify=True)
+		groups["shopify"] = {"0": attachment}
+	doc.set(VIDEO_FIELD, json.dumps(groups))
+	doc.flags.capture_upload = True
+	doc.save()
+	if previous and all(previous.name not in slots.values() for slots in groups.values()):
+		frappe.delete_doc("File", previous.name, ignore_permissions=True, delete_permanently=True)
+	video = shopify_video_file(doc)
+	return {"modified": doc.modified, "url": video.file_url if video else None}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1003,6 +1045,9 @@ def _capture_data(doc):
 		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
 	if doc.platform == MANUAL_PLATFORM:
 		record["main_video_url"] = next(iter(stored_capture_video_groups(doc).get("main", [])), None)
+		video = shopify_video_file(doc)
+		record["shopify_video_url"] = video.file_url if video else None
+		record["max_shopify_video_size"] = video_upload_limit(frappe.request, shopify=True)
 	if doc.workbench_draft and not doc.draft_group and doc.raw_json:
 		data = frappe.parse_json(doc.raw_json)
 		if isinstance(data, dict) and data.get("captureMode") == "b2b":

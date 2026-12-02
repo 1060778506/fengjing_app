@@ -187,6 +187,11 @@
 	border: 1px solid var(--capture-line); border-radius: 8px; background: var(--capture-surface); color: var(--capture-ink); }
 .pcap-video-dialog::backdrop { background: rgb(0 0 0 / 42%); }
 .pcap-video-dialog video { display: block; width: 100%; max-height: 72dvh; background: #151515; }
+.pcap-shopify-video-upload { display: grid; place-content: center; gap: 4px; width: 100%; aspect-ratio: 1; padding: 4px;
+	border: 1px dashed var(--capture-line); border-radius: 5px; background: transparent; color: var(--capture-ink); font-size: 11px; }
+.pcap-shopify-video-upload span { font-size: 22px; line-height: 1; }
+.pcap-shopify-video-hint { display: block; margin-top: 4px; color: var(--capture-muted); font-size: 10px; line-height: 1.45; }
+.pcap-shopify-video-hint:empty { display: none; }
 .pcap-images label { display: block; padding: 5px 3px 0; margin: 0; }
 .pcap-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .pcap-fields > label { min-width: 0; }

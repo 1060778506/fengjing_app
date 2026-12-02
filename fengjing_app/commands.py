@@ -7,6 +7,10 @@ VIDEO_UPLOAD_PATHS = {
 	"/api/method/fengjing_app.fengjing_business.doctype.fengjing_product_capture.fengjing_product_capture.upload_b2b_capture_video",
 	"/api/method/fengjing_app.fengjing_business.doctype.ozon_product_capture.ozon_product_capture.upload_ozon_capture_video",
 }
+SHOPIFY_VIDEO_UPLOAD_PATH = (
+	"/api/method/fengjing_app.fengjing_business.doctype.fengjing_product_capture"
+	".fengjing_product_capture.set_shopify_video"
+)
 
 
 @click.command("serve-capture")
@@ -23,10 +27,12 @@ def serve_capture(context, port, proxy):
 
 	def parse_request(request):
 		request.environ[STREAMED_VIDEO_UPLOADS] = True
-		if request.method != "POST" or request.path not in VIDEO_UPLOAD_PATHS or request.mimetype != "multipart/form-data":
+		shopify = request.path == SHOPIFY_VIDEO_UPLOAD_PATH
+		if (request.method != "POST" or request.mimetype != "multipart/form-data"
+			or (not shopify and request.path not in VIDEO_UPLOAD_PATHS)):
 			return parse_default(request)
 		# Parse the multipart stream directly so Frappe does not cache the entire request body in memory.
-		request.max_content_length = video_upload_limit(request) + VIDEO_UPLOAD_OVERHEAD
+		request.max_content_length = video_upload_limit(request, shopify=shopify) + VIDEO_UPLOAD_OVERHEAD
 		request.max_form_memory_size = 256 * 1024
 		request.max_form_parts = 16
 		frappe.local.form_dict = frappe._dict(request.args)

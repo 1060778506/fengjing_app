@@ -11,6 +11,7 @@ from frappe.utils.file_manager import get_content_hash
 
 VIDEO_FIELD = "video_groups"
 VIDEO_UPLOAD_LIMIT = 500 * 1024 * 1024
+SHOPIFY_VIDEO_UPLOAD_LIMIT = 1_000_000_000
 VIDEO_UPLOAD_OVERHEAD = 1024 * 1024
 STREAMED_VIDEO_UPLOADS = "fengjing.streamed_video_uploads"
 VIDEO_URL_FIELDS = ("url", "videoUrl", "sourceUrl", "sourceVideo")
@@ -65,9 +66,9 @@ def stored_capture_video_groups(doc):
 	}
 
 
-def video_upload_limit(request=None):
+def video_upload_limit(request=None, *, shopify=False):
 	if request is not None and request.environ.get(STREAMED_VIDEO_UPLOADS):
-		return min(VIDEO_UPLOAD_LIMIT, get_max_file_size())
+		return min(SHOPIFY_VIDEO_UPLOAD_LIMIT if shopify else VIDEO_UPLOAD_LIMIT, get_max_file_size())
 	request_limit = cint(frappe.conf.get("max_file_size")) or 25 * 1024 * 1024
 	return max(1, min(10 * 1024 * 1024, get_max_file_size(), request_limit - 4096))
 
@@ -92,34 +93,39 @@ def save_capture_video(doc, data, group, index):
 	files = {row.name: row.content_hash for row in _stored_video_files(doc)}
 	if saved.get(index) in files:
 		return {"name": saved[index]}
-
-	uploads = frappe.request.files.getlist("video") if frappe.request else []
-	if len(uploads) != 1:
-		frappe.throw("每次请选择一个视频文件。")
-	limit = video_upload_limit(frappe.request)
-	stream = uploads[0].stream
-	size = stream.seek(0, SEEK_END)
-	if size > limit:
-		frappe.throw(f"视频超过 {limit / 1048576:g} MiB 的上传限制。")
-	if not size:
-		frappe.throw("无法识别有效的 MP4 或 WebM 视频。")
-	with mmap(stream.fileno(), 0, access=ACCESS_READ) as content:
-		extension = _video_extension(content)
-		if not extension:
-			frappe.throw("无法识别有效的 MP4 或 WebM 视频。")
-		digest = get_content_hash(content)
-		file_name = next((name for name, existing_hash in files.items() if existing_hash == digest), None)
-		if not file_name:
-			file_name = frappe.get_doc(
-				doctype="File", file_name=f"video-{group}-{index}-{digest[:12]}.{extension}",
-				content=content, is_private=1, attached_to_doctype=doc.doctype, attached_to_name=doc.name,
-				attached_to_field=VIDEO_FIELD, folder=doc.image_folder,
-			).insert(ignore_permissions=True).name
+	file_name = store_video_upload(doc, f"video-{group}-{index}", files)
 	saved[index] = file_name
 	doc.set(VIDEO_FIELD, json.dumps(slots))
 	doc.flags.capture_upload = True
 	doc.save()
 	return {"name": file_name}
+
+
+def store_video_upload(doc, filename_prefix, existing_hashes, *, shopify=False):
+	uploads = frappe.request.files.getlist("video") if frappe.request else []
+	if len(uploads) != 1:
+		frappe.throw("每次请选择一个视频文件。")
+	limit = video_upload_limit(frappe.request, shopify=shopify)
+	stream = uploads[0].stream
+	size = stream.seek(0, SEEK_END)
+	if size > limit:
+		maximum = "1 GB" if limit == SHOPIFY_VIDEO_UPLOAD_LIMIT else f"{limit / 1048576:g} MiB"
+		frappe.throw(f"视频超过 {maximum} 的上传限制。")
+	formats = "MP4、MOV 或 WebM" if shopify else "MP4 或 WebM"
+	if not size:
+		frappe.throw(f"无法识别有效的 {formats} 视频。")
+	with mmap(stream.fileno(), 0, access=ACCESS_READ) as content:
+		extension = _video_extension(content, allow_mov=shopify, filename=uploads[0].filename)
+		if not extension:
+			frappe.throw(f"无法识别有效的 {formats} 视频。")
+		digest = get_content_hash(content)
+		if existing := next((name for name, saved_hash in existing_hashes.items() if saved_hash == digest), None):
+			return existing
+		return frappe.get_doc(
+			doctype="File", file_name=f"{filename_prefix}-{digest[:12]}.{extension}",
+			content=content, is_private=1, attached_to_doctype=doc.doctype, attached_to_name=doc.name,
+			attached_to_field=VIDEO_FIELD, folder=doc.image_folder,
+		).insert(ignore_permissions=True).name
 
 
 def _boxes(data, start, end):
@@ -140,11 +146,13 @@ def _boxes(data, start, end):
 		start += size
 
 
-def _is_mp4(data):
-	file_type = movie = media = False
+def _mp4_extension(data, allow_mov, filename):
+	file_type = None
+	movie = media = False
 	for kind, start, end in _boxes(data, 0, len(data)):
 		if kind == b"ftyp":
-			file_type = end - start >= 8 and data[start:start + 4] != b"qt  "
+			if end - start >= 8:
+				file_type = "mov" if data[start:start + 4] == b"qt  " else "mp4"
 		elif kind == b"moov":
 			movie = any(
 				handler == b"hdlr" and body + 12 <= limit and data[body + 8:body + 12] == b"vide"
@@ -154,7 +162,11 @@ def _is_mp4(data):
 			)
 		elif kind == b"mdat" and end > start:
 			media = True
-	return file_type and movie and media
+	if movie and media:
+		if file_type == "mp4":
+			return file_type
+		if allow_mov and (file_type == "mov" or (file_type is None and (filename or "").lower().endswith(".mov"))):
+			return "mov"
 
 
 def _ebml_number(data, start, end, *, element_id=False):
@@ -203,12 +215,10 @@ def _is_webm(data):
 	return header and segment
 
 
-def _video_extension(content):
+def _video_extension(content, *, allow_mov=False, filename=None):
 	try:
 		if content[:4] == b"\x1a\x45\xdf\xa3":
 			return "webm" if _is_webm(content) else None
-		if _is_mp4(content):
-			return "mp4"
+		return _mp4_extension(content, allow_mov, filename)
 	except ValueError:
 		return None
-	return None
