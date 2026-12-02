@@ -115,6 +115,19 @@
 .ozon-capture-template-input.has-options { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 4px; }
 .ozon-capture-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .ozon-capture-dialog footer small { margin-inline-end: auto; }
+.ozon-capture-dialog.ozon-sku-price-dialog { width: min(1260px, calc(100% - 28px)); }
+.ozon-sku-price-dialog header p { margin: -6px 0 10px; overflow-wrap: anywhere; }
+.ozon-sku-price-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; }
+.ozon-sku-price-fields label { display: grid; gap: 4px; margin: 0; }
+.ozon-sku-price-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0 8px; }
+.ozon-sku-price-meta[hidden] { display: none; }
+.ozon-sku-price-table-scroll { overflow: auto; max-height: 49dvh; border: 1px solid var(--border-color); }
+.ozon-sku-price-table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ozon-sku-price-table th, .ozon-sku-price-table td { padding: 6px; text-align: center; white-space: nowrap; }
+.ozon-sku-price-table th { position: sticky; top: 0; background: var(--control-bg, var(--fg-color)); }
+.ozon-sku-price-table td { border-top: 1px solid var(--border-color); }
+.ozon-sku-price-table td small { display: block; color: var(--text-muted); white-space: normal; }
+.ozon-sku-price-table [data-price-multiplier] { min-width: 70px; font-weight: 600; }
 .ozon-picture-editor { box-sizing: border-box; width: min(1440px, calc(100% - 24px)); height: min(1140px, 96dvh);
 	padding: 14px; border: 1px solid var(--border-color);
 	border-radius: 8px; background: var(--card-bg, var(--fg-color)); color: var(--text-color); }

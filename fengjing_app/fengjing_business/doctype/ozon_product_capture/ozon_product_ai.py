@@ -150,7 +150,7 @@ def _writable_fields(fields):
 	for field in fields:
 		key = field["key"]
 		options = field.get("options") or []
-		if key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"]):
+		if field.get("sheet") or field.get("source_key") or key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"]):
 			continue
 		if has_separate_dimensions and (key == "attr_4382" or COMBINED_DIMENSION.search(field["label"])):
 			continue
@@ -263,7 +263,7 @@ def _product_measurement_fields(fields):
 	result = {}
 	for field in fields:
 		key, label = field["key"], field["label"].removeprefix("商品").removeprefix("产品")
-		if field.get("options"):
+		if field.get("sheet") or field.get("options"):
 			continue
 		if key in PRODUCT_MEASUREMENT_IDS:
 			result[key] = PRODUCT_MEASUREMENT_IDS[key]

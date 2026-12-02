@@ -7,13 +7,13 @@ from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import cint, get_datetime
+from frappe.utils import cint, get_datetime, nowdate
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
 from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import OZON, get_drawing_presets
-from .ozon_template import export_ozon_template, read_ozon_template, with_ozon_field_defaults
+from .ozon_template import export_ozon_template, read_ozon_template, update_ozon_old_price, with_ozon_field_defaults
 
 
 DOCTYPE = "Ozon Product Capture"
@@ -315,6 +315,8 @@ def get_ozon_capture(name):
 			"price": source_price,
 			**sku_edits.get(group, {}),
 			"source_price": source_price,
+			"source_price_currency": "USD" if data.get("siteKey") == "amazon" else
+				"CNY" if data.get("siteKey") in {"1688", "taobao", "tmall", "pdd", "pddPifa"} else "",
 			"group": group,
 		})
 	return {
@@ -335,6 +337,23 @@ def get_ozon_capture(name):
 		"template": _template_with_download(doc, edits.get("template")),
 		"raw_json": doc.raw_json,
 	}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_ozon_capture_price_exchange(name):
+	_capture(name, "read")
+	from ...page.ozon_freight_calcula.ozon_freight_calcula import default_config
+
+	rates = frappe.get_all("Currency Exchange", filters={
+		"from_currency": "RUB", "to_currency": "CNY", "date": ["<=", nowdate()], "exchange_rate": [">", 0],
+	}, fields=["date", "exchange_rate"], order_by="date desc, modified desc", limit=1)
+	fields = (
+		"name", "fixed", "rate", "min_weight", "max_weight", "min_exclusive",
+		"min_value", "max_value", "value_exclusive", "divisor", "ogl_service_pct", "ogl_min_rub", "ogl_max_rub",
+	)
+	tariffs = [{key: row.get(key) for key in fields} for row in default_config()["routes"]
+		if row["id"].startswith("OGL-20260824-") and row.get("enabled") and row.get("value_currency") == "CNY"]
+	return {**(rates[0] if rates else {}), "tariffs": tariffs}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -694,8 +713,14 @@ def save_ozon_template_values(name, modified, updates):
 	return _save_template_values(doc, frappe.parse_json(updates))
 
 
-def _merge_sku_template_values(sku, values, translations=None):
+def _merge_sku_template_values(sku, values, translations=None, fields=()):
 	current = sku.setdefault("template_values", {})
+	price_fields = [field for field in fields if field.get("price_multiplier") and
+		(field["source_key"] in values or field["key"] in values)]
+	if price_fields:
+		updated = {**current, **values}
+		update_ozon_old_price(price_fields, updated)
+		values = {**values, **{field["key"]: updated[field["key"]] for field in price_fields if field["key"] in updated}}
 	stored = sku.get("ai_translations")
 	if stored:
 		for key, value in values.items():
@@ -710,7 +735,8 @@ def _save_template_values(doc, updates, measurements=None, translations=None):
 	raw = frappe.parse_json(doc.raw_json)
 	groups = {_sku_group(doc.name, index) for index in range(len(raw.get("skus", [])))}
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
-	keys = {field["key"] for field in (edits.get("template") or {}).get("fields", [])}
+	fields = with_ozon_field_defaults((edits.get("template") or {}).get("fields", []))
+	keys = {field["key"] for field in fields}
 	if not isinstance(updates, dict) or updates.keys() - groups or any(
 		not isinstance(values, dict) or values.keys() - keys or any(
 			not isinstance(value, str) or len(value) > 32767 for value in values.values()
@@ -719,7 +745,7 @@ def _save_template_values(doc, updates, measurements=None, translations=None):
 		frappe.throw("SKU 或模板字段已变更，或者字段内容过长。")
 	skus = edits.setdefault("skus", {})
 	for group, values in updates.items():
-		_merge_sku_template_values(skus.setdefault(group, {}), values, (translations or {}).get(group))
+		_merge_sku_template_values(skus.setdefault(group, {}), values, (translations or {}).get(group), fields)
 	for group, values in (measurements or {}).items():
 		skus.setdefault(group, {}).setdefault("ai_measurements", {}).update(values)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
@@ -744,7 +770,7 @@ def download_filled_ozon_template(name):
 		row.setdefault("name", doc.product_title or doc.source_title)
 		values.append(row)
 	file = frappe.get_doc("File", template["file"])
-	content = export_ozon_template(file.get_content(), values)
+	content = export_ozon_template(file.get_content(), values, template["fields"])
 	frappe.response.update(type="download", filecontent=content,
 		content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 		filename=template["filename"].rsplit(".", 1)[0] + "_已填写.xlsx")
@@ -762,12 +788,12 @@ def save_ozon_capture_sku(name, modified, group, sku_name="", price="", template
 	sku.update(name=_text(sku_name, 140), price=_text(price, 80))
 	if template_values is not None:
 		values = frappe.parse_json(template_values)
-		fields = {field["key"] for field in (edits.get("template") or {}).get("fields", [])}
-		if not isinstance(values, dict) or values.keys() - fields or any(
+		fields = with_ozon_field_defaults((edits.get("template") or {}).get("fields", []))
+		if not isinstance(values, dict) or values.keys() - {field["key"] for field in fields} or any(
 			not isinstance(value, str) or len(value) > 50000 for value in values.values()
 		):
 			frappe.throw("模板字段已变更或内容过长，请核对后重试。")
-		_merge_sku_template_values(sku, values)
+		_merge_sku_template_values(sku, values, fields=fields)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 	return {"modified": doc.modified, "sku": {"group": group, **sku}}

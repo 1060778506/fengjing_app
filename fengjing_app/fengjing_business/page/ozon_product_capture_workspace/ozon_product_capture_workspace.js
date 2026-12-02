@@ -30,6 +30,21 @@ class OzonProductCaptureWorkspace {
 			<section data-detail class="ozon-capture-detail" aria-label="商品详情">
 				<p class="text-muted">请选择一条采集记录。</p>
 			</section>`);
+		void import("/assets/fengjing_app/js/ozon_image_hover_preview.js?v=1").then(({ mountOzonImageHoverPreview }) => {
+			this.imageHoverPreview = mountOzonImageHoverPreview(this.root[0], {
+				selector: "[data-detail] img[data-ozon-hover]",
+				canPreview: () => !this.root.find(".ozon-capture-dialog[open], .ozon-picture-editor[open]").length,
+				getPlacement(image) {
+					const bounds = image.getBoundingClientRect();
+					const y = bounds.top + bounds.height / 2;
+					const fieldArea = image.closest("[data-sku-form]")?.querySelector("[data-sku-field-area]");
+					if (fieldArea) return { x: fieldArea.getBoundingClientRect().left, y };
+					return image.closest('[data-gallery="detail"]')
+						? { edge: "right", x: bounds.right, y }
+						: { edge: "left", x: bounds.left, y };
+				},
+			});
+		}).catch(error => console.warn("Ozon 图片预览加载失败", error));
 		this.root.on("change", "[data-ozon-store]", () => this.loadTemplateCategory());
 		this.root.on("input", "[data-search]", () => {
 			clearTimeout(this.searchTimer);
@@ -98,6 +113,12 @@ class OzonProductCaptureWorkspace {
 			void this.syncSkuField(event.currentTarget.htmlFor);
 		});
 		this.root.on("input", "[data-sku-form] input, [data-sku-form] textarea", event => this.updateSkuDraft(event.currentTarget));
+		this.root.on("click", "input[data-ozon-price-calculator]", event => void this.openSkuPriceCalculator(event.currentTarget));
+		this.root.on("keydown", "input[data-ozon-price-calculator]", event => {
+			if (event.key !== "Enter" || event.originalEvent?.isComposing) return;
+			event.preventDefault();
+			void this.openSkuPriceCalculator(event.currentTarget);
+		});
 		this.root.on("change", "[data-sku-form] select[data-template-key]", event => this.updateSkuDraft(event.currentTarget));
 		this.root.on("change", "[data-add-template-option]", event => this.addTemplateOption(event.currentTarget));
 		this.root.on("submit", "[data-sku-form]", event => {
@@ -257,6 +278,7 @@ class OzonProductCaptureWorkspace {
 		this.data = null;
 		this.root.find("[data-capture]").each((_, item) =>
 			item.setAttribute("aria-pressed", String(item.dataset.capture === name)));
+		this.imageHoverPreview?.hide();
 		const detail = this.root.find("[data-detail]").text("正在读取商品…");
 		try {
 			const data = await frappe.xcall(this.api + "get_ozon_capture", { name }, "GET");
@@ -310,13 +332,14 @@ class OzonProductCaptureWorkspace {
 	}
 
 	imagePreview(file, group = "", className = "ozon-capture-image") {
-		const image = `<img src="${this.esc(file.url)}" alt="" loading="lazy">`;
+		const image = `<img src="${this.esc(file.url)}" alt="" loading="lazy" data-ozon-hover>`;
 		return group ? `<button type="button" class="${className}" data-image-editor="${this.esc(group)}" data-image-slot="${file.slot}"
 			aria-label="编辑图片">${image}</button>` :
 			`<a class="${className}" href="${this.esc(file.url)}" target="_blank" rel="noopener noreferrer" aria-label="打开原图">${image}</a>`;
 	}
 
 	renderRecord() {
+		this.imageHoverPreview?.hide();
 		const { record, images, can_edit, can_delete, template } = this.data;
 		const skuScroll = this.root.find("[data-sku-scroll]").scrollLeft();
 		const title = this.dirty ? this.root.find("[data-product-title]").val() : record.product_title;
@@ -523,6 +546,7 @@ class OzonProductCaptureWorkspace {
 
 	renderSkuEditor(scroll = 0) {
 		const container = this.root.find("[data-sku-table]");
+		if (container[0]) this.imageHoverPreview?.hideWithin(container[0]);
 		const { can_edit, images, skus, template, record } = this.data;
 		if (!skus.length) return container.html('<p class="text-muted">暂无 SKU</p>');
 		const fields = template?.fields || [];
@@ -535,6 +559,8 @@ class OzonProductCaptureWorkspace {
 			const mainGroup = "sku_main_" + suffix;
 			const detailGroup = "sku_detail_" + suffix;
 			const draft = this.skuDrafts.get(sku.group);
+			const valueFor = key => draft?.get(key) ?? sku.template_values?.[key] ??
+				(key === "name" ? (record.product_title || record.source_title) : undefined);
 			const sourcePrice = sku.source_price || "—";
 			const measurements = sku.ai_measurements || {};
 			const measurementLabels = { length_mm: "长", width_mm: "宽", height_mm: "高", weight_g: "重" };
@@ -551,14 +577,16 @@ class OzonProductCaptureWorkspace {
 				</div>
 				${this.renderSkuGallery(this.esc(mainGroup), "main", images[mainGroup] || [], can_edit, copyMain)}
 				${this.renderSkuGallery(this.esc(detailGroup), "detail", images[detailGroup] || [], can_edit, copyDetail)}
-				${fields.length ? `<div class="ozon-capture-sku-fields">
+				${fields.length ? `<div class="ozon-capture-sku-fields" data-sku-field-area>
 					${bands.map(({ zone, column, span }) => `<div class="ozon-capture-sku-zone" data-sku-zone-background="${zone}" aria-hidden="true"
 						style="grid-column:${column} / span ${span}"></div>`).join("")}
-					${cells.map((cell, fieldIndex) => this.templateField(cell,
-						draft?.get(cell.field.key) ?? sku.template_values?.[cell.field.key] ??
-							(cell.field.key === "name" ? (record.product_title || record.source_title) : undefined),
-						sku.group, fieldIndex, can_edit, draft?.has(cell.field.key) ? "" : sku.ai_translations?.[cell.field.key])).join("")}
-				</div>` : '<p class="text-muted">上传 Ozon 模板后可填写商品字段。</p>'}
+					${cells.map((cell, fieldIndex) => {
+						const { field } = cell;
+						const value = field.source_key ? this.calculatedTemplateValue(field, valueFor(field.source_key)) : valueFor(field.key);
+						return this.templateField(cell, value, sku.group, fieldIndex,
+							can_edit && !field.source_key, draft?.has(field.key) ? "" : sku.ai_translations?.[field.key]);
+					}).join("")}
+				</div>` : '<p class="text-muted" data-sku-field-area>上传 Ozon 模板后可填写商品字段。</p>'}
 			</form></div>`;
 		}).join("");
 		container.html(`<div class="ozon-capture-sku-cards" style="--ozon-sku-columns:${widths.map(width => width + "px").join(" ")}">${rows}</div>`);
@@ -577,10 +605,11 @@ class OzonProductCaptureWorkspace {
 	}
 
 	skuFieldLayout(fields) {
+		const mainFields = fields.filter(field => !field.sheet);
 		const reserved = new Set();
 		const pick = specs => specs.flatMap(([key, label]) => {
-			const field = fields.find(item => !reserved.has(item.key) && item.key === key) ||
-				fields.find(item => !reserved.has(item.key) && item.label.startsWith(label));
+			const field = mainFields.find(item => !reserved.has(item.key) && item.key === key) ||
+				mainFields.find(item => !reserved.has(item.key) && item.label.startsWith(label));
 			if (!field) return [];
 			reserved.add(field.key);
 			return [field];
@@ -595,27 +624,37 @@ class OzonProductCaptureWorkspace {
 			pick([["barcode", "条形码"], ["attr_23536", "需要标记代码"], ["attr_22390", "组合成类似的产品"]]),
 			pick([["attr_4191", "简介"], ["attr_11254", "JSON"]]),
 		];
-		const remaining = fields.filter(field => !reserved.has(field.key));
-		const middleColumns = Math.ceil(remaining.length / 3);
-		const middle = [0, 1, 2].map(row => remaining.slice(row * middleColumns, (row + 1) * middleColumns));
+		const inThreeRows = zoneFields => {
+			const count = Math.ceil(zoneFields.length / 3);
+			return [0, 1, 2].map(row => zoneFields.slice(row * count, (row + 1) * count));
+		};
+		const middle = inThreeRows(mainFields.filter(field => !reserved.has(field.key)));
+		const supplemental = new Map();
+		for (const field of fields.filter(field => field.sheet)) {
+			if (!supplemental.has(field.sheet)) supplemental.set(field.sheet, []);
+			supplemental.get(field.sheet).push(field);
+		}
 		const cells = [], widths = [], bands = [];
-		for (const [zone, rows] of [["left", left], ["middle", middle], ["right", right]]) {
+		const zones = [["left", left], ["middle", middle], ["right", right],
+			...Array.from(supplemental.values(), zone => ["supplemental", inThreeRows(zone)])];
+		for (const [zone, rows] of zones) {
 			const count = Math.max(...rows.map(row => row.length));
 			if (!count) continue;
 			const start = widths.length;
 			widths.push(...Array(count).fill(152));
-			if (zone !== "middle") bands.push({ zone, column: start + 1, span: count });
+			if (zone === "left" || zone === "right") bands.push({ zone, column: start + 1, span: count });
 			rows.forEach((row, rowIndex) => {
 				let offset = 0;
 				row.forEach((field, index) => {
 					const column = start + offset;
 					const span = zone === "right" && rowIndex === 2 ? Math.floor((count - offset) / (row.length - index)) : 1;
-					const labelWidth = Array.from(field.label).reduce((width, char) => width + (/[^\x00-\x7f]/.test(char) ? 15 : 8), 22);
+					const caption = field.sheet && !field.label.startsWith(field.sheet) ? `${field.sheet} · ${field.label}` : field.label;
+					const labelWidth = Array.from(caption).reduce((width, char) => width + (/[^\x00-\x7f]/.test(char) ? 15 : 8), 22);
 					const optionWidth = field.multiple && field.options?.length ? 210 : 0;
 					const requiredWidth = Math.max(labelWidth, optionWidth, field.kind === "multiline" ? 240 : 0);
 					const currentWidth = widths.slice(column, column + span).reduce((total, width) => total + width, 0);
 					widths[column] += Math.max(0, requiredWidth - currentWidth);
-					cells.push({ field, zone, row: rowIndex + 1, column: column + 1, span });
+					cells.push({ field, zone, row: rowIndex + 1, column: column + 1, span, caption });
 					offset += span;
 				});
 			});
@@ -623,7 +662,7 @@ class OzonProductCaptureWorkspace {
 		return { cells, widths, bands };
 	}
 
-	templateField({ field, zone, row, column, span }, saved, group, index, editable, translation) {
+	templateField({ field, zone, row, column, span, caption }, saved, group, index, editable, translation) {
 		const id = `ozon-template-${group}-${index}`;
 		const value = saved ?? field.default_value ?? "";
 		const choices = field.options || [];
@@ -633,6 +672,8 @@ class OzonProductCaptureWorkspace {
 		const readonly = editable ? "" : "readonly";
 		const expanded = field.kind === "multiline";
 		const number = field.kind === "integer" || field.kind === "number";
+		const cnyPrice = editable && (field.key === "price" || /^最高价格[，,]\s*CNY$/i.test(field.label))
+			&& !/(?:USD|RUB|美元|卢布)/i.test(field.label);
 		let input;
 		if (choices.length && !field.multiple) {
 			const previous = value && !choices.includes(value) ? `<option value="${this.esc(value)}" selected>${this.esc(value)}</option>` : "";
@@ -640,20 +681,66 @@ class OzonProductCaptureWorkspace {
 		} else if (expanded) {
 			input = `<textarea ${attrs} ${readonly} maxlength="32767" rows="2">${this.esc(value)}</textarea>`;
 		} else {
-			input = `<input ${attrs} ${readonly} value="${this.esc(value)}"
+			input = `<input ${attrs} ${readonly} value="${this.esc(value)}" ${cnyPrice ? 'data-ozon-price-calculator aria-haspopup="dialog"' : ""}
 				${number ? `type="number" step="${field.kind === "integer" ? 1 : "any"}"` : 'maxlength="32767"'}>`;
 		}
 		const addOption = editable && field.multiple && choices.length
 			? `<select class="form-control" data-add-template-option="${id}" aria-label="添加${this.esc(field.label)}"><option value="">添加选项</option>${options}</select>`
 			: "";
 		const sync = editable && this.data.skus.length > 1;
-		const hint = [sync && "点击将此字段同步到其他 SKU", field.hint, translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
+		const sourceHint = field.price_multiplier ? "按最高价格的 2 倍自动计算" : field.source_key ? "沿用当前 SKU 的货号" : "";
+		const hint = [sync && "点击将此字段同步到其他 SKU", sourceHint, field.hint,
+			translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
 		return `<div class="ozon-capture-template-field" data-sku-field-zone="${zone}" style="grid-row:${row};grid-column:${column} / span ${span}">
 			<label for="${id}" data-field-hint="${this.esc(field.hint)}"
-				${sync ? 'data-sync-sku-field role="button" tabindex="0"' : ""} title="${this.esc(hint)}">${this.esc(field.label)}
+				${sync ? 'data-sync-sku-field role="button" tabindex="0"' : ""} title="${this.esc(hint)}">${this.esc(caption)}
 				${field.required ? '<span class="text-danger" title="必填">*</span>' : ""}</label>
 			<div class="ozon-capture-template-input${addOption ? " has-options" : ""}">${input}${addOption}</div>
 		</div>`;
+	}
+
+	calculatedTemplateValue(field, source) {
+		if (!field.price_multiplier) return source ?? "";
+		const amount = Number(source);
+		return String(source ?? "").trim() && Number.isFinite(amount) && amount >= 0
+			? (Math.round(amount * field.price_multiplier * 100 + 1e-9) / 100).toFixed(2) : "";
+	}
+
+	async openSkuPriceCalculator(input) {
+		const current = this.data;
+		const group = input.form?.dataset.skuForm;
+		const key = input.dataset.templateKey;
+		const sku = current?.skus.find(row => row.group === group);
+		if (!sku || !current.can_edit || this.openingPriceCalculator || this.root.find("[data-ozon-price-dialog][open]").length) return;
+		this.openingPriceCalculator = true;
+		try {
+			const { openOzonSkuPriceCalculator } = await import("/assets/fengjing_app/js/ozon_sku_price_calculator.js?v=5");
+			if (this.data !== current || !input.isConnected) return;
+			const fields = current.template?.fields || [];
+			const read = (key, label) => {
+				const actual = fields.find(field => field.key === key)?.key ||
+					fields.find(field => field.label.startsWith(label))?.key || key;
+				return this.skuDrafts.get(group)?.get(actual) ?? sku.template_values?.[actual];
+			};
+			const parcel = { weight: read("weight", "毛重"), length: read("depth", "包装长度"),
+				width: read("width", "包装宽度"), height: read("height", "包装高度") };
+			openOzonSkuPriceCalculator({
+				root: this.root[0], input, sku, parcel, offerId: read("offer_id", "货号"),
+				loadPricing: () => frappe.xcall(this.api + "get_ozon_capture_price_exchange", { name: current.record.name }, "GET"),
+				apply: price => {
+					if (this.data !== current || !current.can_edit) return false;
+					const target = this.root.find(`[data-sku-form="${CSS.escape(group)}"] [data-template-key="${CSS.escape(key)}"]`)[0];
+					if (!target) return false;
+					target.value = price;
+					this.updateSkuDraft(target);
+					return true;
+				},
+			});
+		} catch (error) {
+			frappe.msgprint(this.errorText(error, "价格计算器打开失败，请重试。"));
+		} finally {
+			this.openingPriceCalculator = false;
+		}
 	}
 
 	async syncSkuField(inputId) {
@@ -685,6 +772,11 @@ class OzonProductCaptureWorkspace {
 			label.dataset.fieldHint, translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
 		if (!this.skuDrafts.has(group)) this.skuDrafts.set(group, new Map());
 		this.skuDrafts.get(group).set(key, input.value);
+		for (const field of this.data?.template?.fields || []) {
+			if (field.source_key !== key) continue;
+			const target = input.form.querySelector(`[data-template-key="${CSS.escape(field.key)}"]`);
+			if (target) target.value = this.calculatedTemplateValue(field, input.value);
+		}
 		this.scheduleSkuSave();
 	}
 
@@ -834,12 +926,13 @@ class OzonProductCaptureWorkspace {
 		const slot = Number(button.dataset.imageSlot);
 		const image = current?.images[group]?.find(row => row.slot === slot);
 		if (!image || !current.can_edit || this.openingPictureEditor || this.root.find(".ozon-picture-editor[open]").length) return;
+		this.imageHoverPreview?.hide();
 		this.openingPictureEditor = true;
 		try {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=20");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=21");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();

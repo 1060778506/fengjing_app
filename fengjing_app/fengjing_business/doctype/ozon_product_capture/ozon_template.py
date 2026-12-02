@@ -3,7 +3,7 @@ import csv
 import hashlib
 import io
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zipfile import BadZipFile, ZipFile
 
 import frappe
@@ -19,6 +19,7 @@ MAX_OPTIONS = 10000
 REPORT_COLUMNS = {
 	"№", "序号", "编号（行）", "错误", "缺点", "警告", "errors", "warnings", "ошибки", "недочеты", "недочёты",
 }
+OFFER_LABELS = {"货号", "商品货号", "卖家货号", "артикул", "артикул продавца", "offer id", "offer_id", "seller sku", "sku number"}
 OZON_FIELD_DEFAULTS = (
 	("attr_85", "品牌", ("无", "无品牌", "No brand", "Без бренда")),
 	("attr_4389", "原产国", ("中国", "China", "Китай")),
@@ -29,12 +30,26 @@ OZON_FIELD_DEFAULTS = (
 
 
 def _label(value):
-	return " ".join(str(value or "").strip().rstrip("*").split())
+	return " ".join(str(value or "").strip().rstrip("*＊").split())
+
+
+def _standard_field(fields, key, label):
+	return next((field for field in fields if field["key"] == key), None) or next(
+		(field for field in fields if field["label"].startswith(label)), None,
+	)
 
 
 def with_ozon_field_defaults(fields):
+	main_fields = [field for field in fields if not field.get("sheet")]
+	price = _standard_field(main_fields, "price", "最高价格")
+	old_price = _standard_field(main_fields, "old_price", "划线价")
 	result = []
 	for field in fields:
+		if field.get("sheet"):
+			result.append(field)
+			continue
+		if price and field is old_price:
+			field = {**field, "source_key": price["key"], "price_multiplier": 2}
 		options = field.get("options", [])
 		for key, label, defaults in OZON_FIELD_DEFAULTS:
 			if field["key"] == key or field["label"] == label:
@@ -43,6 +58,25 @@ def with_ozon_field_defaults(fields):
 				break
 		result.append(field)
 	return result
+
+
+def update_ozon_old_price(fields, values):
+	for field in fields:
+		if not field.get("price_multiplier"):
+			continue
+		price = values.get(field["source_key"], "").strip()
+		if not price:
+			values[field["key"]] = ""
+			continue
+		try:
+			amount = Decimal(price)
+			if not amount.is_finite() or amount < 0:
+				raise InvalidOperation
+			values[field["key"]] = format((amount * field["price_multiplier"]).quantize(
+				Decimal("0.01"), rounding=ROUND_HALF_UP,
+			), "f")
+		except InvalidOperation:
+			frappe.throw("最高价格需要填写有效的非负数字。")
 
 
 def _metadata(workbook, config_sheet):
@@ -104,31 +138,36 @@ def _fields(workbook, sheet, header_row, data_row, metadata):
 	fields, seen = [], set()
 	for column in range(1, sheet.max_column + 1):
 		header = sheet.cell(header_row, column).value
-		label = _label(header)[:160]
+		label = _label(header)
 		normalized = label.casefold()
-		if not label or normalized in REPORT_COLUMNS:
-			continue
 		attr = attributes.get(normalized, {})
 		standard_key = standard.get(normalized)
+		marker = str(sheet.cell(header_row + 1, column).value or "").casefold()
+		marker_required = any(text in marker for text in ("必填", "required", "обязатель")) and not any(
+			text in marker for text in ("非必填", "not required", "необязатель")
+		)
+		required = str(header).strip().endswith(("*", "＊")) or bool(attr.get("IsRequired")) or marker_required
+		if not label and required:
+			frappe.throw(f"Ozon 模板的「{sheet.title}」第 {column} 列标为必填，但缺少字段标题。")
+		if not label or (normalized in REPORT_COLUMNS and not attr and not standard_key and not required):
+			continue
 		key = standard_key or (f"attr_{attr['ID']}" if attr.get("ID") else
 			"field_" + hashlib.sha256(normalized.encode()).hexdigest()[:20])
-		if key in seen:
+		while key in seen:
 			key += f"_{column}"
 		seen.add(key)
-		marker = str(sheet.cell(header_row + 1, column).value or "").casefold()
 		hint = str(sheet.cell(header_row + 2, column).value or "").strip().split(" https://", 1)[0][:2500]
 		rule = validations.get(column)
 		kind = {"Integer": "integer", "Decimal": "number", "multiline": "multiline"}.get(attr.get("Type"), "text")
-		if rule and rule.type in ("whole", "decimal") and standard_key not in ("sku", "barcode"):
+		if rule and rule.type in ("whole", "decimal") and standard_key not in ("sku", "barcode", "offer_id") and normalized not in OFFER_LABELS:
 			kind = "integer" if rule.type == "whole" else "number"
 		options = _validation_options(workbook, sheet, rule.formula1) if rule and rule.type == "list" else []
 		if not options:
 			options = [item.get("Value") for item in attr.get("LookupData", {}).get("Values", {}).values()]
 		choices = list(dict.fromkeys(str(option).strip() for option in options if option is not None and str(option).strip()))
 		field = {
-			"key": key, "label": label, "kind": kind, "column": column,
-			"required": str(header).strip().endswith("*") or bool(attr.get("IsRequired")) or
-				any(text in marker for text in ("必填", "required", "обязатель")),
+			"key": key, "label": label[:160], "kind": kind, "column": column,
+			"required": required,
 		}
 		if hint:
 			field["hint"] = hint
@@ -139,12 +178,17 @@ def _fields(workbook, sheet, header_row, data_row, metadata):
 		if standard_key == "desc_type" and metadata.get("name") in choices:
 			field["default_value"] = metadata["name"]
 		fields.append(field)
-	return with_ozon_field_defaults(fields)
+	return fields
+
+
+def _template_config(workbook):
+	sheet = workbook["configs"] if "configs" in workbook else None
+	values = {row[0]: row[1] for row in sheet.iter_rows(max_row=60, max_col=2, values_only=True)} if sheet else {}
+	return sheet, values
 
 
 def _product_sheet(workbook):
-	config_sheet = workbook["configs"] if "configs" in workbook else None
-	config = {row[0]: row[1] for row in config_sheet.iter_rows(max_row=60, max_col=2, values_only=True)} if config_sheet else {}
+	config_sheet, config = _template_config(workbook)
 	metadata = _metadata(workbook, config_sheet)
 	category_id = str(config.get("DESCRIPTION_CATEGORY_ID") or metadata.get("description_category_id") or "").strip()
 	metadata["description_category_id"] = (
@@ -160,6 +204,45 @@ def _product_sheet(workbook):
 		or not 1 <= int(header_row) < int(data_row) <= 100):
 		frappe.throw("未找到可读取的 Ozon 商品模板工作表。")
 	return sheet, int(header_row), int(data_row), metadata
+
+
+def _offer_field(fields):
+	return next((field for field in fields
+		if field["key"] == "offer_id" or field["label"].casefold() in OFFER_LABELS), None)
+
+
+def _workbook_fields(workbook, product_sheet, header_row, data_row, metadata):
+	fields = _fields(workbook, product_sheet, header_row, data_row, metadata)
+	offer = _offer_field(fields)
+	if not offer:
+		frappe.throw("模板缺少 Ozon 商品货号字段，请上传商品发布模板。")
+
+	_, config = _template_config(workbook)
+	sheet_header = config.get("PRODUCTS_COMPLEX_ATTR_TITLE_ROW_INDEX") or header_row
+	sheet_data_row = config.get("PRODUCTS_COMPLEX_ATTR_DATA_ROW_INDEX") or data_row
+	sheets = [(product_sheet, header_row, data_row)]
+	for sheet in workbook.worksheets:
+		if sheet is product_sheet or sheet.sheet_state != "visible":
+			continue
+		if not str(sheet_header).isdigit() or not str(sheet_data_row).isdigit() or not 1 <= int(sheet_header) < int(sheet_data_row) <= 100:
+			frappe.throw("Ozon 模板的附加工作表行号无效。")
+		header, first_row = int(sheet_header), int(sheet_data_row)
+		if not any(_label(cell.value).casefold() in {*OFFER_LABELS, offer["label"].casefold()} for cell in sheet[header]):
+			continue
+		if sheet.max_column > MAX_COLUMNS:
+			frappe.throw(f"Ozon 模板的「{sheet.title}」工作表列数超过可读取范围。")
+		sheet_fields = _fields(workbook, sheet, header, first_row, metadata)
+		sheet_offer = _offer_field(sheet_fields)
+		if not sheet_offer:
+			frappe.throw(f"Ozon 模板的「{sheet.title}」工作表缺少商品货号。")
+		prefix = "sheet_" + hashlib.sha256(sheet.title.encode()).hexdigest()[:16] + "_"
+		for field in sheet_fields:
+			if field is sheet_offer:
+				field["source_key"] = offer["key"]
+			field.update(key=prefix + field["key"], sheet=sheet.title)
+			fields.append(field)
+		sheets.append((sheet, header, first_row))
+	return with_ozon_field_defaults(fields), sheets
 
 
 def read_ozon_template(upload):
@@ -178,10 +261,7 @@ def read_ozon_template(upload):
 		frappe.throw("无法读取 Excel 文件，请重新下载 Ozon 模板后上传。")
 	try:
 		sheet, header_row, data_row, metadata = _product_sheet(workbook)
-		fields = _fields(workbook, sheet, header_row, data_row, metadata)
-		offer_labels = {"货号", "артикул", "offer id", "sku number"}
-		if not fields or not any(field["key"] == "offer_id" or field["label"].casefold() in offer_labels for field in fields):
-			frappe.throw("模板缺少 Ozon 商品货号字段，请上传商品发布模板。")
+		fields, _ = _workbook_fields(workbook, sheet, header_row, data_row, metadata)
 		return {
 			"filename": filename[:200], "category": str(metadata.get("name") or "")[:160],
 			"description_category_id": metadata.get("description_category_id"),
@@ -200,44 +280,61 @@ def get_saved_template_category_id(content):
 		workbook.close()
 
 
-def export_ozon_template(content, sku_values):
+def _write_sku_row(sheet, row, fields, values, index):
+	for field in fields:
+		value = values.get(field["key"], field.get("default_value", ""))
+		if field.get("source_key") and not field.get("price_multiplier"):
+			value = values.get(field["source_key"], "")
+		cell = sheet.cell(row, field["column"])
+		if value == "":
+			if cell.data_type != "f":
+				cell.value = None
+		elif field["kind"] in ("integer", "number"):
+			try:
+				number = Decimal(value)
+			except InvalidOperation:
+				number = None
+			if number is None or not number.is_finite() or (
+				field["kind"] == "integer" and number != number.to_integral_value()
+			):
+				frappe.throw(f"第 {index} 个 SKU 的「{field['label']}」需要填写有效数字。")
+			cell.value = number
+		else:
+			if len(value) > 32767:
+				frappe.throw(f"第 {index} 个 SKU 的「{field['label']}」超过 Excel 单元格长度限制。")
+			cell.value = value
+			cell.data_type = "s"
+
+
+def export_ozon_template(content, sku_values, template_fields=None):
 	workbook = load_workbook(io.BytesIO(content), data_only=False)
 	try:
-		sheet, header_row, data_row, metadata = _product_sheet(workbook)
-		fields = _fields(workbook, sheet, header_row, data_row, metadata)
-		sequential = next((cell.column for cell in sheet[header_row] if _label(cell.value) in ("№", "序号", "编号（行）")), None)
-		for index, values in enumerate(sku_values, 1):
-			row = data_row + index - 1
-			if sequential:
-				sheet.cell(row, sequential).value = index
-			for field in fields:
-				value = values.get(field["key"], field.get("default_value", ""))
-				cell = sheet.cell(row, field["column"])
-				if value == "":
-					if cell.data_type != "f":
+		product_sheet, header_row, data_row, metadata = _product_sheet(workbook)
+		fields, sheets = _workbook_fields(workbook, product_sheet, header_row, data_row, metadata)
+		known_sheets = {field.get("sheet") for field in template_fields} if template_fields is not None else None
+		sku_values = [dict(values) for values in sku_values]
+		for values in sku_values:
+			update_ozon_old_price(fields, values)
+		for sheet, header, first_row in sheets:
+			sheet_name = None if sheet is product_sheet else sheet.title
+			if sheet_name and known_sheets is not None and sheet_name not in known_sheets:
+				continue
+			sheet_fields = [field for field in fields if field.get("sheet") == sheet_name]
+			editable_columns = {field["column"] for field in sheet_fields}
+			content_keys = {field["key"] for field in sheet_fields if not field.get("source_key")}
+			sequential = next((cell.column for cell in sheet[header] if _label(cell.value) in ("№", "序号", "编号（行）")), None)
+			row = first_row
+			for index, values in enumerate(sku_values, 1):
+				if sheet_name and not any(values.get(key, "").strip() for key in content_keys):
+					continue
+				if sequential:
+					sheet.cell(row, sequential).value = row - first_row + 1
+				_write_sku_row(sheet, row, sheet_fields, values, index)
+				row += 1
+			for cells in sheet.iter_rows(min_row=row, max_row=sheet.max_row):
+				for cell in cells:
+					if cell.column in editable_columns and cell.data_type != "f" and cell.value is not None:
 						cell.value = None
-				elif field["kind"] in ("integer", "number"):
-					try:
-						number = Decimal(value)
-					except InvalidOperation:
-						number = None
-					if number is None or not number.is_finite() or (
-						field["kind"] == "integer" and number != number.to_integral_value()
-					):
-						frappe.throw(f"第 {index} 个 SKU 的「{field['label']}」需要填写有效数字。")
-					cell.value = number
-				else:
-					if len(value) > 32767:
-						frappe.throw(f"第 {index} 个 SKU 的「{field['label']}」超过 Excel 单元格长度限制。")
-					cell.value = value
-					cell.data_type = "s"
-
-		editable_columns = {field["column"] for field in fields}
-		first_unused = data_row + len(sku_values)
-		for row in sheet.iter_rows(min_row=first_unused, max_row=sheet.max_row):
-			for cell in row:
-				if cell.column in editable_columns and cell.data_type != "f" and cell.value is not None:
-					cell.value = None
 		output = io.BytesIO()
 		workbook.save(output)
 		return output.getvalue()

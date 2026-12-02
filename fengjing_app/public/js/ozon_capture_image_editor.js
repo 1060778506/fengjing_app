@@ -1,4 +1,5 @@
 import { mountOzonDetailCrop } from "./ozon_detail_crop.js?v=2";
+import { mountOzonImageHoverPreview } from "./ozon_image_hover_preview.js?v=1";
 
 const DEFAULT_IMAGE_SIZE = { width: 768, height: 1024 };
 const IMAGE_SECTIONS = [["main", "主图"], ["sku", "SKU"], ["detail", "详情图"], ["review", "评论图"]];
@@ -94,7 +95,6 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			</footer>
 		</section>
 		<p role="status" class="text-muted" data-status></p>
-		<img class="ozon-picture-outside-preview" data-outside-preview popover="manual" alt="" aria-hidden="true">
 		<div class="ozon-sku-picker" data-sku-picker popover="auto" role="group" aria-label="添加到 SKU"></div>`;
 	root.append(dialog);
 	const find = selector => dialog.querySelector(selector);
@@ -129,38 +129,15 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	let optionsStatus = "";
 	let cropStatus = "正在读取原图…";
 	let mode = "ai";
-	const hoverPreview = find("[data-outside-preview]");
-	let hoveredImage;
-	const hidePreview = () => {
-		hoveredImage = null;
-		if (hoverPreview.matches(":popover-open")) hoverPreview.hidePopover();
-	};
-	const positionPreview = () => {
-		if (!hoveredImage?.isConnected || !dialog.open || !hoverPreview.naturalHeight) return hidePreview();
-		const bounds = dialog.getBoundingClientRect();
-		const ratio = hoverPreview.naturalWidth / hoverPreview.naturalHeight;
-		const width = Math.min(700, innerWidth - 24, (innerHeight - 24) * ratio);
-		const height = width / ratio;
-		hoverPreview.style.width = `${width}px`;
-		hoverPreview.style.left = `${Math.max(12, bounds.left - 12 - width)}px`;
-		hoverPreview.style.top = `${Math.max(12, Math.min(bounds.top + (bounds.height - height) / 2, innerHeight - 12 - height))}px`;
-		if (!hoverPreview.matches(":popover-open")) hoverPreview.showPopover();
-	};
-	hoverPreview.addEventListener("load", positionPreview);
-	window.addEventListener("resize", positionPreview);
-	dialog.addEventListener("pointerover", event => {
-		if (mode !== "ai" || event.pointerType === "touch" || skuPicker.matches(":popover-open")) return;
-		const image = event.target.closest("img[data-ozon-hover]");
-		if (!image || image === hoveredImage) return;
-		hidePreview();
-		hoveredImage = image;
-		hoverPreview.src = image.currentSrc || image.src;
-		if (hoverPreview.complete) positionPreview();
+	const hoverPreview = mountOzonImageHoverPreview(dialog, {
+		selector: "img[data-ozon-hover]",
+		canPreview: () => dialog.open && mode === "ai" && !skuPicker.matches(":popover-open"),
+		getPlacement() {
+			const bounds = dialog.getBoundingClientRect();
+			return { edge: "left", x: bounds.left, y: bounds.top + bounds.height / 2 };
+		},
 	});
-	dialog.addEventListener("pointerout", event => {
-		if (event.target === hoveredImage) hidePreview();
-	});
-	dialog.addEventListener("scroll", hidePreview, true);
+	const hidePreview = hoverPreview.hide;
 
 	const thumbnail = (url, description) => {
 		const preview = new Image();
@@ -186,7 +163,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		return card;
 	};
 	const renderSelection = group => {
-		if (group.selection.contains(hoveredImage)) hidePreview();
+		hoverPreview.hideWithin(group.selection);
 		const cards = Array.from(group.selected, file => {
 			const remove = () => {
 				group.skipped.delete(file);
@@ -223,7 +200,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		group.count.textContent = `${group.selected.size} 张已选`;
 	};
 	const renderResults = () => {
-		if (output.contains(hoveredImage)) hidePreview();
+		hoverPreview.hideWithin(output);
 		const cards = Array.from(results.values(), result => {
 			const label = groups.find(group => group.preset.id === result.preset)?.preset.preset_name || result.preset_name;
 			const caption = [label, result.original ? "保留原图" : result.combined ? "合并生成" : result.applied ? "已应用" : ""]
@@ -611,9 +588,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	find("[data-close]").addEventListener("click", close);
 	dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
 	dialog.addEventListener("close", () => {
-		hidePreview();
+		hoverPreview.destroy();
 		closeSkuPicker();
-		window.removeEventListener("resize", positionPreview);
 		window.removeEventListener("resize", positionSkuPicker);
 		dialog.remove();
 		onClose();
