@@ -1,4 +1,6 @@
+import json
 import re
+from pathlib import Path
 
 import frappe
 from frappe.model.document import Document
@@ -164,21 +166,38 @@ class FengjingProductCaptureSettings(Document):
 
 def seed_product_capture_settings():
 	settings = frappe.get_doc(DOCTYPE, for_update=True)
+	defaults = json.loads(Path(__file__).with_name("installation_defaults.json").read_text(encoding="utf-8"))
 	updated = False
-	for platform, defaults in WORKBENCH_DEFAULTS.items():
-		if not any(row.platform == platform for row in settings.workbench_defaults):
-			settings.append("workbench_defaults", {"platform": platform, **defaults})
+	configured_workbenches = {row.platform for row in settings.workbench_defaults}
+	for row in defaults["workbench_defaults"]:
+		if row["platform"] not in configured_workbenches:
+			settings.append("workbench_defaults", row)
 			updated = True
-		if not any((row.platform or B2B) == platform for row in settings.drawing_presets):
-			settings.append("drawing_presets", {"platform": platform, **DEFAULT_DRAWING_PRESETS[platform]})
-			if platform == OZON:
-				settings.append("drawing_presets", {"platform": OZON, **SECOND_OZON_DRAWING_PRESET})
-			updated = True
+
+	configured_platforms = {row.platform or B2B for row in settings.drawing_presets}
+	used_keys = {row.preset_key or row.name for row in settings.drawing_presets}
+	installed_keys = {}
+	for row in defaults["drawing_presets"]:
+		if row["platform"] in configured_platforms:
+			continue
+		key = row["preset_key"]
+		new_key = frappe.generate_hash(length=20) if key in used_keys else key
+		settings.append("drawing_presets", {**row, "preset_key": new_key})
+		used_keys.add(new_key)
+		installed_keys[key] = new_key
+		updated = True
+	for row in defaults["drawing_prompts"]:
+		if key := installed_keys.get(row["preset_key"]):
+			settings.append("drawing_prompts", {**row, "preset_key": key})
+
 	for preset in settings.drawing_presets:
 		if not preset.preset_key:
 			preset.preset_key = preset.name or frappe.generate_hash(length=20)
 			updated = True
-		if (preset.instructions or "").strip():
+		if (preset.instructions or "").strip() and not any(
+			row.preset_key == preset.preset_key and row.prompt_name == DEFAULT_DRAWING_PROMPT_NAME
+			for row in settings.drawing_prompts
+		):
 			settings.append("drawing_prompts", {
 				"preset_key": preset.preset_key, "drawing_preset": _drawing_preset_label(preset),
 				"prompt_name": DEFAULT_DRAWING_PROMPT_NAME, "instructions": preset.instructions,
