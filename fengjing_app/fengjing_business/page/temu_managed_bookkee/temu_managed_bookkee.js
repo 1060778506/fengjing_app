@@ -1,30 +1,42 @@
 const TEMU_BOOKKEEPING_METHOD =
 	"fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_managed_bookkee";
 const TEMU_BOOKKEEPING_DOCTYPE = "Temu Financial Reconciliation Batch";
-const INITIAL_FILE_SLOTS = 11;
 const FULFILLMENT_FILE_TYPE = "首页》履约服务账单》账单详情》全部揽收费";
 const FREIGHT_PAYMENT_FILE_TYPE = "店铺运费缴费详情";
 const SHIPMENT_LIST_FILE_TYPE = "发货单列表》全部（选择日期）";
 const FULFILLMENT_DISPLAY_NAME = "履约服务账单》账单详情";
 const FREIGHT_PAYMENT_DISPLAY_NAME = "履约服务账单》履约服务缴费记录";
 const SHIPMENT_LIST_DISPLAY_NAME = "发货单列表》全部（选择日期）";
+const AD_RECONCILIATION_FILE_TYPE = "广告》财务管理》推广流水》日对账单";
+const LEGACY_AD_RECONCILIATION_FILE_TYPE = "广告》财务管理》推广流水》对账单";
 const DOWNLOAD_GUIDES = new Map([
 	["fulfillment", { title: FULFILLMENT_DISPLAY_NAME, image: "履约服务账单_账单详情.png" }],
 	["freight-payment", { title: FREIGHT_PAYMENT_DISPLAY_NAME, image: "履约服务账单_履约服务缴费记录.jpg" }],
+	["regional-finance", { title: "三区财务", image: "三区财务.png" }],
+	["ad-reconciliation", { title: AD_RECONCILIATION_FILE_TYPE, image: "广告》财务管理》推广流水》对账单.png" }],
 ]);
+const REGIONAL_FINANCE_FILE_TYPES = new Set(["欧区财务", "全球财务", "美区财务"]);
+
+function downloadGuideButton(guide) {
+	return `<button type="button" class="btn btn-xs btn-default tmfb-view-guide" data-guide="${guide}">下载方式</button>`;
+}
 const DEFAULT_FILE_TYPES = [
 	"欧区待处理",
 	"全球待处理",
 	"美区待处理",
+	"欧区结算中",
+	"全球结算中",
+	"美区结算中",
 	"欧区财务",
 	"全球财务",
 	"美区财务",
 	"财务明细",
 	"广告》数据报表》店铺数据报表",
 	"广告》数据报表》商品数据报表",
-	"广告》财务管理》推广流水》对账单",
+	AD_RECONCILIATION_FILE_TYPE,
 	"广告》财务管理》推广流水》已支付",
 ];
+const INITIAL_FILE_SLOTS = DEFAULT_FILE_TYPES.length;
 
 frappe.pages["temu_managed_bookkee"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({
@@ -506,10 +518,9 @@ class TemuManagedBookkeepingPage {
 		const isFreightPayment = this.freightPaymentSlots.includes(slot);
 		const readOnly = !this.canEditBatch();
 		const guide = slot === this.fulfillmentSlot ? "fulfillment" : isFreightPayment ? "freight-payment" : "";
-		const guideButton = guide
-			? `<button type="button" class="btn btn-xs btn-default tmfb-view-guide" data-guide="${guide}">查看路径</button>` : "";
+		const guideButton = guide ? downloadGuideButton(guide) : "";
 		const slotLabel = slot.display_name || (isShipment ? SHIPMENT_LIST_DISPLAY_NAME : isFreightPayment ? FREIGHT_PAYMENT_DISPLAY_NAME : FULFILLMENT_DISPLAY_NAME);
-		const slotNumber = isShipment ? 12 : isFreightPayment ? 14 + this.freightPaymentSlots.indexOf(slot) : 13;
+		const slotNumber = INITIAL_FILE_SLOTS + (isShipment ? 1 : isFreightPayment ? 3 + this.freightPaymentSlots.indexOf(slot) : 2);
 		const displayName = pending?.name || slot.original_file_name || (isShipment ? "拖入发货单列表 XLSX 文件" : isFreightPayment ? "拖入店铺运费缴费详情 XLSX 文件（可多选）" : "拖入全部揽收费 XLSX 文件");
 		const helper = pending ? (stored ? "待保存并替换本批次原文件" : "待保存")
 			: stored ? this.fileSizeText(slot.file_size) : readOnly ? "当前批次仅可查看" : "也可以点击这里选择文件";
@@ -525,7 +536,7 @@ class TemuManagedBookkeepingPage {
 			</div>
 			<div class="tmfb-file-slot-body" ${readOnly ? 'aria-disabled="true"' : 'tabindex="0" role="button"'}>
 				<input type="file" class="tmfb-file-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ${isFreightPayment ? "multiple" : ""} ${readOnly ? "disabled" : ""} hidden>
-				<div class="tmfb-file-icon">XLSX</div>
+				<div class="tmfb-file-icon" aria-hidden="true">${pending || stored ? "XLSX" : readOnly ? "—" : "+"}</div>
 				<div class="tmfb-file-copy"><strong title="${frappe.utils.escape_html(displayName)}">${frappe.utils.escape_html(displayName)}</strong><span>${frappe.utils.escape_html(helper)}</span></div>
 			</div>
 			<div class="tmfb-file-actions">
@@ -546,12 +557,16 @@ class TemuManagedBookkeepingPage {
 		const openLink = stored && !pending
 			? `<a class="btn btn-xs btn-default tmfb-open-file" href="${frappe.utils.escape_html(slot.file_url)}" target="_blank" rel="noopener">查看</a>` : "";
 		const removeLabel = slot.row_name ? "删除" : pending ? "移除" : this.fileSlots.length > INITIAL_FILE_SLOTS ? "移除位置" : "";
+		const guide = slot.file_type === AD_RECONCILIATION_FILE_TYPE ? "ad-reconciliation"
+			: REGIONAL_FINANCE_FILE_TYPES.has(slot.file_type) ? "regional-finance" : "";
+		const guideButton = guide ? downloadGuideButton(guide) : "";
 		let layoutClass = "tmfb-file-slot--extra";
 		if (index <= 2) layoutClass = "tmfb-file-slot--pending";
-		else if (index <= 5) layoutClass = "tmfb-file-slot--finance";
-		else if (index === 6) layoutClass = "tmfb-file-slot--featured";
-		else if (index <= 10) layoutClass = "tmfb-file-slot--advertising";
-		const extraRow = index >= INITIAL_FILE_SLOTS ? `style="grid-row: ${5 + Math.floor((index - INITIAL_FILE_SLOTS) / 3)}"` : "";
+		else if (index <= 5) layoutClass = "tmfb-file-slot--in-settlement";
+		else if (index <= 8) layoutClass = "tmfb-file-slot--finance";
+		else if (index === 9) layoutClass = "tmfb-file-slot--featured";
+		else if (index < INITIAL_FILE_SLOTS) layoutClass = "tmfb-file-slot--advertising";
+		const extraRow = index >= INITIAL_FILE_SLOTS ? `style="grid-row: ${6 + Math.floor((index - INITIAL_FILE_SLOTS) / 3)}"` : "";
 		return `
 			<article class="tmfb-file-slot ${stateClass} ${layoutClass}" ${extraRow} data-slot-id="${slot.client_id}">
 				<div class="tmfb-file-slot-head">
@@ -560,11 +575,11 @@ class TemuManagedBookkeepingPage {
 				</div>
 				<div class="tmfb-file-slot-body" ${readOnly ? 'aria-disabled="true"' : 'tabindex="0" role="button"'}>
 					<input type="file" class="tmfb-file-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ${readOnly ? "disabled" : ""} hidden>
-					<div class="tmfb-file-icon">XLSX</div>
+					<div class="tmfb-file-icon" aria-hidden="true">${pending || stored ? "XLSX" : readOnly ? "—" : "+"}</div>
 					<div class="tmfb-file-copy"><strong title="${frappe.utils.escape_html(displayName)}">${frappe.utils.escape_html(displayName)}</strong><span>${frappe.utils.escape_html(helper)}</span></div>
 				</div>
 				<div class="tmfb-file-actions">
-					${openLink}${readOnly ? "" : `<button type="button" class="btn btn-xs btn-default tmfb-replace-file">${stored || pending ? "替换" : "选择文件"}</button>`}
+					${openLink}${guideButton}${readOnly ? "" : `<button type="button" class="btn btn-xs btn-default tmfb-replace-file">${stored || pending ? "替换" : "选择文件"}</button>`}
 					${!readOnly && removeLabel ? `<button type="button" class="btn btn-xs btn-link text-danger tmfb-remove-file">${removeLabel}</button>` : ""}
 				</div>
 			</article>`;
@@ -671,16 +686,14 @@ class TemuManagedBookkeepingPage {
 		this.ensureFreightPaymentEmptySlot();
 		const storedFiles = [...(batch.files || [])].filter((row) => ![SHIPMENT_LIST_FILE_TYPE, FULFILLMENT_FILE_TYPE, FREIGHT_PAYMENT_FILE_TYPE].includes(row.file_type))
 			.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-		const slotCount = Math.max(INITIAL_FILE_SLOTS, ...storedFiles.map((row) => Number(row.sort_order || 0)));
-		this.fileSlots = Array.from({ length: slotCount }, (_, index) => this.makeEmptySlot(index + 1));
+		this.fileSlots = Array.from({ length: INITIAL_FILE_SLOTS }, (_, index) => this.makeEmptySlot(index + 1));
 		storedFiles.forEach((row) => {
-			const namedPosition = DEFAULT_FILE_TYPES.indexOf(row.file_type);
-			let position = namedPosition >= 0 ? namedPosition : Math.max(0, Number(row.sort_order || 1) - 1);
-			while (this.fileSlots[position]?.row_name) position += 1;
-			while (!this.fileSlots[position]) this.fileSlots.push(this.makeEmptySlot(this.fileSlots.length + 1));
+			const fileType = row.file_type === LEGACY_AD_RECONCILIATION_FILE_TYPE ? AD_RECONCILIATION_FILE_TYPE : row.file_type;
+			const namedPosition = DEFAULT_FILE_TYPES.indexOf(fileType);
+			const position = namedPosition >= 0 && !this.fileSlots[namedPosition].row_name ? namedPosition : this.fileSlots.length;
 			this.fileSlots[position] = {
 				client_id: frappe.utils.get_random(10), row_name: row.name,
-				file_type: row.file_type || DEFAULT_FILE_TYPES[position] || `文件 ${position + 1}`,
+				file_type: fileType || DEFAULT_FILE_TYPES[position] || `文件 ${position + 1}`,
 				file_url: row.file_url, original_file_name: row.original_file_name, file_size: row.file_size,
 				file_hash: row.file_hash, sort_order: position + 1, uploaded_at: row.uploaded_at,
 				uploaded_by: row.uploaded_by, notes: row.notes || "", pending_file: null,

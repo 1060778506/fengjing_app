@@ -50,17 +50,22 @@ REGIONS = {
 	"欧区待处理": "欧区",
 	"全球待处理": "全球",
 	"美区待处理": "美区",
+	"欧区结算中": "欧区",
+	"全球结算中": "全球",
+	"美区结算中": "美区",
 	"欧区财务": "欧区",
 	"全球财务": "全球",
 	"美区财务": "美区",
 }
 
 PENDING_FILE_TYPES = {"欧区待处理", "全球待处理", "美区待处理"}
+IN_SETTLEMENT_FILE_TYPES = {"欧区结算中", "全球结算中", "美区结算中"}
 FINANCE_FILE_TYPES = {"欧区财务", "全球财务", "美区财务"}
 
 AD_STORE_FILE_TYPE = "广告》数据报表》店铺数据报表"
 AD_PRODUCT_FILE_TYPE = "广告》数据报表》商品数据报表"
-AD_RECONCILIATION_FILE_TYPE = "广告》财务管理》推广流水》对账单"
+AD_RECONCILIATION_FILE_TYPE = "广告》财务管理》推广流水》日对账单"
+LEGACY_AD_RECONCILIATION_FILE_TYPE = "广告》财务管理》推广流水》对账单"
 AD_PAYMENT_FILE_TYPE = "广告》财务管理》推广流水》已支付"
 FULFILLMENT_FILE_TYPE = "首页》履约服务账单》账单详情》全部揽收费"
 FREIGHT_PAYMENT_FILE_TYPE = "店铺运费缴费详情"
@@ -69,6 +74,12 @@ SHIPMENT_LIST_FILE_TYPE = "发货单列表》全部（选择日期）"
 SHIPMENT_LIST_HEADERS = (
 	"发货单号", "发货单创建时间", "发货时间", "发货单状态",
 	"发货方式", "物流单号", "收货仓库",
+)
+
+IN_SETTLEMENT_HEADERS = (
+	"销售订单", "售后订单", "备货单号", "备货单类型", "SKU ID", "SKU货号",
+	"货品名称", "SKU属性", "数量", "单品券金额", "店铺满减券金额", "申报价格折扣金额",
+	"交易类型", "金额", "币种",
 )
 
 FULFILLMENT_HEADERS = {
@@ -739,6 +750,21 @@ def validate_shipment_list_workbook(workbook):
 	return row_count
 
 
+def validate_in_settlement_workbook(workbook):
+	if workbook.sheetnames != ["交易结算"]:
+		frappe.throw(_("结算中文件必须包含一张“交易结算”工作表。"))
+	sheet = workbook.worksheets[0]
+	_require_header(sheet, IN_SETTLEMENT_HEADERS)
+	return sum(1 for _ in _iter_rows(sheet, 2))
+
+
+SOURCE_ONLY_VALIDATORS = {
+	FREIGHT_PAYMENT_FILE_TYPE: validate_freight_payment_workbook,
+	SHIPMENT_LIST_FILE_TYPE: validate_shipment_list_workbook,
+	**dict.fromkeys(IN_SETTLEMENT_FILE_TYPES, validate_in_settlement_workbook),
+}
+
+
 def _parse_sheet(result, batch, file_row, file_doc, sheet):
 	file_type = file_row.file_type
 	if file_type in PENDING_FILE_TYPES:
@@ -764,7 +790,7 @@ def _parse_sheet(result, batch, file_row, file_doc, sheet):
 		_parse_ad_store(result, batch, file_row, file_doc, sheet)
 	elif file_type == AD_PRODUCT_FILE_TYPE:
 		_parse_ad_product(result, batch, file_row, file_doc, sheet)
-	elif file_type == AD_RECONCILIATION_FILE_TYPE:
+	elif file_type in (AD_RECONCILIATION_FILE_TYPE, LEGACY_AD_RECONCILIATION_FILE_TYPE):
 		_parse_ad_reconciliation(result, batch, file_row, file_doc, sheet)
 	elif file_type == AD_PAYMENT_FILE_TYPE:
 		_parse_ad_payment(result, batch, file_row, file_doc, sheet)
@@ -793,13 +819,11 @@ def _build_expected_records(batch):
 				batch, file_row, file_doc, workbook
 			)
 			rows_before = sum(len(rows) for rows in result.values())
-			fulfillment_rows = 0
+			snapshot_rows = None
 			if file_row.file_type == FULFILLMENT_FILE_TYPE:
-				fulfillment_rows = validate_fulfillment_workbook(workbook)["row_count"]
-			elif file_row.file_type == FREIGHT_PAYMENT_FILE_TYPE:
-				fulfillment_rows = validate_freight_payment_workbook(workbook)
-			elif file_row.file_type == SHIPMENT_LIST_FILE_TYPE:
-				fulfillment_rows = validate_shipment_list_workbook(workbook)
+				snapshot_rows = validate_fulfillment_workbook(workbook)["row_count"]
+			elif file_row.file_type in SOURCE_ONLY_VALIDATORS:
+				snapshot_rows = SOURCE_ONLY_VALIDATORS[file_row.file_type](workbook)
 			else:
 				for sheet in workbook.worksheets:
 					if sheet.max_row == 1 and sheet.max_column == 1 and not _has_values(_header(sheet)):
@@ -823,7 +847,7 @@ def _build_expected_records(batch):
 					"snapshot_key": snapshot_key,
 					"format_version": snapshot_payload["format_version"],
 					"sheet_count": len(snapshot_payload["sheets"]),
-					"data_row_count": fulfillment_rows if file_row.file_type in {FULFILLMENT_FILE_TYPE, FREIGHT_PAYMENT_FILE_TYPE, SHIPMENT_LIST_FILE_TYPE} else rows_after - rows_before,
+					"data_row_count": snapshot_rows if snapshot_rows is not None else rows_after - rows_before,
 					"json_size": len(json_text.encode("utf-8")),
 					"json_hash": json_hash,
 					"workbook_json": json_text,

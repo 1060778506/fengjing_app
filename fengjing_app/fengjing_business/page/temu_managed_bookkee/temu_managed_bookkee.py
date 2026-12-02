@@ -11,14 +11,11 @@ from frappe.utils import add_months, cint, get_datetime, get_first_day, getdate,
 from openpyxl import load_workbook
 
 from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_importer import (
-	FREIGHT_PAYMENT_FILE_TYPE,
 	FULFILLMENT_FILE_TYPE,
-	SHIPMENT_LIST_FILE_TYPE,
+	SOURCE_ONLY_VALIDATORS,
 	_text,
 	fulfillment_keys_from_payload,
-	validate_freight_payment_workbook,
 	validate_fulfillment_workbook,
-	validate_shipment_list_workbook,
 )
 
 
@@ -132,7 +129,7 @@ def _batch_payload(doc):
 
 
 def _delete_attached_file(batch_name, file_url, exclude_file_name=None):
-	if not file_url:
+	if not file_url or frappe.db.exists(CHILD_DOCTYPE, {"parent": batch_name, "parenttype": BATCH_DOCTYPE, "file": file_url}):
 		return
 	file_names = frappe.get_all(
 		"File",
@@ -401,22 +398,13 @@ def register_file(batch_name, file_doc_name, row_name=None, file_type=None, disp
 		preview = _check_fulfillment_file(doc, file_doc)
 		if preview["missing_rows"] and not cint(confirm_missing):
 			frappe.throw(_("新账单缺少上一版的 {0} 条费用，请确认下载的是完整累计账单。").format(preview["missing_rows"]))
-	elif file_type == FREIGHT_PAYMENT_FILE_TYPE:
+	elif file_type in SOURCE_ONLY_VALIDATORS:
 		try:
 			workbook = load_workbook(Path(file_doc.get_full_path()), read_only=True, data_only=True)
 		except Exception:
-			frappe.throw(_("无法读取店铺运费缴费详情 XLSX 文件：{0}").format(file_doc.file_name))
+			frappe.throw(_("无法读取 {0} 的 XLSX 文件：{1}").format(file_type, file_doc.file_name))
 		try:
-			validate_freight_payment_workbook(workbook)
-		finally:
-			workbook.close()
-	elif file_type == SHIPMENT_LIST_FILE_TYPE:
-		try:
-			workbook = load_workbook(Path(file_doc.get_full_path()), read_only=True, data_only=True)
-		except Exception:
-			frappe.throw(_("无法读取发货单列表 XLSX 文件：{0}").format(file_doc.file_name))
-		try:
-			validate_shipment_list_workbook(workbook)
+			SOURCE_ONLY_VALIDATORS[file_type](workbook)
 		finally:
 			workbook.close()
 
@@ -463,7 +451,7 @@ def delete_batch_file(batch_name, row_name, unlock_token=None):
 	doc.remove(row)
 	_sync_summary(doc)
 	doc.save()
-	if file_type in {FREIGHT_PAYMENT_FILE_TYPE, SHIPMENT_LIST_FILE_TYPE}:
+	if file_type in SOURCE_ONLY_VALIDATORS:
 		frappe.db.delete(SNAPSHOT_DOCTYPE, {"reconciliation_batch": doc.name, "source_file_record": row_name})
 	_delete_attached_file(doc.name, file_url)
 	return _batch_payload(doc)
