@@ -796,11 +796,12 @@ def save_manual_product(product):
 
 
 def _preserve_removed_images(groups, previous_groups, originals):
+	gallery_images = {name for group in IMAGE_GROUPS for name in groups.get(group, [])}
 	for group, names in previous_groups.items():
 		if group.startswith(REMOVED_IMAGE_PREFIX):
 			groups.setdefault(group, names)
 		elif PRODUCT_IMAGE_GROUP.fullmatch(group):
-			remaining = set(groups.get(group, [])) | originals
+			remaining = (gallery_images if group in IMAGE_GROUPS else set(groups.get(group, []))) | originals
 			removed = [name for name in names if name not in remaining]
 			if removed:
 				groups.setdefault(REMOVED_IMAGE_PREFIX + group, []).extend(removed)

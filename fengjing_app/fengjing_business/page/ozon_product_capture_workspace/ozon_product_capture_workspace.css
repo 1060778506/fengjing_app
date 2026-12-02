@@ -79,6 +79,9 @@
 .ozon-capture-product > [data-gallery="videos"] { grid-area: videos; padding-top: 0; border-top: 0; }
 .ozon-capture-product > [data-gallery="main"] h4 { margin-top: 0; }
 .ozon-capture-section h4 { font-size: 14px; font-weight: 600; }
+.ozon-capture-gallery-header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ozon-capture-gallery-header h4 { flex: none; margin: 0; }
+.ozon-capture-image-paste { width: 100px; max-width: 60%; height: 25px; padding: 2px 6px; font-size: 12px; }
 .ozon-capture-images { display: flex; flex-wrap: wrap; align-items: start; gap: 6px; }
 .ozon-capture-image-card { display: grid; gap: 4px; margin: 0; padding: 4px; border: 1px solid var(--border-color); border-radius: 5px; }
 .ozon-capture-image { display: block; overflow: hidden; padding: 0; border: 0; border-radius: 3px; background: var(--bg-color); }
@@ -97,6 +100,10 @@
 .ozon-capture-sku-gallery { display: grid; gap: 6px; }
 .ozon-capture-sku-gallery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 6px; }
 .ozon-capture-sku-gallery-grid .ozon-capture-sku-photo { width: 100%; height: 96px; }
+.ozon-capture-sku-gallery [data-sort-ozon-sku-image] .ozon-capture-sku-photo { cursor: grab; }
+.ozon-capture-sku-gallery [data-sku-drop-edge="before"] { box-shadow: -3px 0 var(--primary); }
+.ozon-capture-sku-gallery [data-sku-drop-edge="after"] { box-shadow: 3px 0 var(--primary); }
+.ozon-capture-sku-gallery[data-sku-drop-edge] { outline: 1px dashed var(--primary); outline-offset: 2px; }
 .ozon-capture-sku-gallery-actions { display: flex; justify-content: space-between; gap: 4px; }
 .ozon-capture-sku-gallery-placeholder { min-height: 106px; border: 1px dashed var(--border-color); border-radius: 5px;
 	background: var(--bg-color); color: var(--text-muted); font-size: 11px; }

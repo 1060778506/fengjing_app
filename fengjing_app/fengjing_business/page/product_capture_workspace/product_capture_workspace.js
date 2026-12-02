@@ -2,6 +2,7 @@ const MAX_PRODUCT_SKUS = 100;
 const REMOVED_IMAGE_PREFIX = "removed_";
 const PENDING_B2B_GROUP = "pending-b2b";
 const BATCH_IMAGE_GROUPS = new Set(["batch", "batch-new"]);
+const B2B_GALLERY_DRAG_TYPE = "application/x-fengjing-b2b-gallery-image";
 const AI_FILL_CONCURRENCY = 3;
 const ALL_PRODUCTS_COLLECTION = "All Products";
 const collectionTitleKey = title => title.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
@@ -180,6 +181,33 @@ class ProductCaptureWorkspace {
 			this.updateButtons();
 		});
 		this.root.on("change", "[data-upload]", (event) => this.addImages(event.currentTarget));
+		this.root.on("paste", "[data-paste-gallery-image]", event => {
+			event.preventDefault();
+			const input = event.currentTarget;
+			const files = Array.from(event.originalEvent.clipboardData?.files || []).filter(file => file.type.startsWith("image/"));
+			if (files.length) this.addImageFiles(input.dataset.pasteGalleryImage, files, this.editorFor(input));
+			else frappe.show_alert({ message: "请先复制图片，再粘贴到这里。", indicator: "orange" });
+		});
+		this.root.on("dragstart", "[data-sort-gallery-image]", event => {
+			const card = event.currentTarget;
+			const editor = this.editorFor(card);
+			if (this.working || this.readonlyCapture(editor)) return event.preventDefault();
+			const group = card.closest("[data-image-group]").dataset.imageGroup;
+			const image = this.imagesFor(editor)[group]?.[Number(card.dataset.replaceImage)];
+			if (!image) return event.preventDefault();
+			const transfer = event.originalEvent.dataTransfer;
+			transfer.effectAllowed = "move";
+			transfer.setData(B2B_GALLERY_DRAG_TYPE, "image");
+			this.galleryImageDrag = { group, image, editor: editor[0] };
+		});
+		this.root.on("dragover drop", "[data-sort-image-gallery]", event => this.handleGalleryImageDrop(event));
+		this.root.on("dragleave", "[data-sort-image-gallery]", event => {
+			if (!event.currentTarget.contains(event.relatedTarget)) this.clearGalleryImageDropMark();
+		});
+		this.root.on("dragend", "[data-sort-gallery-image]", () => {
+			this.galleryImageDrag = null;
+			this.clearGalleryImageDropMark();
+		});
 		this.root.on("click", "[data-pick-images]", (event) => {
 			event.currentTarget.parentElement.querySelector("input").click();
 		});
@@ -197,6 +225,7 @@ class ProductCaptureWorkspace {
 			if (event.type === "dragleave" && target.contains(event.relatedTarget)) return;
 			target.classList.remove("is-dragging");
 			if (event.type === "drop") {
+				if (!event.originalEvent.dataTransfer.types.includes("Files")) return;
 				event.preventDefault();
 				const { dropImages, replaceImage } = target.dataset;
 				this.addImageFiles(dropImages, Array.from(event.originalEvent.dataTransfer.files), this.editorFor(target),
@@ -1471,9 +1500,11 @@ class ProductCaptureWorkspace {
 			<section class="pcap-manual-images${group === "review" ? " pcap-review-photos" : ""}">
 				<div class="pcap-image-section-header">
 					<h4>${label}</h4>
+					<input type="text" class="form-control pcap-image-paste" data-paste-gallery-image="${group}"
+						placeholder="粘贴图片" aria-label="粘贴图片到${label}" autocomplete="off">
 					${group === "review" ? '<button type="button" class="btn btn-default btn-xs" data-toggle-review-selection disabled>全选</button>' : ""}
 				</div>
-				<div class="pcap-images" data-image-group="${group}"></div>
+				<div class="pcap-images" data-image-group="${group}" data-sort-image-gallery></div>
 			</section>`;
 		editor.html(`
 			<header class="pcap-detail-head pcap-manual-head">
@@ -2099,12 +2130,13 @@ class ProductCaptureWorkspace {
 		const images = this.imagesFor(editor)[group];
 		const editImage = group !== "review" && Boolean(editor.data("productDraft"));
 		const cards = images.map((image, index) => {
-			const preview = `<img src="${this.esc(image.file_url)}" alt="${label} ${index + 1}" loading="lazy" data-preview>`;
+			const preview = `<img src="${this.esc(image.file_url)}" alt="${label} ${index + 1}" loading="lazy" draggable="false" data-preview>`;
 			return `
-			<figure data-drop-images="${group}" data-replace-image="${index}" title="拖入一张图片替换">
+			<figure data-drop-images="${group}" data-replace-image="${index}" ${sku ? "" : 'draggable="true" data-sort-gallery-image'}
+				title="${sku ? "拖入一张图片替换" : "拖动卡片排序，或拖入本地图片替换"}">
 				${editImage ? `<button type="button" class="pcap-edit-image" data-group="${group}" data-edit-image="${index}"
 					aria-label="编辑${label} ${index + 1}">${preview}</button>` :
-					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer">${preview}</a>`}
+					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" draggable="false">${preview}</a>`}
 				<figcaption data-dimensions></figcaption>
 				<div class="pcap-image-actions">
 					<button type="button" class="btn btn-default btn-xs" data-group="${group}" data-remove-image="${index}">移除</button>
@@ -2128,8 +2160,8 @@ class ProductCaptureWorkspace {
 			</div>`;
 		const videoUrl = group === "main" ? editor.data("mainVideoUrl") : "";
 		const mainVideo = videoUrl?.startsWith("/private/files/") ? `
-			<figure>
-				<a class="pcap-video-preview" href="${this.esc(videoUrl)}" data-play-main-video aria-label="播放商品视频" aria-haspopup="dialog">
+			<figure data-main-video-card>
+				<a class="pcap-video-preview" href="${this.esc(videoUrl)}" data-play-main-video aria-label="播放商品视频" aria-haspopup="dialog" draggable="false">
 					<video src="${this.esc(videoUrl)}" muted playsinline preload="metadata" aria-hidden="true"></video>
 					<span aria-hidden="true">▶</span>
 				</a>
@@ -2142,6 +2174,58 @@ class ProductCaptureWorkspace {
 		}
 		if (group === "review") this.updateReviewSelection(editor);
 		this.updateButtons();
+	}
+
+	clearGalleryImageDropMark() {
+		this.galleryImageDropMark?.removeAttribute("data-gallery-drop-edge");
+		this.galleryImageDropMark = null;
+	}
+
+	handleGalleryImageDrop(event) {
+		const transfer = event.originalEvent.dataTransfer;
+		const drag = this.galleryImageDrag;
+		if (!drag || !transfer.types.includes(B2B_GALLERY_DRAG_TYPE)) return;
+		event.preventDefault();
+		const gallery = event.currentTarget;
+		const editor = this.editorFor(gallery);
+		this.clearGalleryImageDropMark();
+		if (editor[0] !== drag.editor || this.working || this.readonlyCapture(editor)) {
+			if (event.type === "dragover") transfer.dropEffect = "none";
+			return;
+		}
+		const card = event.target.closest("[data-sort-gallery-image], [data-main-video-card]");
+		const video = card?.hasAttribute("data-main-video-card");
+		const bounds = card?.getBoundingClientRect();
+		const after = video || (bounds && event.originalEvent.clientX >= bounds.left + bounds.width / 2);
+		if (event.type === "dragover") {
+			transfer.dropEffect = "move";
+			this.galleryImageDropMark = card || gallery;
+			this.galleryImageDropMark.dataset.galleryDropEdge = card && !after ? "before" : "after";
+			return;
+		}
+		this.galleryImageDrag = null;
+		const group = gallery.dataset.imageGroup;
+		const groups = this.imagesFor(editor);
+		const destination = groups[group];
+		const source = groups[drag.group];
+		const from = source.indexOf(drag.image);
+		if (from === -1) return;
+		let to = video ? 0 : card ? Number(card.dataset.replaceImage) + Number(after) : destination.length;
+		if (source === destination) {
+			if (from < to) to--;
+			if (from === to) return;
+		} else if (drag.image.name) {
+			const duplicate = destination.findIndex(image => image.name === drag.image.name);
+			if (duplicate !== -1) {
+				destination.splice(duplicate, 1);
+				if (duplicate < to) to--;
+			}
+		}
+		source.splice(from, 1);
+		destination.splice(to, 0, drag.image);
+		this.markDirty(editor);
+		if (group !== drag.group) this.renderImages(drag.group, editor);
+		this.renderImages(group, editor);
 	}
 
 	updateReviewSelection(editor) {

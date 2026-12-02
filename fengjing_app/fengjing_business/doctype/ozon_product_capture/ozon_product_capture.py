@@ -28,6 +28,9 @@ SOURCE_FIELDS = ("identity_key", "source_site", "source_product_id", "source_tit
 CAPTURE_KEY = re.compile(r"[0-9a-f]{32}")
 CAPTURE_JSON_LIMIT = 5 * 1024 * 1024
 MAX_SKUS = 100
+PRODUCT_GALLERIES = ("main", "detail", "review")
+# Keep pasted slots stable even if the browser plugin is still uploading its original images.
+FIRST_PASTED_IMAGE_SLOT = 1_000_000
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
 SEARCHABLE_TEMPLATE_KEYS = {"name", "offer_id", "sku", "attr_9048"}
 SEARCHABLE_TEMPLATE_LABELS = ("商品名称", "产品名称", "型号名称", "模型名称", "название товара",
@@ -194,12 +197,15 @@ def _visible_image_slots(groups, edits):
 	groups = {**groups, **{group: [name] for group, name in sku_main.items()}, **edits.get("sku_gallery_images", {}),
 		**edits.get("redraw_reference_images", {})}
 	visible = {}
-	for group, names in groups.items():
+	pasted = edits.get("pasted_images", {})
+	for group in dict.fromkeys((*groups, *pasted)):
+		names = groups.get(group, [])
 		if group == "detail":
 			names = edits.get("detail_images", names)
 		hidden = set(removed.get(group, []))
 		current = replacements.get(group, {})
-		visible[group] = [(index, current.get(str(index), name)) for index, name in enumerate(names) if index not in hidden]
+		slots = (*enumerate(names), *enumerate(pasted.get(group, []), FIRST_PASTED_IMAGE_SLOT))
+		visible[group] = [(index, current.get(str(index), name)) for index, name in slots if index not in hidden]
 	return visible
 
 
@@ -408,18 +414,36 @@ def save_ozon_capture_details(name, modified, title="", notes=None):
 
 
 @frappe.whitelist(methods=["POST"])
+def paste_ozon_capture_images(name, modified, group):
+	doc = _capture(name, "write", for_update=True)
+	_check_modified(doc, modified)
+	if group not in PRODUCT_GALLERIES:
+		frappe.throw("请选择要添加图片的图库。")
+	uploads = frappe.request.files.getlist("image")
+	if not 1 <= len(uploads) <= 20:
+		frappe.throw("每次可粘贴 1 至 20 张图片。")
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	names = edits.setdefault("pasted_images", {}).setdefault(group, [])
+	start = FIRST_PASTED_IMAGE_SLOT + len(names)
+	files = [_store_image(doc, *_read_image(upload)) for upload in uploads]
+	names.extend(file.name for file in files)
+	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+	doc.save()
+	return {"modified": doc.modified, "images": [
+		{"name": file.name, "url": file.file_url, "slot": slot} for slot, file in enumerate(files, start)
+	]}
+
+
+@frappe.whitelist(methods=["POST"])
 def remove_ozon_capture_image(name, modified, group, slot):
 	doc = _capture(name, "write", for_update=True)
 	_check_modified(doc, modified)
-	if group not in ("main", "detail") or not re.fullmatch(r"[0-9]+", str(slot)):
-		frappe.throw("请选择要移除的主图或详情图。")
+	if group not in PRODUCT_GALLERIES or not re.fullmatch(r"[0-9]+", str(slot)):
+		frappe.throw("请选择要移除的商品图片。")
 	slot = cint(slot)
 	groups = frappe.parse_json(doc.image_groups or "{}")
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
-	names = groups.get(group, [])
-	if group == "detail":
-		names = edits.get("detail_images", names)
-	if slot >= len(names):
+	if slot not in dict(_visible_image_slots({group: groups.get(group, [])}, edits)[group]):
 		frappe.throw("图片已变更，请刷新后再试。")
 	removed = edits.setdefault("removed_images", {}).setdefault(group, [])
 	if slot not in removed:
@@ -448,7 +472,8 @@ def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	groups = frappe.parse_json(doc.image_groups or "{}")
 	visible = _visible_image_slots(groups, edits)
-	names = [file for _, file in visible.get(group, [])]
+	slots = dict(visible.get(group, []))
+	names = list(slots.values())
 	added = None
 	if slot is not None:
 		if not re.fullmatch(r"[0-9]+", str(slot)) or cint(slot) >= max(1, len(names)):
@@ -473,6 +498,12 @@ def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None
 		previous_count = len(names)
 		names.extend(file for file in _redraw_gallery_files(edits, sources) if file not in names)
 		added = len(names) - previous_count
+	elif action == "reorder":
+		order = frappe.parse_json(sources or "[]")
+		if (not isinstance(order, list) or len(order) != len(slots)
+			or any(type(index) is not int for index in order) or set(order) != slots.keys()):
+			frappe.throw("SKU 图片顺序已变更，请刷新后重试。")
+		names = [slots[index] for index in order]
 	elif action == "upload":
 		uploads = frappe.request.files.getlist("image")
 		if not uploads or (slot is not None and len(uploads) != 1):
@@ -706,7 +737,7 @@ def save_ozon_detail_crop(name, modified, sources):
 		frappe.throw("请将详情图裁切成 2 至 20 张图片。")
 	files = [_store_image(doc, *_read_image(upload)) for upload in uploads]
 	edits["detail_images"] = [file.name for file in files]
-	for key in ("removed_images", "image_replacements"):
+	for key in ("removed_images", "image_replacements", "pasted_images"):
 		if key in edits:
 			edits[key].pop("detail", None)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)

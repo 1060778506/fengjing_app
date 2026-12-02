@@ -237,7 +237,14 @@
 .pcap-category-select, .pcap-category-message { margin: 7px 0; }
 .pcap-manual-images { padding: 8px 10px; border: 1px solid var(--capture-line); border-radius: 8px; }
 .pcap-manual-images .pcap-images { grid-auto-rows: 1fr; margin: 7px 0 0; }
-.pcap-image-section-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.pcap-image-section-header { display: flex; align-items: center; gap: 6px; }
+.pcap-image-section-header h4 { flex: none; }
+.pcap-image-section-header [data-toggle-review-selection] { margin-inline-start: auto; }
+.pcap-image-paste { width: 100px; max-width: 45%; height: 25px; padding: 2px 6px; font-size: 12px; }
+.pcap-images [data-sort-gallery-image], .pcap-images [data-sort-gallery-image] .pcap-edit-image { cursor: grab; }
+.pcap-images [data-gallery-drop-edge="before"] { box-shadow: -3px 0 var(--primary); }
+.pcap-images [data-gallery-drop-edge="after"] { box-shadow: 3px 0 var(--primary); }
+.pcap-images[data-gallery-drop-edge] { outline: 1px dashed var(--primary); outline-offset: 2px; }
 .pcap-manual .pcap-images figure > a, .pcap-manual .pcap-images figure img { display: block; }
 .pcap-image-slot { position: relative; min-width: 0; padding: 5px 5px 55px; border: 1px dashed var(--capture-line); border-radius: 7px; }
 .pcap-image-slot::before { content: ""; display: block; width: 100%; aspect-ratio: 1; }

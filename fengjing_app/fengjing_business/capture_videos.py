@@ -1,4 +1,6 @@
 import json
+from mmap import ACCESS_READ, mmap
+from os import SEEK_END
 from urllib.parse import urlsplit
 
 import frappe
@@ -8,7 +10,9 @@ from frappe.utils.file_manager import get_content_hash
 
 
 VIDEO_FIELD = "video_groups"
-VIDEO_UPLOAD_LIMIT = 10 * 1024 * 1024
+VIDEO_UPLOAD_LIMIT = 500 * 1024 * 1024
+VIDEO_UPLOAD_OVERHEAD = 1024 * 1024
+STREAMED_VIDEO_UPLOADS = "fengjing.streamed_video_uploads"
 VIDEO_URL_FIELDS = ("url", "videoUrl", "sourceUrl", "sourceVideo")
 
 
@@ -61,10 +65,11 @@ def stored_capture_video_groups(doc):
 	}
 
 
-def _video_limit():
+def video_upload_limit(request=None):
+	if request is not None and request.environ.get(STREAMED_VIDEO_UPLOADS):
+		return min(VIDEO_UPLOAD_LIMIT, get_max_file_size())
 	request_limit = cint(frappe.conf.get("max_file_size")) or 25 * 1024 * 1024
-	# Leave room for the multipart fields before the request reaches the upload handler.
-	return max(1, min(VIDEO_UPLOAD_LIMIT, get_max_file_size(), request_limit - 4096))
+	return max(1, min(10 * 1024 * 1024, get_max_file_size(), request_limit - 4096))
 
 
 def video_upload_progress(doc, data):
@@ -72,7 +77,7 @@ def video_upload_progress(doc, data):
 	slots = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
 	files = {row.name for row in _stored_video_files(doc)} if slots else set()
 	return {
-		"max_video_file_size": _video_limit(),
+		"max_video_file_size": video_upload_limit(frappe.request),
 		"pending_videos": [{"group": group, "index": int(index), "url": url}
 			for (group, index), url in plan.items() if slots.get(group, {}).get(index) not in files],
 	}
@@ -91,21 +96,25 @@ def save_capture_video(doc, data, group, index):
 	uploads = frappe.request.files.getlist("video") if frappe.request else []
 	if len(uploads) != 1:
 		frappe.throw("每次请选择一个视频文件。")
-	limit = _video_limit()
-	content = uploads[0].read(limit + 1)
-	if len(content) > limit:
+	limit = video_upload_limit(frappe.request)
+	stream = uploads[0].stream
+	size = stream.seek(0, SEEK_END)
+	if size > limit:
 		frappe.throw(f"视频超过 {limit / 1048576:g} MiB 的上传限制。")
-	extension = _video_extension(content)
-	if not extension:
+	if not size:
 		frappe.throw("无法识别有效的 MP4 或 WebM 视频。")
-	digest = get_content_hash(content)
-	file_name = next((name for name, existing_hash in files.items() if existing_hash == digest), None)
-	if not file_name:
-		file_name = frappe.get_doc(
-			doctype="File", file_name=f"video-{group}-{index}-{digest[:12]}.{extension}",
-			content=content, is_private=1, attached_to_doctype=doc.doctype, attached_to_name=doc.name,
-			attached_to_field=VIDEO_FIELD, folder=doc.image_folder,
-		).insert(ignore_permissions=True).name
+	with mmap(stream.fileno(), 0, access=ACCESS_READ) as content:
+		extension = _video_extension(content)
+		if not extension:
+			frappe.throw("无法识别有效的 MP4 或 WebM 视频。")
+		digest = get_content_hash(content)
+		file_name = next((name for name, existing_hash in files.items() if existing_hash == digest), None)
+		if not file_name:
+			file_name = frappe.get_doc(
+				doctype="File", file_name=f"video-{group}-{index}-{digest[:12]}.{extension}",
+				content=content, is_private=1, attached_to_doctype=doc.doctype, attached_to_name=doc.name,
+				attached_to_field=VIDEO_FIELD, folder=doc.image_folder,
+			).insert(ignore_permissions=True).name
 	saved[index] = file_name
 	doc.set(VIDEO_FIELD, json.dumps(slots))
 	doc.flags.capture_upload = True
@@ -138,7 +147,7 @@ def _is_mp4(data):
 			file_type = end - start >= 8 and data[start:start + 4] != b"qt  "
 		elif kind == b"moov":
 			movie = any(
-				handler == b"hdlr" and data[body + 8:body + 12] == b"vide" and body + 12 <= limit
+				handler == b"hdlr" and body + 12 <= limit and data[body + 8:body + 12] == b"vide"
 				for track, track_start, track_end in _boxes(data, start, end) if track == b"trak"
 				for child, child_start, child_end in _boxes(data, track_start, track_end) if child == b"mdia"
 				for handler, body, limit in _boxes(data, child_start, child_end)
@@ -177,14 +186,14 @@ def _is_webm(data):
 	header = segment = False
 	for tag, start, end in _ebml_elements(data, 0, len(data)):
 		if tag == 0x1A45DFA3:
-			header = any(field == 0x4282 and data[body:limit] == b"webm"
+			header = any(field == 0x4282 and limit - body == 4 and data[body:limit] == b"webm"
 				for field, body, limit in _ebml_elements(data, start, end))
 		elif tag == 0x18538067:
 			video_track = media = False
 			for field, body, limit in _ebml_elements(data, start, end):
 				if field == 0x1654AE6B:
 					video_track = any(
-						kind == 0x83 and data[value:value_end] == b"\x01"
+						kind == 0x83 and value_end - value == 1 and data[value] == 1
 						for entry, begin, finish in _ebml_elements(data, body, limit) if entry == 0xAE
 						for kind, value, value_end in _ebml_elements(data, begin, finish)
 					)
@@ -196,7 +205,7 @@ def _is_webm(data):
 
 def _video_extension(content):
 	try:
-		if content.startswith(b"\x1a\x45\xdf\xa3"):
+		if content[:4] == b"\x1a\x45\xdf\xa3":
 			return "webm" if _is_webm(content) else None
 		if _is_mp4(content):
 			return "mp4"

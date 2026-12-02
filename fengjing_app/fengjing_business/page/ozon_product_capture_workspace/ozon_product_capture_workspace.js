@@ -1,3 +1,5 @@
+const OZON_SKU_IMAGE_DRAG_TYPE = "application/x-fengjing-ozon-sku-image";
+
 frappe.pages.ozon_product_capture_workspace.on_page_load = wrapper => {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: "Ozon 商品采集工作台", single_column: true });
 	wrapper.ozonProductCapture = new OzonProductCaptureWorkspace(page);
@@ -80,6 +82,14 @@ class OzonProductCaptureWorkspace {
 		this.root.on("click", "[data-remove]", () => this.confirmDelete());
 		this.root.on("click", "[data-remove-image]", event => void this.removeImage(event.currentTarget));
 		this.root.on("click", "[data-image-editor]", event => void this.openImageEditor(event.currentTarget));
+		this.root.on("paste", "[data-paste-ozon-image]", event => {
+			event.preventDefault();
+			const files = Array.from(event.originalEvent.clipboardData?.files || []).filter(file => file.type.startsWith("image/"));
+			if (!files.length) return frappe.show_alert({ message: "请先复制图片，再粘贴到这里。", indicator: "orange" });
+			const current = this.data;
+			const group = event.currentTarget.dataset.pasteOzonImage;
+			this.pastedImageSave = Promise.resolve(this.pastedImageSave).then(() => this.pasteTopGallery(current, group, files));
+		});
 		this.root.on("click", "[data-pick-sku-gallery]", event => {
 			const button = event.currentTarget;
 			const picker = button.closest("[data-sku-gallery-drop]").querySelector("[data-sku-gallery-picker]");
@@ -97,16 +107,34 @@ class OzonProductCaptureWorkspace {
 		});
 		this.root.on("dragover", "[data-sku-gallery-drop]", event => {
 			const transfer = event.originalEvent.dataTransfer;
+			if (transfer?.types.includes(OZON_SKU_IMAGE_DRAG_TYPE)) return this.handleSkuImageDrop(event);
 			if (!transfer?.types.includes("Files")) return;
 			event.preventDefault();
 			transfer.dropEffect = "copy";
 		});
 		this.root.on("drop", "[data-sku-gallery-drop]", event => {
 			event.preventDefault();
+			if (event.originalEvent.dataTransfer?.types.includes(OZON_SKU_IMAGE_DRAG_TYPE)) return this.handleSkuImageDrop(event);
 			const files = Array.from(event.originalEvent.dataTransfer?.files || []);
 			if (!files.length) return;
 			const slot = files.length === 1 ? event.target.closest("[data-sku-gallery-slot]")?.dataset.skuGallerySlot : undefined;
 			void this.saveSkuGallery({ group: event.currentTarget.dataset.skuGalleryDrop, action: "upload", files, slot });
+		});
+		this.root.on("dragstart", "[data-sort-ozon-sku-image]", event => {
+			if (!this.data?.can_edit || this.working) return event.preventDefault();
+			const card = event.currentTarget;
+			const group = card.closest("[data-sku-gallery-drop]").dataset.skuGalleryDrop;
+			const transfer = event.originalEvent.dataTransfer;
+			transfer.effectAllowed = "move";
+			transfer.setData(OZON_SKU_IMAGE_DRAG_TYPE, "image");
+			this.skuImageDrag = { current: this.data, group, slot: Number(card.dataset.skuGallerySlot) };
+		});
+		this.root.on("dragleave", "[data-sku-gallery-drop]", event => {
+			if (!event.currentTarget.contains(event.relatedTarget)) this.clearSkuImageDropMark();
+		});
+		this.root.on("dragend", "[data-sort-ozon-sku-image]", () => {
+			this.skuImageDrag = null;
+			this.clearSkuImageDropMark();
 		});
 		this.root.on("click", "[data-remove-sku-gallery]", event => {
 			const { removeSkuGallery: group, imageSlot: slot } = event.currentTarget.dataset;
@@ -409,17 +437,17 @@ class OzonProductCaptureWorkspace {
 	}
 
 	gallery(files = [], group = "") {
-		const editable = this.data.can_edit && (group === "main" || group === "detail");
+		const editable = this.data.can_edit && Boolean(group);
 		return files.map(file => `
 			<figure class="ozon-capture-image-card">
-				${this.imagePreview(file, editable ? group : "")}
+				${this.imagePreview(file, editable && group !== "review" ? group : "")}
 				${editable ? `<button type="button" class="btn btn-default btn-xs" data-remove-image="${group}"
 					data-image-slot="${file.slot}">移除</button>` : ""}
 			</figure>`).join("") || '<span class="text-muted">暂无图片</span>';
 	}
 
 	imagePreview(file, group = "", className = "ozon-capture-image") {
-		const image = `<img src="${this.esc(file.url)}" alt="" loading="lazy" data-ozon-hover>`;
+		const image = `<img src="${this.esc(file.url)}" alt="" loading="lazy" draggable="false" data-ozon-hover>`;
 		return group ? `<button type="button" class="${className}" data-image-editor="${this.esc(group)}" data-image-slot="${file.slot}"
 			aria-label="编辑图片">${image}</button>` :
 			`<a class="${className}" href="${this.esc(file.url)}" target="_blank" rel="noopener noreferrer" aria-label="打开原图">${image}</a>`;
@@ -428,6 +456,12 @@ class OzonProductCaptureWorkspace {
 	renderRecord() {
 		this.imageHoverPreview?.hide();
 		const { record, images, videos, can_edit, can_delete, template } = this.data;
+		const gallerySection = (group, label) => `<section class="ozon-capture-section" data-gallery="${group}">
+			<div class="ozon-capture-gallery-header"><h4>${label}</h4>
+				${can_edit ? `<input type="text" class="form-control ozon-capture-image-paste" data-paste-ozon-image="${group}"
+					placeholder="粘贴图片" aria-label="粘贴图片到${label}" autocomplete="off">` : ""}
+			</div><div class="ozon-capture-images">${this.gallery(images[group], group)}</div>
+		</section>`;
 		const videoButtons = Object.entries(videos || {}).flatMap(([group, urls]) => urls.map((url, index) => {
 			const label = group === "main" ? "商品视频" : "评论视频";
 			return `<button type="button" class="btn btn-default btn-sm" data-capture-video="${this.esc(url)}"
@@ -469,9 +503,9 @@ class OzonProductCaptureWorkspace {
 							value="${this.esc(title)}" ${can_edit ? "" : "readonly"}>
 						<small class="text-muted ozon-capture-category-path" data-category-path role="status"></small>
 					</div>
-					<section class="ozon-capture-section" data-gallery="main"><h4>主图</h4><div class="ozon-capture-images">${this.gallery(images.main, "main")}</div></section>
-					<section class="ozon-capture-section" data-gallery="detail"><h4>详情图</h4><div class="ozon-capture-images">${this.gallery(images.detail, "detail")}</div></section>
-					<section class="ozon-capture-section" data-gallery="review"><h4>评论图</h4><div class="ozon-capture-images">${this.gallery(images.review)}</div></section>
+					${gallerySection("main", "主图")}
+					${gallerySection("detail", "详情图")}
+					${gallerySection("review", "评论图")}
 					${videoButtons ? `<section class="ozon-capture-section" data-gallery="videos"><h4>采集视频</h4>
 						<div class="ozon-capture-actions">${videoButtons}</div></section>` : ""}
 				</div>
@@ -641,7 +675,8 @@ class OzonProductCaptureWorkspace {
 		return `<section class="ozon-capture-sku-gallery" ${editable ? `data-sku-gallery-drop="${group}"` : ""}>
 			<strong>${label}</strong>
 			<div class="ozon-capture-sku-gallery-grid">
-				${images.map(image => `<figure class="ozon-capture-image-card" data-sku-gallery-slot="${image.slot}">
+				${images.map(image => `<figure class="ozon-capture-image-card" data-sku-gallery-slot="${image.slot}"
+					${editable ? 'draggable="true" data-sort-ozon-sku-image title="拖动卡片排序"' : ""}>
 					${this.imagePreview(image, editable ? group : "", "ozon-capture-sku-photo")}
 					${editable ? `<div class="ozon-capture-sku-gallery-actions">
 						<button type="button" class="btn btn-default btn-xs" data-pick-sku-gallery data-replace-slot="${image.slot}">替换</button>
@@ -1196,7 +1231,68 @@ class OzonProductCaptureWorkspace {
 		return result.image;
 	}
 
-	async saveSkuGallery({ group, action, slot, files = [] }) {
+	clearSkuImageDropMark() {
+		this.skuImageDropMark?.removeAttribute("data-sku-drop-edge");
+		this.skuImageDropMark = null;
+	}
+
+	handleSkuImageDrop(event) {
+		const drag = this.skuImageDrag;
+		const gallery = event.currentTarget;
+		const group = gallery.dataset.skuGalleryDrop;
+		const transfer = event.originalEvent.dataTransfer;
+		this.clearSkuImageDropMark();
+		event.preventDefault();
+		if (!drag || drag.current !== this.data || drag.group !== group || this.working || !this.data.can_edit) {
+			if (event.type === "dragover") transfer.dropEffect = "none";
+			return;
+		}
+		const card = event.target.closest("[data-sku-gallery-slot]");
+		const bounds = card?.getBoundingClientRect();
+		const after = bounds && event.originalEvent.clientX >= bounds.left + bounds.width / 2;
+		if (event.type === "dragover") {
+			transfer.dropEffect = "move";
+			this.skuImageDropMark = card || gallery;
+			this.skuImageDropMark.dataset.skuDropEdge = card && !after ? "before" : "after";
+			return;
+		}
+		this.skuImageDrag = null;
+		const order = this.data.images[group].map(image => image.slot);
+		const from = order.indexOf(drag.slot);
+		const target = card ? order.indexOf(Number(card.dataset.skuGallerySlot)) : order.length;
+		if (from === -1 || target === -1) return;
+		let to = target + Number(Boolean(after));
+		if (from < to) to--;
+		if (from === to) return;
+		order.splice(from, 1);
+		order.splice(to, 0, drag.slot);
+		void this.saveSkuGallery({ group, action: "reorder", sources: order });
+	}
+
+	async pasteTopGallery(current, group, files) {
+		try {
+			await this.titleSave;
+			if (this.data !== current || !current?.can_edit || !await this.flushSkuEdits()) return;
+			const { record } = current;
+			const input = this.root.find(`[data-paste-ozon-image="${group}"]`)[0];
+			const restoreFocus = document.activeElement === input;
+			const payload = new FormData();
+			payload.set("name", record.name);
+			payload.set("modified", record.modified);
+			payload.set("group", group);
+			for (const file of files) payload.append("image", file);
+			await this.savePictureChanges(current, "paste_ozon_capture_images", payload, result => {
+				(current.images[group] ??= []).push(...result.images);
+			});
+			if (restoreFocus && this.data === current && document.activeElement === document.body) {
+				this.root.find(`[data-paste-ozon-image="${group}"]`)[0]?.focus({ preventScroll: true });
+			}
+		} catch (error) {
+			frappe.msgprint(this.errorText(error, "图片粘贴失败，请重试。"));
+		}
+	}
+
+	async saveSkuGallery({ group, action, slot, files = [], sources }) {
 		const current = this.data;
 		if (!current?.can_edit) return;
 		try {
@@ -1204,7 +1300,7 @@ class OzonProductCaptureWorkspace {
 			do {
 				if (this.data !== current || !await this.flushSkuEdits()) return;
 			} while (this.skuDrafts.size);
-			await this.updateSkuGallery(current, { group, action, slot, files });
+			await this.updateSkuGallery(current, { group, action, slot, files, sources });
 		} catch (error) {
 			frappe.msgprint(this.errorText(error, "SKU 图片保存失败，请重试。"));
 		}
