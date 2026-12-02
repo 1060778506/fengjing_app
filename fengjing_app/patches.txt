@@ -11,3 +11,4 @@ fengjing_app.patches.migrate_product_capture_workbench_settings
 fengjing_app.patches.add_ozon_russian_drawing_preset
 fengjing_app.patches.backfill_b2b_capture_upload_complete
 fengjing_app.patches.backfill_capture_search_text
+fengjing_app.patches.backfill_ozon_template_worksheets

@@ -12,7 +12,7 @@ from frappe.utils.file_manager import check_max_file_size, get_content_hash, get
 from PIL import Image, UnidentifiedImageError
 
 from ...capture_search import json_object, search_pattern, search_text, variant_search_values
-from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
+from ...capture_videos import VIDEO_FIELD, save_capture_video, stored_capture_video_groups, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import OZON, get_drawing_presets
 from .ozon_template import (
 	OFFER_LABELS, combine_ozon_rich_content, export_ozon_template, read_ozon_template, update_ozon_old_price,
@@ -369,6 +369,7 @@ def get_ozon_capture(name):
 			"received": sum(min(len(urls), len(groups.get(group, []))) for group, urls in plan.items())},
 		"images": {group: [{**files[file], "slot": slot} for slot, file in slots if file in files]
 			for group, slots in _visible_image_slots(groups, edits).items()},
+		"videos": stored_capture_video_groups(doc),
 		"redraw_results": [{**row, **files[row["name"]], "id": key,
 			"sku_groups": row.get("sku_groups") or _redraw_sku_groups([row.get("group")])}
 			for key, row in edits.get("redraw_results", {}).items() if row["name"] in files],

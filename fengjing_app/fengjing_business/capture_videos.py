@@ -46,7 +46,19 @@ def _stored_video_files(doc):
 	return frappe.get_all("File", filters={
 		"attached_to_doctype": doc.doctype, "attached_to_name": doc.name, "attached_to_field": VIDEO_FIELD,
 		"is_folder": 0, "is_private": 1, "file_url": ["like", "/private/files/%"],
-	}, fields=["name", "content_hash"])
+	}, fields=["name", "content_hash", "file_url"])
+
+
+def stored_capture_video_groups(doc):
+	slots = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	if not slots:
+		return {}
+	files = {row.name: row.file_url for row in _stored_video_files(doc)}
+	return {
+		group: [files[attachment] for index, attachment in sorted(entries.items(), key=lambda item: int(item[0]))
+			if attachment in files]
+		for group, entries in slots.items() if group == "main" or group.startswith("review_")
+	}
 
 
 def _video_limit():

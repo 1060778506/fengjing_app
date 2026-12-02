@@ -113,10 +113,14 @@ class OzonProductCaptureWorkspace {
 			void this.saveSkuGallery({ group, action: "remove", slot });
 		});
 		this.root.on("click", "[data-open-json]", event => this.openRawJson(event.currentTarget));
-		this.root.on("click keydown", "[data-sync-sku-field]", event => {
-			if (event.type === "keydown" && event.key !== "Enter" && event.key !== " ") return;
-			event.preventDefault();
-			void this.syncSkuField(event.currentTarget.htmlFor);
+		this.root.on("click", "[data-sync-sku-field]", event => void this.syncSkuField(event.currentTarget.dataset.syncSkuField));
+		this.root.on("click", "[data-preview-sku-media]", event => {
+			const button = event.currentTarget;
+			this.openMediaPreview(button, document.getElementById(button.dataset.previewSkuMedia)?.value, button.dataset.mediaKind);
+		});
+		this.root.on("click", "[data-capture-video]", event => {
+			const button = event.currentTarget;
+			this.openMediaPreview(button, button.dataset.captureVideo, "video");
 		});
 		this.root.on("input", "[data-sku-form] input, [data-sku-form] textarea", event => this.updateSkuDraft(event.currentTarget));
 		this.root.on("click", "input[data-ozon-price-calculator]", event => void this.openSkuPriceCalculator(event.currentTarget));
@@ -423,7 +427,12 @@ class OzonProductCaptureWorkspace {
 
 	renderRecord() {
 		this.imageHoverPreview?.hide();
-		const { record, images, can_edit, can_delete, template } = this.data;
+		const { record, images, videos, can_edit, can_delete, template } = this.data;
+		const videoButtons = Object.entries(videos || {}).flatMap(([group, urls]) => urls.map((url, index) => {
+			const label = group === "main" ? "商品视频" : "评论视频";
+			return `<button type="button" class="btn btn-default btn-sm" data-capture-video="${this.esc(url)}"
+				aria-haspopup="dialog">${label} ${group === "main" ? index + 1 : `${Number(group.slice(7)) + 1}.${index + 1}`}</button>`;
+		})).join("");
 		const sourceUrl = (record.source_url || "").trim();
 		const originalLink = /^https?:\/\//i.test(sourceUrl) && URL.canParse(sourceUrl)
 			? `<a class="btn btn-default btn-sm" data-original-link href="${this.esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">原始链接</a>`
@@ -463,6 +472,8 @@ class OzonProductCaptureWorkspace {
 					<section class="ozon-capture-section" data-gallery="main"><h4>主图</h4><div class="ozon-capture-images">${this.gallery(images.main, "main")}</div></section>
 					<section class="ozon-capture-section" data-gallery="detail"><h4>详情图</h4><div class="ozon-capture-images">${this.gallery(images.detail, "detail")}</div></section>
 					<section class="ozon-capture-section" data-gallery="review"><h4>评论图</h4><div class="ozon-capture-images">${this.gallery(images.review)}</div></section>
+					${videoButtons ? `<section class="ozon-capture-section" data-gallery="videos"><h4>采集视频</h4>
+						<div class="ozon-capture-actions">${videoButtons}</div></section>` : ""}
 				</div>
 				<section class="ozon-capture-section ozon-capture-variants">
 					<h4>SKU 明细</h4>
@@ -489,6 +500,36 @@ class OzonProductCaptureWorkspace {
 		}, { once: true });
 		dialog.showModal();
 		return dialog;
+	}
+
+	openMediaPreview(button, value, kind) {
+		const raw = (value || "").trim();
+		const url = raw.startsWith("/private/files/") ? new URL(raw, window.location.origin) : URL.parse(raw);
+		if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+			frappe.show_alert({ message: "请先填写有效链接。", indicator: "orange" });
+			return;
+		}
+		const cover = kind === "cover";
+		const dialog = this.openDialog(button, cover ? "视频封面预览" : "视频预览", `
+			<div class="ozon-capture-media-preview">
+				${cover ? '<img alt="视频封面">' : '<video controls playsinline preload="metadata"></video>'}
+			</div>
+			<p class="text-muted" role="status"></p>
+			<footer>
+				<a class="btn btn-default btn-sm" href="${this.esc(url.href)}" target="_blank" rel="noopener noreferrer">打开链接</a>
+				<button type="button" class="btn btn-default btn-sm" data-close-dialog>关闭</button>
+			</footer>`);
+		const media = dialog.querySelector(cover ? "img" : "video");
+		media.addEventListener("error", () => {
+			dialog.querySelector('[role="status"]').textContent = cover
+				? "封面加载失败，可以打开链接查看。" : "此链接无法直接播放，可以打开链接查看。";
+		});
+		if (!cover) dialog.addEventListener("close", () => {
+			media.pause();
+			media.removeAttribute("src");
+			media.load();
+		}, { once: true });
+		media.src = url.href;
 	}
 
 	openRawJson(button) {
@@ -621,6 +662,10 @@ class OzonProductCaptureWorkspace {
 		if (!skus.length) return container.html('<p class="text-muted">暂无 SKU</p>');
 		const fields = template?.fields || [];
 		const { cells, widths, bands } = this.skuFieldLayout(fields);
+		const leftCells = cells.filter(cell => cell.zone === "left");
+		const otherCells = cells.slice(leftCells.length);
+		const leftBand = bands.find(band => band.zone === "left");
+		const rightBand = bands.find(band => band.zone === "right");
 		const rows = skus.map((sku, index) => {
 			const photo = images[sku.group]?.[0];
 			const suffix = sku.group.replace(/^sku_/, "");
@@ -630,33 +675,34 @@ class OzonProductCaptureWorkspace {
 			const draft = this.skuDrafts.get(sku.group);
 			const valueFor = key => draft?.get(key) ?? sku.template_values?.[key] ??
 				(key === "name" ? (record.product_title || record.source_title) : undefined);
+			const renderField = (cell, fieldIndex) => {
+				const { field } = cell;
+				const value = field.media_role === "primary" ? primary?.export_url || "" :
+					field.source_key ? this.calculatedTemplateValue(field, valueFor(field.source_key)) : valueFor(field.key);
+				return this.templateField(cell, value, sku.group, fieldIndex,
+					can_edit && !field.source_key && field.media_role !== "primary",
+					draft?.has(field.key) ? "" : sku.ai_translations?.[field.key], primary);
+			};
 			const sourcePrice = sku.source_price || "—";
-			const measurements = sku.ai_measurements || {};
-			const measurementLabels = { length_mm: "长", width_mm: "宽", height_mm: "高", weight_g: "重" };
-			const measured = Object.entries(measurementLabels).filter(([key]) => measurements[key])
-				.map(([key, label]) => `${label} ${measurements[key]} ${key === "weight_g" ? "g" : "mm"}`).join(" · ");
 			return `<div class="ozon-capture-sku-scroll" data-sku-scroll tabindex="0" role="region" aria-label="SKU ${index + 1} 明细">
 			<form class="ozon-capture-sku-card" data-sku-form="${this.esc(sku.group)}" aria-label="SKU ${index + 1}">
 				<div class="ozon-capture-sku-summary">
 					${photo ? this.imagePreview(photo, can_edit ? sku.group : "", "ozon-capture-sku-photo") : '<span class="ozon-capture-sku-photo">无图</span>'}
 					<span class="ozon-capture-sku-source-price"><small class="text-muted">原始价格</small><strong>${this.esc(sourcePrice)}</strong></span>
 					<span class="ozon-capture-sku-name">${this.esc(sku.name || `SKU ${index + 1}`)}</span>
-					${measured ? `<small class="text-muted ozon-capture-sku-measured">商品尺寸与重量<br>${this.esc(measured)}</small>` : ""}
 					<small class="text-muted" role="status" data-save-status></small>
 				</div>
 				${this.renderSkuGallery(this.esc(mainGroup), "main", images[mainGroup] || [], can_edit)}
 				${this.renderSkuGallery(this.esc(detailGroup), "detail", images[detailGroup] || [], can_edit)}
 				${fields.length ? `<div class="ozon-capture-sku-fields" data-sku-field-area>
-					${bands.map(({ zone, column, span }) => `<div class="ozon-capture-sku-zone" data-sku-zone-background="${zone}" aria-hidden="true"
-						style="grid-column:${column} / span ${span}"></div>`).join("")}
-					${cells.map((cell, fieldIndex) => {
-						const { field } = cell;
-						const value = field.media_role === "primary" ? primary?.export_url || "" :
-							field.source_key ? this.calculatedTemplateValue(field, valueFor(field.source_key)) : valueFor(field.key);
-						return this.templateField(cell, value, sku.group, fieldIndex,
-							can_edit && !field.source_key && field.media_role !== "primary",
-							draft?.has(field.key) ? "" : sku.ai_translations?.[field.key], primary);
-					}).join("")}
+					${leftBand ? `<div class="ozon-capture-sku-left" style="grid-column:${leftBand.column} / span ${leftBand.span}">
+						<div class="ozon-capture-sku-zone" data-sku-zone-background="left" aria-hidden="true"
+							style="grid-column:1 / -1;grid-row:1 / ${leftBand.rowEnd}"></div>
+						${leftCells.map(renderField).join("")}
+					</div>` : ""}
+					${rightBand ? `<div class="ozon-capture-sku-zone" data-sku-zone-background="right" aria-hidden="true"
+						style="grid-column:${rightBand.column} / span ${rightBand.span};grid-row:1 / ${rightBand.rowEnd}"></div>` : ""}
+					${otherCells.map((cell, index) => renderField(cell, index + leftCells.length)).join("")}
 				</div>` : '<p class="text-muted" data-sku-field-area>上传 Ozon 模板后可填写商品字段。</p>'}
 			</form></div>`;
 		}).join("");
@@ -676,7 +722,17 @@ class OzonProductCaptureWorkspace {
 	}
 
 	skuFieldLayout(fields) {
-		const mainFields = fields.filter(field => !field.sheet);
+		const videoLinks = [], videoCovers = [];
+		for (const field of fields) {
+			const context = `${field.sheet || ""} ${field.label}`;
+			if (field.source_key || !/视频|видео|video/i.test(context) || !/链接|ссылк|\b(?:link|url)\b/i.test(field.label)) continue;
+			const isCover = /封面|обложк|cover/i.test(context);
+			(isCover ? videoCovers : videoLinks).push({ field, caption: isCover ? "视频封面链接" : "视频链接",
+				preview: isCover ? "cover" : "video" });
+		}
+		const videoFields = [...videoLinks, ...videoCovers];
+		const videoByKey = new Map(videoFields.map(cell => [cell.field.key, cell]));
+		const mainFields = fields.filter(field => !field.sheet && !videoByKey.has(field.key));
 		const reserved = new Set();
 		const pick = specs => specs.flatMap(([key, label]) => {
 			const field = mainFields.find(item => !reserved.has(item.key) && item.key === key) ||
@@ -690,6 +746,7 @@ class OzonProductCaptureWorkspace {
 			pick([["width", "包装宽度"], ["height", "包装高度"], ["depth", "包装长度"], ["weight", "毛重"]]),
 			pick([["attr_9048", "型号名称"], ["attr_10096", "商品颜色"], ["attr_4383", "商品重量"]]),
 		];
+		if (videoFields.length) left.push(videoFields.map(({ field }) => field));
 		const right = [
 			pick([["review_promo", "加速评价收集"], ["attr_85", "品牌"], ["attr_11650", "原厂包装数量"], ["attr_4389", "原产国"]]),
 			pick([["barcode", "条形码"], ["attr_23536", "需要标记代码"], ["attr_22390", "组合成类似的产品"]]),
@@ -701,7 +758,7 @@ class OzonProductCaptureWorkspace {
 		};
 		const middle = inThreeRows(mainFields.filter(field => !reserved.has(field.key)));
 		const supplemental = new Map();
-		for (const field of fields.filter(field => field.sheet)) {
+		for (const field of fields.filter(field => field.sheet && !videoByKey.has(field.key))) {
 			if (!supplemental.has(field.sheet)) supplemental.set(field.sheet, []);
 			supplemental.get(field.sheet).push(field);
 		}
@@ -713,19 +770,20 @@ class OzonProductCaptureWorkspace {
 			if (!count) continue;
 			const start = widths.length;
 			widths.push(...Array(count).fill(152));
-			if (zone === "left" || zone === "right") bands.push({ zone, column: start + 1, span: count });
+			if (zone === "left" || zone === "right") bands.push({ zone, column: start + 1, span: count, rowEnd: rows.length + 1 });
 			rows.forEach((row, rowIndex) => {
 				let offset = 0;
 				row.forEach((field, index) => {
 					const column = start + offset;
 					const span = zone === "right" && rowIndex === 2 ? Math.floor((count - offset) / (row.length - index)) : 1;
-					const caption = field.sheet && !field.label.startsWith(field.sheet) ? `${field.sheet} · ${field.label}` : field.label;
+					const video = videoByKey.get(field.key);
+					const caption = video?.caption || (field.sheet && !field.label.startsWith(field.sheet) ? `${field.sheet} · ${field.label}` : field.label);
 					const labelWidth = Array.from(caption).reduce((width, char) => width + (/[^\x00-\x7f]/.test(char) ? 15 : 8), 22);
 					const optionWidth = field.options?.length ? 210 : 0;
 					const requiredWidth = Math.max(labelWidth, optionWidth, field.kind === "multiline" ? 240 : 0);
 					const currentWidth = widths.slice(column, column + span).reduce((total, width) => total + width, 0);
 					widths[column] += Math.max(0, requiredWidth - currentWidth);
-					cells.push({ field, zone, row: rowIndex + 1, column: column + 1, span, caption });
+					cells.push({ field, zone, row: rowIndex + 1, column: column + 1, span, caption, preview: video?.preview });
 					offset += span;
 				});
 			});
@@ -733,11 +791,12 @@ class OzonProductCaptureWorkspace {
 		return { cells, widths, bands };
 	}
 
-	templateField({ field, zone, row, column, span, caption }, saved, group, index, editable, translation, primary) {
+	templateField({ field, zone, row, column, span, caption, preview }, saved, group, index, editable, translation, primary) {
 		const id = `ozon-template-${group}-${index}`;
+		const captionId = `${id}-caption`;
 		const value = saved ?? field.default_value ?? "";
 		const choices = field.options || [];
-		const attrs = `id="${id}" class="form-control" data-template-key="${this.esc(field.key)}"`;
+		const attrs = `id="${id}" class="form-control" aria-labelledby="${captionId}" data-template-key="${this.esc(field.key)}"`;
 		const readonly = editable ? "" : "readonly";
 		const expanded = field.kind === "multiline";
 		const number = field.kind === "integer" || field.kind === "number";
@@ -747,6 +806,8 @@ class OzonProductCaptureWorkspace {
 		if (field.media_role === "primary") {
 			const placeholder = primary ? "下载模板时生成链接" : "请先添加主图";
 			input = `<input ${attrs} readonly value="${this.esc(value)}" placeholder="${placeholder}" title="${this.esc(value || placeholder)}">`;
+		} else if (preview) {
+			input = `<input ${attrs} ${readonly} value="${this.esc(value)}" inputmode="url" maxlength="32767">`;
 		} else if (choices.length && !field.multiple) {
 			const options = choices.map(option =>
 				`<option value="${this.esc(option)}"${value === option ? " selected" : ""}>${this.esc(option)}</option>`).join("");
@@ -758,7 +819,7 @@ class OzonProductCaptureWorkspace {
 			input = `<input ${attrs} ${readonly} value="${this.esc(value)}" ${cnyPrice ? 'data-ozon-price-calculator aria-haspopup="dialog"' : ""}
 				${number ? `type="number" step="${field.kind === "integer" ? 1 : "any"}"` : 'maxlength="32767"'}>`;
 		}
-		const addOption = editable && choices.length
+		const addOption = editable && choices.length && !preview
 			? `<button type="button" class="btn btn-default btn-sm" data-template-options="${id}" aria-haspopup="dialog">${field.multiple ? "添加选项" : "搜索选项"}</button>`
 			: "";
 		const sync = editable && this.data.skus.length > 1;
@@ -767,10 +828,14 @@ class OzonProductCaptureWorkspace {
 			field.media_role === "rich" ? "下载时把详情图按顺序追加到此 JSON" : "";
 		const hint = [sync && "点击将此字段同步到其他 SKU", sourceHint, mediaHint, field.hint,
 			translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
+		const captionAttrs = `id="${captionId}" data-field-hint="${this.esc(field.hint)}" title="${this.esc(hint)}"`;
+		const heading = sync
+			? `<button type="button" ${captionAttrs} data-sync-sku-field="${id}">${this.esc(caption)}</button>`
+			: `<label for="${id}" ${captionAttrs}>${this.esc(caption)}</label>`;
 		return `<div class="ozon-capture-template-field" data-sku-field-zone="${zone}" style="grid-row:${row};grid-column:${column} / span ${span}">
-			<label for="${id}" data-field-hint="${this.esc(field.hint)}"
-				${sync ? 'data-sync-sku-field role="button" tabindex="0"' : ""} title="${this.esc(hint)}">${this.esc(caption)}
-				${field.required ? '<span class="text-danger" title="必填">*</span>' : ""}</label>
+			<div class="ozon-capture-template-caption">${heading}${field.required ? '<span class="text-danger" title="必填">*</span>' : ""}
+				${preview ? `<button type="button" data-preview-sku-media="${id}" data-media-kind="${preview}"
+					aria-label="预览${this.esc(caption)}" aria-haspopup="dialog">预览</button>` : ""}</div>
 			<div class="ozon-capture-template-input${addOption ? " has-options" : ""}">${input}${addOption}</div>
 		</div>`;
 	}
@@ -841,11 +906,11 @@ class OzonProductCaptureWorkspace {
 		const group = input.form?.dataset.skuForm;
 		const key = input.dataset.templateKey;
 		if (!group || !key || input.readOnly || input.disabled) return;
-		const label = input.labels?.[0];
+		const caption = document.getElementById(`${input.id}-caption`);
 		const sku = this.data?.skus.find(row => row.group === group);
 		const translation = sku?.template_values?.[key] === input.value ? sku.ai_translations?.[key] : "";
-		if (label) label.title = [label.hasAttribute("data-sync-sku-field") && "点击将此字段同步到其他 SKU",
-			label.dataset.fieldHint, translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
+		if (caption) caption.title = [caption.hasAttribute("data-sync-sku-field") && "点击将此字段同步到其他 SKU",
+			caption.dataset.fieldHint, translation && `中文对照\n${translation}`].filter(Boolean).join("\n\n");
 		if (!this.skuDrafts.has(group)) this.skuDrafts.set(group, new Map());
 		this.skuDrafts.get(group).set(key, input.value);
 		for (const field of this.data?.template?.fields || []) {
