@@ -8,6 +8,7 @@ class OzonProductCaptureWorkspace {
 	constructor(page) {
 		this.api = "fengjing_app.fengjing_business.doctype.ozon_product_capture.ozon_product_capture.";
 		this.redrawApi = this.api.replace(/ozon_product_capture\.$/, "ozon_image_redraw.");
+		this.tasksApi = "fengjing_app.fengjing_business.doctype.ozon_capture_ai_task.ozon_capture_ai_task.";
 		this.categoryApi = this.api.replace(/ozon_product_capture\.$/, "ozon_capture_category.");
 		this.productAiApi = this.api.replace(/ozon_product_capture\.$/, "ozon_product_ai.");
 		this.root = $("<div class='ozon-capture'></div>").appendTo(page.main);
@@ -18,12 +19,18 @@ class OzonProductCaptureWorkspace {
 		this.skuDrafts = new Map();
 		this.skuGallerySelection = { main: new Map(), detail: new Map() };
 		this.productAiJobs = new Map();
+		this.captureTasks = [];
+		this.taskPage = 1;
+		this.taskRequest = 0;
 		this.root.html(`
 			<aside class="ozon-capture-list">
 				<select data-ozon-store class="form-control" aria-label="Ozon 店铺" disabled>
 					<option value="">正在读取 Ozon 店铺…</option>
 				</select>
-				<input type="search" data-search class="form-control" placeholder="搜索标题或来源商品编号" aria-label="搜索采集记录">
+				<input type="search" data-search class="form-control" placeholder="标题、SKU、货号、型号或俄语品名" aria-label="搜索商品标题、SKU 名称、货号、型号名称或俄语商品名称">
+				<button type="button" class="btn btn-default btn-sm ozon-capture-task-button" data-open-tasks aria-pressed="false">
+					任务栏 <span data-active-task-count hidden></span>
+				</button>
 				<div data-records></div>
 				<nav data-pages aria-label="采集记录分页"></nav>
 			</aside>
@@ -58,6 +65,12 @@ class OzonProductCaptureWorkspace {
 			const name = event.currentTarget.dataset.capture;
 			if (name !== this.selected) void this.loadRecord(name);
 		});
+		this.root.on("click", "[data-open-tasks]", () => void this.openTasks());
+		this.root.on("click", "[data-task-page]", event => {
+			this.taskPage = Number(event.currentTarget.dataset.taskPage);
+			void this.refreshTasks();
+		});
+		this.root.on("click", "[data-refresh-tasks]", () => void this.refreshTasks());
 		this.root.on("keydown", "[data-product-title]", event => {
 			if (event.key !== "Enter" || event.originalEvent?.isComposing) return;
 			event.preventDefault();
@@ -143,6 +156,7 @@ class OzonProductCaptureWorkspace {
 			void this.loadStores();
 			void this.loadProductAiModels();
 			void this.loadList();
+			void this.refreshTasks();
 			if (this.selected && !this.dirty && !this.skuDrafts.size && !this.working) void this.loadRecord(this.selected);
 		}, "refresh");
 		frappe.realtime.on("fengjing_ozon_product_capture", ({ name }) => {
@@ -252,7 +266,8 @@ class OzonProductCaptureWorkspace {
 			this.root.find("[data-pages]").html(`
 				${result.page > 1 ? `<button type="button" class="btn btn-default btn-xs" data-page="${result.page - 1}">上一页</button>` : ""}
 				${result.more ? `<button type="button" class="btn btn-default btn-xs" data-page="${result.page + 1}">下一页</button>` : ""}`);
-			if (!this.selected && !this.working && result.rows.length) void this.loadRecord(result.rows[0].name);
+			if (!this.selected && !this.tasksOpen && !this.working && result.rows.length) void this.loadRecord(result.rows[0].name);
+			else if (!this.taskTimer) void this.refreshTasks();
 		} catch {
 			if (request === this.listRequest) this.root.find("[data-records]").text("读取采集列表失败，请刷新。");
 		}
@@ -269,11 +284,15 @@ class OzonProductCaptureWorkspace {
 		}
 		const request = ++this.detailRequest;
 		if (name !== this.selected) {
+			this.captureTasks = [];
+			this.taskRecordNeedsReload = false;
 			this.skuDrafts.clear();
 			this.skuGallerySelection.main.clear();
 			this.skuGallerySelection.detail.clear();
 		}
 		this.selected = name;
+		this.tasksOpen = false;
+		this.root.find("[data-open-tasks]").attr("aria-pressed", "false");
 		this.dirty = false;
 		this.data = null;
 		this.root.find("[data-capture]").each((_, item) =>
@@ -285,6 +304,7 @@ class OzonProductCaptureWorkspace {
 			if (request !== this.detailRequest) return;
 			this.data = data;
 			this.renderRecord();
+			void this.refreshTasks();
 		} catch {
 			if (request === this.detailRequest) {
 				this.selected = "";
@@ -292,6 +312,105 @@ class OzonProductCaptureWorkspace {
 				detail.text("读取采集记录失败，请重新选择。");
 			}
 		}
+	}
+
+	async openTasks(discard = false) {
+		await this.titleSave;
+		await this.skuSave;
+		if (this.working) return;
+		if (!discard && this.skuDrafts.size) await this.flushSkuEdits();
+		if (!discard && (this.dirty || this.skuDrafts.size)) {
+			frappe.confirm("放弃尚未保存的草稿修改？", () => void this.openTasks(true));
+			return;
+		}
+		this.detailRequest++;
+		this.selected = "";
+		this.data = null;
+		this.dirty = false;
+		this.skuDrafts.clear();
+		this.captureTasks = [];
+		this.taskRecordNeedsReload = false;
+		this.tasksOpen = true;
+		this.renderedTaskList = "";
+		this.imageHoverPreview?.hide();
+		this.root.find("[data-records] [data-capture]").attr("aria-pressed", "false");
+		this.root.find("[data-open-tasks]").attr("aria-pressed", "true");
+		this.root.find("[data-detail]").html(`
+			<article class="ozon-capture-card">
+				<header class="ozon-task-header"><h4>任务栏</h4>
+					<button type="button" class="btn btn-default btn-sm" data-refresh-tasks>刷新</button>
+				</header>
+				<div data-task-list>正在读取任务…</div>
+			</article>`);
+		void this.refreshTasks();
+	}
+
+	async refreshTasks() {
+		clearTimeout(this.taskTimer);
+		this.taskTimer = null;
+		const request = ++this.taskRequest;
+		const capture = this.selected;
+		let poll = this.tasksOpen || this.captureTasks.some(task => this.taskIsActive(task));
+		try {
+			const result = await frappe.xcall(this.tasksApi + "list_ozon_ai_tasks", {
+				page: this.taskPage, capture,
+			}, "GET");
+			if (request !== this.taskRequest || this.selected !== capture) return;
+			const badge = this.root.find("[data-active-task-count]").prop("hidden", !result.active);
+			badge.text(result.active || "");
+			poll ||= Boolean(result.active);
+			const previous = new Set(this.captureTasks.filter(task => this.taskIsActive(task)).map(task => task.name));
+			this.captureTasks = result.capture_tasks || [];
+			this.taskRecordNeedsReload ||= this.captureTasks.some(task => previous.has(task.name) && !this.taskIsActive(task));
+			this.renderProductAiProgress();
+			if (this.tasksOpen) this.renderTasks(result);
+			this.reloadFinishedTaskRecord();
+		} catch {
+			if (request === this.taskRequest && this.tasksOpen) {
+				this.renderedTaskList = "";
+				this.root.find("[data-task-list]").text("任务读取失败，请刷新。");
+			}
+		} finally {
+			if (request === this.taskRequest && this.root.is(":visible") && poll) {
+				this.taskTimer = setTimeout(() => void this.refreshTasks(), 4000);
+			}
+		}
+	}
+
+	taskIsActive(task) {
+		return task?.status === "queued" || task?.status === "running";
+	}
+
+	reloadFinishedTaskRecord() {
+		if (!this.taskRecordNeedsReload || !this.data || this.working || this.dirty || this.skuDrafts.size ||
+			this.openingPictureEditor || this.root.find("dialog[open]").length) return;
+		this.taskRecordNeedsReload = false;
+		void this.loadRecord(this.selected);
+	}
+
+	renderTasks({ rows, page, more }) {
+		const snapshot = JSON.stringify([rows, page, more]);
+		if (snapshot === this.renderedTaskList) return;
+		this.renderedTaskList = snapshot;
+		const labels = { queued: "排队中", running: "进行中", ready: "已完成", partial: "部分完成", failed: "失败" };
+		this.root.find("[data-task-list]").html(rows.length ? `
+			<div class="ozon-task-table-wrap"><table class="table ozon-task-table">
+				<thead><tr><th scope="col">商品</th><th scope="col">任务</th><th scope="col">状态</th>
+					<th scope="col">进度</th><th scope="col">提交时间</th></tr></thead>
+				<tbody>${rows.map(task => `
+					<tr>
+						<td><button type="button" class="btn btn-link btn-sm" data-capture="${this.esc(task.capture)}">${this.esc(task.product_title || task.capture)}</button></td>
+						<td>${task.task_type === "redraw" ? "AI 绘图" : "商品 AI"}${task.preset_name ? `<small class="text-muted">${this.esc(task.preset_name)}</small>` : ""}</td>
+						<td><span class="ozon-task-state" data-task-state="${this.esc(task.status)}">${this.esc(labels[task.status] || task.status)}</span></td>
+						<td>${task.task_type === "redraw" ? `<strong>${Number(task.succeeded || 0) + Number(task.failed_count || 0)} / ${Number(task.total || 0)} 张</strong><br>` : ""}
+							${this.esc(task.message)}</td>
+						<td>${this.esc(frappe.datetime?.str_to_user?.(task.creation) || task.creation)}</td>
+					</tr>`).join("")}</tbody>
+			</table></div>
+			<nav class="ozon-task-pages" aria-label="任务分页">
+				${page > 1 ? `<button type="button" class="btn btn-default btn-xs" data-task-page="${page - 1}">上一页</button>` : ""}
+				${more ? `<button type="button" class="btn btn-default btn-xs" data-task-page="${page + 1}">下一页</button>` : ""}
+			</nav>` : '<p class="text-muted">暂无任务。</p>');
 	}
 
 	gallery(files = [], group = "") {
@@ -341,12 +460,17 @@ class OzonProductCaptureWorkspace {
 	renderRecord() {
 		this.imageHoverPreview?.hide();
 		const { record, images, can_edit, can_delete, template } = this.data;
+		const sourceUrl = (record.source_url || "").trim();
+		const originalLink = /^https?:\/\//i.test(sourceUrl) && URL.canParse(sourceUrl)
+			? `<a class="btn btn-default btn-sm" data-original-link href="${this.esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">原始链接</a>`
+			: '<button type="button" class="btn btn-default btn-sm" data-original-link title="暂无原始链接" disabled>原始链接</button>';
 		const skuScroll = this.root.find("[data-sku-scroll]").scrollLeft();
 		const title = this.dirty ? this.root.find("[data-product-title]").val() : record.product_title;
 		this.root.find("[data-detail]").html(`
 			<article class="ozon-capture-card">
 				<header class="ozon-capture-heading">
 					<div class="ozon-capture-actions">
+						${originalLink}
 						${can_delete ? '<button type="button" class="btn btn-default btn-sm" data-remove>移除草稿</button>' : ""}
 						${can_edit ? `<button type="button" class="btn btn-default btn-sm" data-select-template>Ozon 模板</button>
 							<input type="file" accept=".xlsx" data-template-file hidden>` : ""}
@@ -464,14 +588,18 @@ class OzonProductCaptureWorkspace {
 	}
 
 	renderProductAiProgress() {
-		const job = this.productAiJobs.get(this.data?.record.name);
+		const name = this.data?.record.name;
+		const submission = this.productAiJobs.get(name);
+		const latest = this.captureTasks.find(task => task.capture === name && task.task_type === "product_ai");
+		const job = submission?.running || !this.taskIsActive(latest) ? submission || latest : latest;
 		this.root.find("[data-product-ai-progress]").text(job?.message || "");
-		this.root.find("[data-product-ai]").prop("disabled", Boolean(job?.running) || !this.data?.can_edit);
+		this.root.find("[data-product-ai]").prop("disabled", this.taskIsActive(job) || Boolean(job?.running) || !this.data?.can_edit);
 	}
 
 	async runProductAi() {
 		const current = this.data;
-		if (!current?.can_edit || this.productAiJobs.get(current.record.name)?.running) return;
+		if (!current?.can_edit || this.productAiJobs.get(current.record.name)?.running ||
+			this.captureTasks.some(task => task.capture === current.record.name && task.task_type === "product_ai" && this.taskIsActive(task))) return;
 		const { record } = current;
 		const model = this.root.find("[data-product-ai-model]").val();
 		const job = { running: Boolean(model), message: model ? "正在准备商品和 SKU…" : "请先选择商品 AI 模型。" };
@@ -489,30 +617,12 @@ class OzonProductCaptureWorkspace {
 				name: record.name, modified: record.modified, model,
 			});
 			if (!task) throw new Error("无法加入商品 AI 队列。");
-			const query = new URLSearchParams({ name: record.name, task });
-			const endpoint = "/api/method/" + this.productAiApi + "ozon_product_ai_status?" + query;
-			const deadline = Date.now() + 40 * 60 * 1000;
-			while (Date.now() < deadline) {
-				await new Promise(resolve => setTimeout(resolve, 2500));
-				const poll = await fetch(endpoint, { cache: "no-store", signal: AbortSignal.timeout(15000) }).catch(() => null);
-				if (poll?.status === 401 || poll?.status === 403) throw new Error("请重新登录后查看商品 AI 结果。");
-				if (!poll?.ok) continue;
-				const { message: state } = await poll.json();
-				if (!state) continue;
-				job.message = state.message;
-				this.renderProductAiProgress();
-				if (state.status === "failed") return;
-				if (state.status !== "ready") continue;
-				if (this.data?.record.name === record.name && !this.dirty && !this.skuDrafts.size && !this.working) {
-					const updated = await frappe.xcall(this.api + "get_ozon_capture", { name: record.name }, "GET");
-					if (this.data?.record.name === record.name && !this.dirty && !this.skuDrafts.size && !this.working) {
-						this.data = updated;
-						this.renderRecord();
-					}
-				}
-				return;
+			this.productAiJobs.delete(record.name);
+			if (this.selected === record.name) {
+				this.captureTasks.unshift({ name: task, capture: record.name, task_type: "product_ai", status: "queued",
+					message: "商品 AI 已加入任务栏。"});
 			}
-			throw new Error("等待商品 AI 结果超时，请刷新查看。");
+			void this.refreshTasks();
 		} catch (error) {
 			job.message = this.errorText(error, "商品 AI 处理失败，请重试。");
 		} finally {
@@ -932,7 +1042,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=21");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=23");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();
@@ -956,13 +1066,16 @@ class OzonProductCaptureWorkspace {
 				referenceImages: preset => (current.images[`redraw_ref_${preset}`] || []),
 				canCropDetails: Boolean(current.record.upload_complete),
 				loadOptions: () => frappe.xcall(this.redrawApi + "ozon_redraw_options", {}, "GET"),
-				redraw: (jobs, options) => this.redrawImages(current, jobs, options),
+				redraw: (jobs, options) => this.queueRedraw(current, jobs, options),
 				editRedraw: (action, parameters, files) => this.editRedrawGallery(current, action, parameters, files),
 				addToSku: (group, resultIds) => this.updateSkuGallery(current, { group, action: "add_redraw_results", sources: resultIds }),
 				addToAllSkus: (gallery, resultIds) => this.addRedrawToAllSkus(current, gallery, resultIds),
 				save: (file, blob) => this.saveEditedImage(current, details(file), blob),
 				saveDetails: (sources, files) => this.saveDetailCrop(current, sources, files),
-				onClose: () => this.root.find(`[data-image-editor="${group}"][data-image-slot="${slot}"]`)[0]?.focus({ preventScroll: true }),
+				onClose: () => {
+					this.root.find(`[data-image-editor="${group}"][data-image-slot="${slot}"]`)[0]?.focus({ preventScroll: true });
+					this.reloadFinishedTaskRecord();
+				},
 			});
 		} catch (error) {
 			frappe.msgprint(this.errorText(error, "图片编辑器加载失败，请刷新后重试。"));
@@ -971,47 +1084,20 @@ class OzonProductCaptureWorkspace {
 		}
 	}
 
-	async redrawImages(current, jobs, options) {
-		const { name, modified } = current.record;
-		const { tasks } = await frappe.xcall(this.redrawApi + "start_ozon_redraw_batch", {
-			...options, name, modified,
-			jobs: JSON.stringify(jobs.map(({ file, references }) => ({
-				group: file.group, slot: file.slot, source: file.name, references,
+	async queueRedraw(current, jobs, options) {
+		const { name } = current.record;
+		const { task } = await frappe.xcall(this.redrawApi + "queue_ozon_redraw", {
+			...options, name,
+			jobs: JSON.stringify(jobs.map(({ file, references, prompt, promptName, keepOriginal, count }) => ({
+				group: file.group, slot: file.slot, source: file.name, references, prompt, prompt_name: promptName,
+				keep_original: keepOriginal, count,
 			}))),
 		});
-		if (tasks?.length !== jobs.length) throw new Error("无法启动重绘。");
-		return Promise.allSettled(tasks.map(async task => {
-			const { result, modified } = await this.waitForRedraw(name, task);
-			if (modified > String(current.record.modified)) current.record.modified = modified;
-			current.redraw_results = [...(current.redraw_results || []).filter(row => row.id !== result.id), result];
-			return result;
-		}));
-	}
-
-	async waitForRedraw(name, task) {
-		const endpoint = "/api/method/" + this.redrawApi;
-		const query = "?" + new URLSearchParams({ task, name });
-		const deadline = Date.now() + 1160000;
-		let denied = 0;
-		while (Date.now() < deadline) {
-			await new Promise(resolve => setTimeout(resolve, 2000));
-			const poll = await fetch(endpoint + "ozon_redraw_status" + query, {
-				cache: "no-store", signal: AbortSignal.timeout(15000),
-			}).catch(() => null);
-			if (poll?.status === 401 || poll?.status === 403) {
-				if (++denied >= 3) throw new Error("暂时无法查询重绘结果，请重新打开商品查看已保存的图片。");
-				continue;
-			}
-			if (!poll?.ok) continue;
-			denied = 0;
-			const { message } = await poll.json().catch(() => ({}));
-			if (message?.status === "failed") throw new Error([message.error, message.warning].filter(Boolean).join(" ") || "重绘失败。");
-			if (message?.status !== "ready") continue;
-			if (message.warning) frappe.show_alert({ message: message.warning, indicator: "orange" });
-			if (message.result && message.modified) return message;
-			throw new Error("无法读取已保存的重绘结果，请重新打开。");
+		if (!task) throw new Error("无法提交绘图任务。");
+		if (this.selected === name) {
+			this.captureTasks.unshift({ name: task, capture: name, task_type: "redraw", status: "queued" });
 		}
-		throw new Error("等待重绘结果超时。");
+		void this.refreshTasks();
 	}
 
 	async editRedrawGallery(current, action, parameters, files = []) {

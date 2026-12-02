@@ -17,6 +17,7 @@ from frappe.utils.background_jobs import is_job_enqueued
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
+from ...capture_search import json_object, object_rows, search_pattern, search_text, variant_search_values
 from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
 	DEFAULT_WORKBENCH,
@@ -69,6 +70,11 @@ class FengjingProductCapture(Document):
 			frappe.throw("SEO 页面标题最多 70 字符，元描述最多 160 字符。")
 		if len(self.seo_title_zh or "") > 70 or len(self.seo_description_zh or "") > 160:
 			frappe.throw("SEO 中文页面标题最多 70 字符，中文元描述最多 160 字符。")
+		if self.is_new() or not self.capture_search_text or any(self.has_value_changed(field) for field in (
+			"source_title", "source_title_zh", "source_product_id", "publish_title", "publish_sku",
+			"market", "product_category", "sku_rows", "raw_json", "capture_search_text",
+		)):
+			self.capture_search_text = b2b_capture_search_text(self)
 
 	def on_trash(self):
 		if not capture_can_delete(self):
@@ -183,6 +189,20 @@ def manual_sku_rows(doc):
 	if doc.platform != MANUAL_PLATFORM or not doc.sku_rows:
 		return None
 	return [{**row, **_fixed_sku_fields(row["id"], row)} for row in frappe.parse_json(doc.sku_rows)]
+
+
+def b2b_capture_search_text(doc):
+	source = json_object(doc.raw_json)
+	try:
+		saved_skus = object_rows(json.loads(doc.sku_rows or "[]"))
+	except (TypeError, ValueError):
+		saved_skus = []
+	manual_codes = (_fixed_sku_fields(row["id"], row)["sku"] for row in saved_skus if isinstance(row.get("id"), str))
+	return search_text((
+		doc.source_title, doc.source_title_zh, doc.source_product_id, doc.publish_title, doc.publish_sku,
+		doc.market, doc.product_category, source.get("title"),
+		*variant_search_values(source.get("skus")), *variant_search_values(saved_skus), *manual_codes,
+	))
 
 
 def _sku_rows(rows, doc):
@@ -883,14 +903,13 @@ def discard_workbench_draft(name, modified):
 
 
 @frappe.whitelist(methods=["GET"])
-def list_captures(search=None, platform=None, page=1):
-	filters = {"workbench_draft": 0}
+def list_captures(search=None, platform=None, page=1, include_drafts=0):
+	needle = _text(search, 100)
+	search_drafts = bool(needle and cint(include_drafts))
+	filters = {} if search_drafts else {"workbench_draft": 0}
 	if platform:
 		filters["platform"] = platform
-	needle = _text(search, 100)
-	or_filters = [[field, "like", f"%{needle}%"] for field in (
-		"source_title", "source_title_zh", "source_product_id", "market", "product_category",
-	)] if needle else None
+	or_filters = [["capture_search_text", "like", search_pattern(needle)]] if needle else None
 	if CHINESE.search(needle):
 		category_ids = search_category_ids(needle)
 		if category_ids:
@@ -899,10 +918,13 @@ def list_captures(search=None, platform=None, page=1):
 	rows = frappe.get_list(
 		DOCTYPE, fields=["name", "source_title", "source_title_zh", "platform", "market", "source_product_id", "product_category",
 			"shopify_category_id", "captured_at", "push_status", "push_requested_at", "push_task", "shopify_state", "image_groups",
-			"upload_complete"],
+			"upload_complete", "workbench_draft"],
 		filters=filters, or_filters=or_filters, limit_start=(page - 1) * 30, limit_page_length=31,
-		order_by="creation desc, name desc",
+		order_by="creation desc, name desc", run=not search_drafts,
 	)
+	if search_drafts:
+		capture = frappe.qb.DocType(DOCTYPE)
+		rows = rows.where((capture.workbench_draft == 0) | (capture.owner == frappe.session.user)).run(as_dict=True)
 	page_rows = rows[:30]
 	first_images, files = {}, {}
 	if page_rows:

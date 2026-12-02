@@ -2,7 +2,8 @@ import base64
 import io
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from math import ceil
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -17,11 +18,13 @@ from ..fengjing___product_corresponding_platform___configuration.fengjing___prod
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
 	get_ozon_image_settings, validate_ozon_redraw_size,
 )
+from ..ozon_capture_ai_task.ozon_capture_ai_task import create_task, enqueue_task, start_task, update_task
 from .ozon_ai_temp_assets import (
 	OzonTemporaryImage, ShopifyTemporaryImageError, cleanup_temporary_images, shopify_domain, shopify_temporary_stores,
 )
 from .ozon_product_capture import (
 	DOCTYPE, _capture, _check_modified, _editable_image, _image_files, _redraw_preset, _redraw_sku_groups, _save_redraw_result,
+	save_ozon_task_original,
 )
 
 
@@ -29,6 +32,7 @@ REDRAW_TTL = 1800
 REDRAW_TIMEOUT = 540
 QUEUE_TIMEOUT = 600
 REDRAW_PARALLEL = 3
+MAX_TASK_IMAGES = 300
 IMAGE_MODEL = re.compile(r"gpt-image-(?:1|2)(?:[.-][a-z0-9.-]+)?")
 RESULT_HOST = "download.xmimage2.cc.cd"
 IMAGE_MIME = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "GIF": "image/gif"}
@@ -105,10 +109,15 @@ def _redraw_sources(doc, preset, group, slot, source, references=None):
 	}
 
 
-def _redraw_options(model, shop, prompt, width, height):
+def _redraw_prompt(prompt):
 	prompt = str(prompt or "").strip()
 	if not prompt or len(prompt) > 24000:
 		frappe.throw("请填写绘图提示词，最多 24000 字。")
+	return prompt
+
+
+def _redraw_options(model, shop, prompt, width, height):
+	prompt = _redraw_prompt(prompt)
 	if not all(re.fullmatch(r"[0-9]{1,4}", str(value)) for value in (width, height)):
 		frappe.throw("请填写有效的生成尺寸。")
 	width, height = int(width), int(height)
@@ -155,13 +164,97 @@ def start_ozon_redraw_batch(name, modified, preset, model, shop, prompt, width, 
 		frappe.throw(f"每批可以同时处理 1 至 {REDRAW_PARALLEL} 张重绘图。")
 	options = _redraw_options(model, shop, prompt, width, height)
 	batch = [
-		{"task": uuid4().hex, **_redraw_sources(doc, preset, job.get("group"), job.get("slot"), job.get("source"),
-			job.get("references"))}
+		{
+			"task": uuid4().hex,
+			**_redraw_sources(doc, preset, job.get("group"), job.get("slot"), job.get("source"), job.get("references")),
+			"prompt": _redraw_prompt(job.get("prompt", options["prompt"])),
+			"prompt_name": str(job.get("prompt_name") or "").strip()[:160],
+		}
 		for job in jobs
 	]
 	tasks = [job["task"] for job in batch]
 	_enqueue_redraw(run_ozon_redraw_batch, tasks, name=name, preset=preset, options=options, jobs=batch)
 	return {"tasks": tasks}
+
+
+@frappe.whitelist(methods=["POST"])
+def queue_ozon_redraw(name, preset, jobs, model=None, shop=None, prompt=None, width=None, height=None):
+	doc = _capture(name, "write")
+	preset = _redraw_preset(preset)
+	jobs = frappe.parse_json(jobs)
+	if not isinstance(jobs, list) or not jobs or any(not isinstance(job, dict) for job in jobs):
+		frappe.throw("请选择要处理的图片。")
+	counts = [job.get("count", 1) for job in jobs]
+	if any(type(count) is not int or count < 1 for count in counts) or sum(counts) > MAX_TASK_IMAGES:
+		frappe.throw(f"每个任务可以处理 1 至 {MAX_TASK_IMAGES} 张图片。")
+	options = _redraw_options(model, shop, prompt, width, height) if any(not job.get("keep_original") for job in jobs) else {}
+	operations = []
+	for job, count in zip(jobs, counts, strict=True):
+		group, slot, source = job.get("group"), job.get("slot"), job.get("source")
+		if job.get("keep_original"):
+			_redraw_sources(doc, preset, group, slot, source)
+			if count != 1:
+				frappe.throw("每张原图只保留一次。")
+			operations.append({"group": group, "slot": slot, "source": source, "keep_original": True})
+			continue
+		sources = _redraw_sources(doc, preset, group, slot, source, job.get("references"))
+		instructions = _redraw_prompt(job.get("prompt", options["prompt"]))
+		prompt_name = str(job.get("prompt_name") or "").strip()[:160]
+		for _ in range(count):
+			operations.append({**sources, "prompt": instructions, "prompt_name": prompt_name})
+	task = create_task(doc, "redraw", "AI 绘图已加入队列。", total=len(operations), preset_name=preset["preset_name"])
+	timeout = REDRAW_TIMEOUT * ceil(len(operations) / REDRAW_PARALLEL) + 60
+	enqueue_task(task, run_ozon_capture_redraw_task, timeout, name=name, preset=preset, options=options, operations=operations)
+	return {"task": task}
+
+
+def run_ozon_capture_redraw_task(task, name, preset, options, operations):
+	if not start_task(task, "正在处理图片…"):
+		return
+	site, sites_path, user = frappe.local.site, frappe.local.sites_path, frappe.session.user
+
+	def process(operation):
+		try:
+			frappe.init(site=site, sites_path=sites_path)
+			frappe.connect()
+			frappe.set_user(user)
+			if operation.get("keep_original"):
+				save_ozon_task_original(name, preset, operation["group"], operation["slot"], operation["source"])
+				frappe.db.commit()
+				return {"status": "ready"}
+			image_task = uuid4().hex
+			return run_ozon_redraw(task=image_task, name=name, preset=preset, managed=True, **{**options, **operation})
+		except (frappe.ValidationError, frappe.PermissionError) as error:
+			frappe.db.rollback()
+			return {"status": "failed", "error": str(error)}
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(title="Ozon AI 绘图任务失败")
+			return {"status": "failed", "error": "图片处理失败，请查看错误日志。"}
+		finally:
+			frappe.destroy()
+
+	total = len(operations)
+	succeeded = failed = kept = 0
+	error = warning = ""
+	with ThreadPoolExecutor(max_workers=REDRAW_PARALLEL) as pool:
+		futures = {pool.submit(process, operation): operation for operation in operations}
+		for future in as_completed(futures):
+			result = future.result()
+			if result["status"] == "ready":
+				succeeded += 1
+				kept += bool(futures[future].get("keep_original"))
+			else:
+				failed += 1
+				error = error or result.get("error") or "图片处理失败。"
+			warning = warning or result.get("warning") or ""
+			update_task(task, succeeded=succeeded, failed_count=failed, message=f"已处理 {succeeded + failed}/{total} 张。")
+	message = f"重绘 {succeeded - kept} 张，保留原图 {kept} 张。"
+	if failed:
+		message += f"失败 {failed} 张。{error}"
+	if warning:
+		message += " " + warning
+	update_task(task, status=("partial" if succeeded else "failed") if failed else "ready", message=message)
 
 
 def _owned_state(task):
@@ -234,7 +327,7 @@ def run_ozon_redraw_batch(name, preset, options, jobs):
 			frappe.init(site=site, sites_path=sites_path)
 			frappe.connect()
 			frappe.set_user(user)
-			run_ozon_redraw(name=name, preset=preset, **options, **job)
+			run_ozon_redraw(name=name, preset=preset, **{**options, **job})
 		finally:
 			frappe.destroy()
 
@@ -244,16 +337,17 @@ def run_ozon_redraw_batch(name, preset, options, jobs):
 
 
 def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height, preset=None, group=None, slot=None,
-	reference_names=None, reference_groups=None):
-	state = _read(task, "state")
-	if not state:
+	reference_names=None, reference_groups=None, prompt_name=None, managed=False):
+	state = None if managed else _read(task, "state")
+	if not managed and not state:
 		return
 	final = {"status": "failed", "error": "重绘失败，请检查模型配置后重试。"}
 	warning = None
 	try:
-		if time.time() - state["at"] > QUEUE_TIMEOUT:
+		if state and time.time() - state["at"] > QUEUE_TIMEOUT:
 			raise OzonRedrawError("重绘任务排队超时，请重试。")
-		_write(task, "state", {**state, "status": "running", "at": time.time()})
+		if state:
+			_write(task, "state", {**state, "status": "running", "at": time.time()})
 		source_names = reference_names if reference_names is not None else [source]
 		attachments = _image_files({"attached_to_name": name, "name": ["in", source_names]})
 		if {file.name for file in attachments} != set(source_names):
@@ -289,7 +383,7 @@ def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height,
 			raise OzonRedrawError("重绘结果超过文件大小限制。")
 		if preset:
 			stored = _save_redraw_result(name, task, preset, group, slot, source, buffer.getvalue(),
-				combined=reference_names is not None, reference_groups=reference_groups)
+				combined=reference_names is not None, reference_groups=reference_groups, prompt_name=prompt_name)
 			frappe.db.commit()
 			final = {"status": "ready", **stored}
 		else:
@@ -301,4 +395,6 @@ def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height,
 	except (requests.RequestException, ValueError, OSError, KeyError):
 		frappe.db.rollback()
 	finally:
-		_write(task, "state", {**state, **final, "warning": warning})
+		if state:
+			_write(task, "state", {**state, **final, "warning": warning})
+	return {**final, "warning": warning}

@@ -1,0 +1,23 @@
+{
+ "doctype": "DocType",
+ "name": "Ozon Capture AI Task",
+ "module": "Fengjing Business",
+ "engine": "InnoDB",
+ "autoname": "hash",
+ "title_field": "product_title",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "permissions": [],
+ "field_order": ["capture", "product_title", "task_type", "preset_name", "status", "message", "total", "succeeded", "failed_count"],
+ "fields": [
+  {"fieldname": "capture", "label": "商品采集编号", "fieldtype": "Data", "reqd": 1, "search_index": 1},
+  {"fieldname": "product_title", "label": "商品标题", "fieldtype": "Data"},
+  {"fieldname": "task_type", "label": "任务类型", "fieldtype": "Select", "options": "product_ai\nredraw", "reqd": 1},
+  {"fieldname": "preset_name", "label": "绘图预设", "fieldtype": "Data"},
+  {"fieldname": "status", "label": "状态", "fieldtype": "Select", "options": "queued\nrunning\nready\npartial\nfailed", "reqd": 1},
+  {"fieldname": "message", "label": "任务进度", "fieldtype": "Small Text"},
+  {"fieldname": "total", "label": "总数", "fieldtype": "Int"},
+  {"fieldname": "succeeded", "label": "处理成功", "fieldtype": "Int"},
+  {"fieldname": "failed_count", "label": "处理失败", "fieldtype": "Int"}
+ ]
+}

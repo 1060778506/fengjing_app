@@ -39,6 +39,18 @@ def _standard_field(fields, key, label):
 	)
 
 
+def ozon_template_media_role(field):
+	if field.get("sheet"):
+		return ""
+	key = field["key"]
+	label = field["label"].casefold()
+	if key == "picture" or label.startswith(("主图链接", "ссылка на главное фото", "main image link")):
+		return "primary"
+	if key == "attr_11254" or any(text in label for text in ("富内容", "rich-контент", "rich content")):
+		return "rich"
+	return ""
+
+
 def with_ozon_field_defaults(fields):
 	main_fields = [field for field in fields if not field.get("sheet")]
 	price = _standard_field(main_fields, "price", "最高价格")
@@ -50,6 +62,8 @@ def with_ozon_field_defaults(fields):
 			continue
 		if price and field is old_price:
 			field = {**field, "source_key": price["key"], "price_multiplier": 2}
+		if role := ozon_template_media_role(field):
+			field = {**field, "media_role": role}
 		options = field.get("options", [])
 		for key, label, defaults in OZON_FIELD_DEFAULTS:
 			if field["key"] == key or field["label"] == label:
@@ -58,6 +72,53 @@ def with_ozon_field_defaults(fields):
 				break
 		result.append(field)
 	return result
+
+
+def combine_ozon_rich_content(value, image_urls, sku_index, field_label):
+	raw = value.strip()
+	if raw:
+		if raw.startswith("```") and raw.endswith("```"):
+			raw = raw.removeprefix("```").removeprefix("json").removesuffix("```").strip()
+		try:
+			document = json.loads(raw)
+			if not isinstance(document, dict) or float(document.get("version", 0)) not in (0.2, 0.3):
+				raise ValueError
+			content = document["content"]
+			if not isinstance(content, list) or any(not isinstance(widget, dict) or not widget.get("widgetName") for widget in content):
+				raise ValueError
+		except (KeyError, TypeError, ValueError):
+			frappe.throw(f"第 {sku_index} 个 SKU 的「{field_label}」需要填写有效的 Ozon 富内容 JSON。")
+	else:
+		document = {"version": 0.3, "content": []}
+		content = document["content"]
+	for widget in content:
+		if widget["widgetName"] != "raTextBlock":
+			continue
+		for key, defaults in (
+			("title", {"size": "size5", "color": "color1"}),
+			("text", {"size": "size2", "color": "color1", "align": "left"}),
+		):
+			part = widget.get(key)
+			if isinstance(part, str):
+				paragraphs = [line.strip() for line in part.splitlines() if line.strip()]
+				if paragraphs:
+					widget[key] = {"content": paragraphs, **defaults}
+				else:
+					widget.pop(key)
+			elif isinstance(part, dict):
+				widget[key] = {**defaults, **part}
+		for key, default in (("theme", "default"), ("padding", "type2"), ("gapSize", "m")):
+			widget.setdefault(key, default)
+	existing_urls = {
+		block["img"].get(key) for widget in content if isinstance(widget.get("blocks"), list)
+		for block in widget["blocks"] if isinstance(block, dict) and isinstance(block.get("img"), dict)
+		for key in ("src", "srcMobile") if isinstance(block["img"].get(key), str)
+	}
+	for url in dict.fromkeys(image_urls):
+		if url not in existing_urls:
+			content.append({"widgetName": "raShowcase", "type": "billboard", "blocks": [{"img": {"src": url, "srcMobile": url}}]})
+	document["version"] = 0.3 if image_urls else float(document["version"])
+	return json.dumps(document, ensure_ascii=False, separators=(",", ":")) if content else ""
 
 
 def update_ozon_old_price(fields, values):

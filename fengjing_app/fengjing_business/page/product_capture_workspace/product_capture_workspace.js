@@ -65,7 +65,7 @@ class ProductCaptureWorkspace {
 			<div class="pcap-grid">
 				<aside class="pcap-list">
 					<select class="form-control pcap-store" data-store aria-label="Shopify 店铺"><option value="">选择 Shopify 店铺</option></select>
-					<input data-search type="search" aria-label="搜索商品" class="form-control pcap-search" placeholder="标题、类目或商品编号">
+					<input data-search type="search" aria-label="搜索商品标题、SKU 名称、货号或类目" class="form-control pcap-search" placeholder="标题、SKU 名称、货号或类目">
 					<form data-batch-create class="pcap-batch">
 						<div class="pcap-batch-dropzones">
 							<div class="pcap-drop" data-drop-images="batch">
@@ -960,7 +960,7 @@ class ProductCaptureWorkspace {
 		try {
 			const { message } = await frappe.call({
 				method: this.api + "list_captures", type: "GET",
-				args: { search: this.root.find("[data-search]").val(), page: this.page },
+				args: { search: this.root.find("[data-search]").val(), page: this.page, include_drafts: 1 },
 			});
 			if (request !== this.listRequest) return;
 			if (message.rows.some(row => ["排队中", "推送中"].includes(row.shopify_push_label))) {
@@ -973,7 +973,8 @@ class ProductCaptureWorkspace {
 				return;
 			}
 			this.root.find("[data-list]").html(message.rows.map(row => `
-				<button type="button" class="pcap-row" data-record="${this.esc(row.name)}" aria-pressed="${row.name === this.selected}">
+				<button type="button" class="pcap-row" data-record="${this.esc(row.name)}" aria-pressed="${row.name === this.selected ||
+					row.name === this.drafts.get(this.activeDraft)?.record?.name}">
 					<span class="pcap-row-thumb">${row.thumbnail?.startsWith("/private/files/")
 						? `<img src="${this.esc(row.thumbnail)}" loading="lazy" alt="">` : ""}</span>
 					<span class="pcap-row-text">
@@ -981,7 +982,8 @@ class ProductCaptureWorkspace {
 						<span class="pcap-row-meta">
 							<small>${row.platform === "manual" ? this.esc(row.product_category || "手工商品")
 								: [row.platform, row.market, row.source_product_id].map(value => this.esc(value)).join(" · ")}</small>
-							<small class="pcap-push-label" data-push-label="${this.esc(row.shopify_push_label)}">${this.esc(row.shopify_push_label)}</small>
+							${row.workbench_draft ? '<small class="text-muted">草稿</small>' :
+								`<small class="pcap-push-label" data-push-label="${this.esc(row.shopify_push_label)}">${this.esc(row.shopify_push_label)}</small>`}
 						</span>
 					</span>
 				</button>`
@@ -1015,6 +1017,14 @@ class ProductCaptureWorkspace {
 		try {
 			const { message } = await frappe.call({ method: this.api + "get_capture", type: "GET", args: { name } });
 			if (request !== this.detailRequest) return;
+			if (!keepSelection && message.record.workbench_draft) {
+				this.mergeWorkbenchCaptures([message]);
+				const draft = [...this.drafts.values()].find(row => row.record?.name === name);
+				if (!draft) throw new Error("未找到草稿商品组。");
+				this.showDrafts(draft.editor);
+				this.root.find("[data-record]").filter((_, row) => row.dataset.record === name).attr("aria-pressed", "true");
+				return;
+			}
 			if (keepSelection) this.patchStatus(message);
 			else {
 				this.data = message;
@@ -1038,16 +1048,22 @@ class ProductCaptureWorkspace {
 		</div>`;
 	}
 
+	originalLinkButton(value) {
+		const url = (value || "").trim();
+		return /^https?:\/\//i.test(url) && URL.canParse(url)
+			? `<a class="btn btn-default btn-sm" data-original-link href="${this.esc(url)}" target="_blank" rel="noopener noreferrer">原始链接</a>`
+			: '<button type="button" class="btn btn-default btn-sm" data-original-link title="暂无原始链接" disabled>原始链接</button>';
+	}
+
 	renderRecord() {
 		const { record, images } = this.data;
 		if (record.platform === "manual") return this.renderManual();
-		const source = record.source_url && /^https?:\/\//i.test(record.source_url)
-			? `<a href="${this.esc(record.source_url)}" target="_blank" rel="noopener noreferrer">打开原商品 ↗</a>` : "";
 		const sourcePrice = record.source_currency ? ` · ${this.esc(record.source_currency)} ${this.esc(record.source_price)}` : "";
 		this.root.find("[data-detail]").html(`
 			<header class="pcap-detail-head"><div><h3>${this.esc(record.source_title)}</h3>
 			<small>${this.esc(record.platform)} · ${this.esc(record.market)} · ${this.esc(record.source_product_id)}${sourcePrice}</small></div>
-			<div class="pcap-actions"><a href="/app/fengjing-product-capture/${encodeURIComponent(record.name)}">原始记录 ↗</a>
+			<div class="pcap-actions">${this.originalLinkButton(record.source_url)}
+				<a href="/app/fengjing-product-capture/${encodeURIComponent(record.name)}">原始记录 ↗</a>
 				<button type="button" class="btn btn-primary btn-sm" data-save-product disabled>保存商品</button>
 				<button type="button" class="btn btn-default btn-sm" data-push>推送到 Shopify</button>
 				<button type="button" class="btn btn-default btn-sm" data-delete-product hidden>删除商品</button>
@@ -1059,7 +1075,7 @@ class ProductCaptureWorkspace {
 								<img src="${this.esc(image.file_url)}" alt="采集图片 ${index + 1}" loading="lazy" data-preview></a>
 							<figcaption data-dimensions></figcaption>
 							<label><input type="checkbox" data-image value="${this.esc(image.name)}" ${index < 20 ? "checked" : ""}> 推送</label></figure>
-					`).join("") || '<div class="pcap-empty">这款商品暂无已上传图片。</div>'}</div>${source}
+					`).join("") || '<div class="pcap-empty">这款商品暂无已上传图片。</div>'}</div>
 				</section>
 				<form data-editor>
 					<fieldset>
@@ -1457,6 +1473,7 @@ class ProductCaptureWorkspace {
 		editor.html(`
 			<header class="pcap-detail-head pcap-manual-head">
 				<div class="pcap-actions">
+					${this.originalLinkButton(record.source_url)}
 					${id ? `<button type="button" class="btn btn-default btn-sm" data-discard-draft="${id}">移除草稿</button>`
 						: `<h3>${this.esc(record.source_title)}</h3>`}
 					<div class="pcap-product-tools">

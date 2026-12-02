@@ -11,9 +11,14 @@ from frappe.utils import cint, get_datetime, nowdate
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
+from ...capture_search import json_object, search_pattern, search_text, variant_search_values
 from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import OZON, get_drawing_presets
-from .ozon_template import export_ozon_template, read_ozon_template, update_ozon_old_price, with_ozon_field_defaults
+from .ozon_template import (
+	OFFER_LABELS, combine_ozon_rich_content, export_ozon_template, read_ozon_template, update_ozon_old_price,
+	with_ozon_field_defaults,
+)
+from .ozon_template_images import ozon_export_image_urls, ozon_sku_template_images
 
 
 DOCTYPE = "Ozon Product Capture"
@@ -24,15 +29,47 @@ CAPTURE_KEY = re.compile(r"[0-9a-f]{32}")
 CAPTURE_JSON_LIMIT = 5 * 1024 * 1024
 MAX_SKUS = 100
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
+SEARCHABLE_TEMPLATE_KEYS = {"name", "offer_id", "sku", "attr_9048"}
+SEARCHABLE_TEMPLATE_LABELS = ("商品名称", "产品名称", "型号名称", "模型名称", "название товара",
+	"наименование товара", "название модели", "product name", "product title", "model name")
 
 
 class OzonProductCapture(Document):
 	def validate(self):
+		if self.is_new() or not self.capture_search_text or any(self.has_value_changed(field) for field in (
+			"source_title", "source_product_id", "product_title", "raw_json", "workbench_edits", "capture_search_text",
+		)):
+			self.capture_search_text = ozon_capture_search_text(self)
 		if self.flags.capture_upload:
 			return
 		protected_fields = (*SOURCE_FIELDS, "upload_complete", "image_folder", "image_groups", VIDEO_FIELD)
 		if self.is_new() or any(self.has_value_changed(field) for field in protected_fields):
 			frappe.throw("采集原始资料和图片由采集接口写入。")
+
+
+def ozon_capture_search_text(doc):
+	source = json_object(doc.raw_json)
+	edits = json_object(doc.workbench_edits)
+	template = edits.get("template") or {}
+	fields = template.get("fields") or []
+	keys = set()
+	for field in fields:
+		if field.get("sheet"):
+			continue
+		label = field["label"].casefold()
+		if field["key"] in SEARCHABLE_TEMPLATE_KEYS or label in OFFER_LABELS or label.startswith(SEARCHABLE_TEMPLATE_LABELS):
+			keys.add(field["key"])
+	if not fields:
+		keys = SEARCHABLE_TEMPLATE_KEYS
+	keys = sorted(keys)
+	sku_values = []
+	for sku in (edits.get("skus") or {}).values():
+		values = sku.get("template_values") or {}
+		sku_values.extend((sku.get("name"), *(values.get(key) for key in keys)))
+	return search_text((
+		doc.source_title, doc.product_title, doc.source_product_id, source.get("title"),
+		*variant_search_values(source.get("skus")), *sku_values,
+	))
 
 
 def _text(value, limit):
@@ -273,9 +310,8 @@ def list_ozon_captures(search="", page=1):
 	rows = frappe.get_list(DOCTYPE, filters={"owner": frappe.session.user}, fields=[
 		"name", "source_title", "product_title", "source_site", "source_product_id", "upload_complete", "creation", "image_groups",
 		"workbench_edits",
-	], or_filters=[[field, "like", f"%{needle}%"] for field in (
-		"source_title", "product_title", "source_product_id",
-	)] if needle else None, order_by="creation desc, name desc", limit_start=(page - 1) * 30, limit_page_length=31)
+	], or_filters=[["capture_search_text", "like", search_pattern(needle)]] if needle else None,
+		order_by="creation desc, name desc", limit_start=(page - 1) * 30, limit_page_length=31)
 	visible = rows[:30]
 	thumbnail_ids = {}
 	for row in visible:
@@ -300,7 +336,10 @@ def list_ozon_captures(search="", page=1):
 def get_ozon_capture(name):
 	doc = _capture(name, "read")
 	plan, groups = _upload_state(doc)
-	files = {row.name: {"name": row.name, "url": row.file_url} for row in _image_files({"attached_to_name": name})}
+	image_files = _image_files({"attached_to_name": name})
+	export_urls = ozon_export_image_urls(doc, image_files)
+	files = {row.name: {"name": row.name, "url": row.file_url, "export_url": export_urls.get(row.name)}
+		for row in image_files}
 	data = frappe.parse_json(doc.raw_json)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	sku_edits = edits.get("skus", {})
@@ -530,9 +569,11 @@ def _redraw_sku_groups(groups):
 
 
 def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, original=False, combined=False,
-	reference_groups=None):
+	reference_groups=None, prompt_name=None):
 	results = edits.setdefault("redraw_results", {})
 	row = results[result_id] = {"name": file.name, "preset": preset["id"], "preset_name": preset["preset_name"]}
+	if prompt_name:
+		row["prompt_name"] = prompt_name
 	if combined:
 		row["combined"] = True
 	else:
@@ -546,15 +587,34 @@ def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, o
 	return {**row, "url": file.file_url, "id": result_id}
 
 
-def _save_redraw_result(name, task, preset, group, slot, source, content, *, combined=False, reference_groups=None):
+def _save_redraw_result(name, task, preset, group, slot, source, content, *, combined=False, reference_groups=None,
+	prompt_name=None):
 	doc = _capture(name, "write", for_update=True)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	file = _store_image(doc, content, get_content_hash(content), "webp")
 	row = _add_redraw_result(edits, task, preset, group, slot, source, file, combined=combined,
-		reference_groups=reference_groups)
+		reference_groups=reference_groups, prompt_name=prompt_name)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 	return {"result": row, "modified": str(doc.modified)}
+
+
+def _keep_redraw_original(doc, edits, preset, source_group, slot, source):
+	_editable_image(doc, source_group, slot, source)
+	if source_group.startswith("redraw_ref_") and source_group != "redraw_ref_" + preset["id"]:
+		frappe.throw("这张参考图不属于当前绘图预设。")
+	file = next(iter(_image_files({"attached_to_name": doc.name, "name": source})), None)
+	if not file:
+		frappe.throw("原图附件已不存在，请重新打开。")
+	return _add_redraw_result(edits, uuid4().hex, preset, source_group, slot, source, file, original=True)
+
+
+def save_ozon_task_original(name, preset, group, slot, source):
+	doc = _capture(name, "write", for_update=True)
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	_keep_redraw_original(doc, edits, preset, group, slot, source)
+	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+	doc.save()
 
 
 @frappe.whitelist(methods=["POST"])
@@ -584,13 +644,7 @@ def edit_ozon_redraw_gallery(name, modified, action, preset=None, slot=None, res
 			for index, file in visible if file in urls]}
 	elif action == "keep_original":
 		preset = _redraw_preset(preset)
-		_editable_image(doc, source_group, slot, source)
-		if source_group.startswith("redraw_ref_") and source_group != "redraw_ref_" + preset["id"]:
-			frappe.throw("这张参考图不属于当前绘图预设。")
-		file = next(iter(_image_files({"attached_to_name": name, "name": source})), None)
-		if not file:
-			frappe.throw("原图附件已不存在，请重新打开。")
-		response["result"] = _add_redraw_result(edits, uuid4().hex, preset, source_group, slot, source, file, original=True)
+		response["result"] = _keep_redraw_original(doc, edits, preset, source_group, slot, source)
 	elif action in ("remove_result", "apply_result"):
 		if not re.fullmatch(r"[0-9a-f]{32}", str(result_id or "")):
 			frappe.throw("请选择有效的重绘结果。")
@@ -736,7 +790,7 @@ def _save_template_values(doc, updates, measurements=None, translations=None):
 	groups = {_sku_group(doc.name, index) for index in range(len(raw.get("skus", [])))}
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	fields = with_ozon_field_defaults((edits.get("template") or {}).get("fields", []))
-	keys = {field["key"] for field in fields}
+	keys = {field["key"] for field in fields if field.get("media_role") != "primary"}
 	if not isinstance(updates, dict) or updates.keys() - groups or any(
 		not isinstance(values, dict) or values.keys() - keys or any(
 			not isinstance(value, str) or len(value) > 32767 for value in values.values()
@@ -753,9 +807,10 @@ def _save_template_values(doc, updates, measurements=None, translations=None):
 	return {"modified": doc.modified}
 
 
-@frappe.whitelist(methods=["GET"])
+@frappe.whitelist(methods=["GET", "POST"])
 def download_filled_ozon_template(name):
-	doc = _capture(name, "read")
+	publish = getattr(getattr(frappe.local, "request", None), "method", None) == "POST"
+	doc = _capture(name, "write" if publish else "read", for_update=publish)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	template = _template_with_download(doc, edits.get("template"))
 	if not template or not template.get("file_url"):
@@ -764,11 +819,42 @@ def download_filled_ozon_template(name):
 	if not skus:
 		frappe.throw("当前商品没有可导出的 SKU。")
 	sku_edits = edits.get("skus", {})
+	media_fields = [field for field in template["fields"] if field.get("media_role")]
+	has_primary = any(field["media_role"] == "primary" for field in media_fields)
+	has_rich = any(field["media_role"] == "rich" for field in media_fields)
+	visible = _visible_image_slots(frappe.parse_json(doc.image_groups or "{}"), edits)
+	groups = [_sku_group(name, index) for index in range(len(skus))]
+	sku_media = [ozon_sku_template_images(visible, group) for group in groups]
+	required = set()
+	for primary, detail in sku_media:
+		if has_primary and primary:
+			required.add(primary)
+		if has_rich:
+			required.update(detail)
+	images = _image_files({"attached_to_name": name, "name": ["in", sorted(required)]}) if required else []
+	if required - {image.name for image in images}:
+		frappe.throw("部分主图或详情图附件已变更，请刷新商品后再下载模板。")
 	values = []
-	for index in range(len(skus)):
-		row = dict(sku_edits.get(_sku_group(name, index), {}).get("template_values", {}))
+	for group in groups:
+		row = dict(sku_edits.get(group, {}).get("template_values", {}))
 		row.setdefault("name", doc.product_title or doc.source_title)
 		values.append(row)
+	# Validate the saved rich text before publishing any JPEG copies.
+	for index, row in enumerate(values, 1):
+		for field in media_fields:
+			if field["media_role"] == "rich":
+				key = field["key"]
+				row[key] = combine_ozon_rich_content(row.get(key, ""), [], index, field["label"])
+	urls = ozon_export_image_urls(doc, images, publish=publish)
+	if required - urls.keys():
+		frappe.throw("请从工作台按下「下载 Ozon 模板」，生成主图和详情图链接。")
+	for index, (row, (primary, detail)) in enumerate(zip(values, sku_media, strict=True), 1):
+		for field in media_fields:
+			key = field["key"]
+			if field["media_role"] == "primary":
+				row[key] = urls.get(primary, "")
+			elif detail:
+				row[key] = combine_ozon_rich_content(row[key], [urls[file] for file in detail], index, field["label"])
 	file = frappe.get_doc("File", template["file"])
 	content = export_ozon_template(file.get_content(), values, template["fields"])
 	frappe.response.update(type="download", filecontent=content,
@@ -789,7 +875,8 @@ def save_ozon_capture_sku(name, modified, group, sku_name="", price="", template
 	if template_values is not None:
 		values = frappe.parse_json(template_values)
 		fields = with_ozon_field_defaults((edits.get("template") or {}).get("fields", []))
-		if not isinstance(values, dict) or values.keys() - {field["key"] for field in fields} or any(
+		if not isinstance(values, dict) or values.keys() - {field["key"] for field in fields
+			if field.get("media_role") != "primary"} or any(
 			not isinstance(value, str) or len(value) > 50000 for value in values.values()
 		):
 			frappe.throw("模板字段已变更或内容过长，请核对后重试。")

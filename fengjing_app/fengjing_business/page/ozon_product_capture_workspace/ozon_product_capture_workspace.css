@@ -40,6 +40,21 @@
 .ozon-capture-row-info strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .ozon-capture-row-info small { color: var(--text-muted); }
 .ozon-capture-detail > p { padding: 14px; }
+.ozon-capture-task-button { width: 100%; margin-top: 8px; text-align: start; }
+.ozon-capture-task-button[aria-pressed="true"] { background: var(--control-bg); outline: 1px solid var(--primary); }
+.ozon-capture-task-button span { margin-inline-start: 6px; color: var(--primary); font-weight: 600; }
+.ozon-task-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.ozon-task-header h4 { margin: 0; }
+.ozon-task-table-wrap { overflow: auto; }
+.ozon-task-table { margin-bottom: 8px; }
+.ozon-task-table :is(td, th):nth-child(3), .ozon-task-table :is(td, th):last-child { white-space: nowrap; }
+.ozon-task-table small { display: block; }
+.ozon-task-table button { margin: 0; padding: 0; text-align: start; white-space: normal; }
+.ozon-task-state { font-weight: 600; }
+.ozon-task-state[data-task-state="ready"] { color: var(--text-success, #08753e); }
+.ozon-task-state[data-task-state="partial"] { color: var(--text-warning, #875b00); }
+.ozon-task-state[data-task-state="failed"] { color: var(--text-danger, #b42318); }
+.ozon-task-pages { display: flex; justify-content: flex-end; gap: 8px; }
 .ozon-capture-card { padding: 14px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--card-bg, var(--fg-color)); }
 .ozon-capture-ai-action { display: flex; align-items: center; gap: 6px; min-width: 0; margin-inline-start: auto; }
 .ozon-capture-ai-action select { width: 180px; min-width: 0; }
@@ -211,6 +226,10 @@
 .ozon-picture-reference-drop:hover { background: var(--control-bg, var(--bg-color)); }
 .ozon-picture-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 8px; }
 .ozon-picture-form label { display: grid; gap: 4px; margin: 0; }
+.ozon-picture-form option[data-redraw-mode="individual"],
+.ozon-picture-form select:has(option[data-redraw-mode="individual"]:checked) { color: var(--text-danger, #b42318); }
+.ozon-picture-form option[data-redraw-mode="combined"],
+.ozon-picture-form select:has(option[data-redraw-mode="combined"]:checked) { color: var(--text-success, #08753e); }
 .ozon-picture-prompt, .ozon-picture-form footer { grid-column: 1 / -1; }
 .ozon-picture-prompt-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .ozon-picture-prompt-options button { max-width: 100%; white-space: normal; text-align: start; }

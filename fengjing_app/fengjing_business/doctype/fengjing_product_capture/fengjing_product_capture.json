@@ -310,6 +310,14 @@
    "no_copy": 1
   },
   {
+   "fieldname": "capture_search_text",
+   "label": "商品搜索内容",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "raw_section",
    "label": "原始采集数据",
    "fieldtype": "Section Break",
@@ -367,6 +375,7 @@
   "push_task",
   "push_requested_at",
   "push_message",
+  "capture_search_text",
   "raw_section",
   "raw_json"
  ]

@@ -31,6 +31,7 @@
   "product_title",
   "notes",
   "workbench_edits",
+  "capture_search_text",
   "original_section",
   "raw_json"
  ],
@@ -121,6 +122,14 @@
   {
    "fieldname": "workbench_edits",
    "label": "工作台编辑记录",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "capture_search_text",
+   "label": "商品搜索内容",
    "fieldtype": "Long Text",
    "read_only": 1,
    "hidden": 1,

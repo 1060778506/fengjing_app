@@ -1,8 +1,8 @@
+import hashlib
 import json
 import re
 import time
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
-from uuid import uuid4
 
 import frappe
 
@@ -15,6 +15,7 @@ from ..fengjing_product_capture_settings.fengjing_product_capture_settings impor
 )
 from .ozon_ai_temp_assets import OzonProductAiError, temporary_image_session, temporary_site_config, upload_temporary_images
 from .ozon_product_capture import DOCTYPE, _capture, _check_modified, _save_template_values, _text, get_ozon_capture
+from ..ozon_capture_ai_task.ozon_capture_ai_task import active_task, create_task, enqueue_task, start_task, task_status, update_task
 
 
 MODEL_NAME = re.compile(r"[a-zA-Z0-9_.:/-]{1,128}")
@@ -91,9 +92,18 @@ def _set_job(name, state):
 	frappe.cache.set_value(f"ozon-product-ai:{name}", state, expires_in_sec=7200)
 
 
+def _product_ai_revision(doc):
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	edits.pop("redraw_results", None)
+	source = [doc.product_title, doc.source_title, doc.raw_json, doc.image_groups, doc.upload_complete, edits]
+	return hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 @frappe.whitelist(methods=["POST"])
 def start_ozon_product_ai(name, model, modified):
 	doc = _capture(name, "write", for_update=True)
+	if task := active_task(name, "product_ai"):
+		return {"task": task}
 	active = _job(name)
 	if active and active["status"] in ACTIVE_STATUSES and time.time() - active["started"] < JOB_TIMEOUT + 300:
 		return {"task": active["task"]}
@@ -107,22 +117,17 @@ def start_ozon_product_ai(name, model, modified):
 		store = temporary_site_config()
 	except OzonProductAiError as exc:
 		frappe.throw(str(exc))
-	task = uuid4().hex
-	state = {"task": task, "status": "queued", "started": time.time(), "message": "商品 AI 已加入队列。"}
-	_set_job(name, state)
-	try:
-		frappe.enqueue(run_ozon_product_ai, queue="long", timeout=JOB_TIMEOUT,
-			job_id=f"ozon-product-ai-{task}", name=name, task=task, modified=str(doc.modified), model=model, row=row,
-			shop=store.name)
-	except Exception:
-		_set_job(name, {**state, "status": "failed", "message": "无法加入商品 AI 队列，请重试。"})
-		raise
+	task = create_task(doc, "product_ai", "商品 AI 已加入队列。")
+	enqueue_task(task, run_ozon_product_ai, JOB_TIMEOUT, name=name, modified=str(doc.modified),
+		model=model, row=row, shop=store.name, revision=_product_ai_revision(doc))
 	return {"task": task}
 
 
 @frappe.whitelist(methods=["GET"])
 def ozon_product_ai_status(name, task):
 	_capture(name, "read")
+	if status := task_status(task, name):
+		return status
 	state = _job(name)
 	if not state or state["task"] != task:
 		return {"status": "failed", "message": "商品 AI 任务已结束或更新，请刷新商品。"}
@@ -150,7 +155,8 @@ def _writable_fields(fields):
 	for field in fields:
 		key = field["key"]
 		options = field.get("options") or []
-		if field.get("sheet") or field.get("source_key") or key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"]):
+		if (field.get("sheet") or field.get("source_key") or field.get("media_role") == "primary"
+			or key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"])):
 			continue
 		if has_separate_dimensions and (key == "attr_4382" or COMBINED_DIMENSION.search(field["label"])):
 			continue
@@ -375,24 +381,42 @@ def _request_content(capture, fields, skus, main, links, model_field, shared_mod
 	return content
 
 
-def run_ozon_product_ai(name, task, modified, model, row, shop=None):
-	state = _job(name)
-	if not state or state["task"] != task:
-		return
+def run_ozon_product_ai(name, task, modified, model, row, shop=None, revision=None):
+	if revision:
+		if not start_task(task, "正在准备商品和 SKU…"):
+			return
+		state = None
+	else:
+		state = _job(name)
+		if not state or state["task"] != task:
+			return
+
+	def check_revision(doc):
+		if not revision:
+			_check_modified(doc, modified)
+		elif _product_ai_revision(doc) != revision:
+			frappe.throw("商品资料已变更，请重新提交商品 AI。", frappe.TimestampMismatchError)
+
+	def update_status(status, message):
+		if revision:
+			update_task(task, status=status, message=message, succeeded=int(status == "ready"),
+				failed_count=int(status == "failed"))
+		else:
+			_set_job(name, {**state, "status": status, "message": message})
 
 	def progress(message):
-		_set_job(name, {**state, "status": "running", "message": message})
+		update_status("running", message)
 
 	def finish(status, message):
 		cleanup_warning = getattr(temporary, "cleanup_warning", "")
 		if status == "ready" and not cleanup_warning:
 			message += " Shopify 临时图已删除。"
-		_set_job(name, {**state, "status": status, "message": message + (" " + cleanup_warning if cleanup_warning else "")})
+		update_status(status, message + (" " + cleanup_warning if cleanup_warning else ""))
 
 	temporary = None
 	try:
 		doc = _capture(name, "write")
-		_check_modified(doc, modified)
+		check_revision(doc)
 		capture = get_ozon_capture(name)
 		_require_product(capture)
 		fields = _writable_fields(capture["template"]["fields"])
@@ -433,9 +457,10 @@ def run_ozon_product_ai(name, task, modified, model, row, shop=None):
 		_finish_updates(capture, skus, updates, products, translated, shared_model, model_field)
 		progress("正在校验并回填 SKU…")
 		doc = _capture(name, "write", for_update=True)
-		_check_modified(doc, modified)
+		check_revision(doc)
 		_save_template_values(doc, updates, products, translated)
-		frappe.db.commit()
+		if not revision:
+			frappe.db.commit()
 		finish("ready", f"已回填 {len(skus)} 个 SKU。")
 	except (OzonProductAiError, TeamorouterRequestError, frappe.ValidationError, frappe.TimestampMismatchError) as exc:
 		frappe.db.rollback()

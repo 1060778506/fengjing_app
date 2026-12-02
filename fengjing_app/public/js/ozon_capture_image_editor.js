@@ -5,7 +5,6 @@ const DEFAULT_IMAGE_SIZE = { width: 768, height: 1024 };
 const IMAGE_SECTIONS = [["main", "主图"], ["sku", "SKU"], ["detail", "详情图"], ["review", "评论图"]];
 const INDIVIDUAL_MODE = "逐张重绘";
 const COMBINED_MODE = "合并参考图";
-const PARALLEL_REDRAWS = 3;
 
 function drawingGroupMarkup(number) {
 	return `<section class="ozon-picture-draw-group" data-draw-group="${number}">
@@ -20,13 +19,14 @@ function drawingGroupMarkup(number) {
 				<label>宽度（px）<input type="number" name="width" class="form-control" value="${DEFAULT_IMAGE_SIZE.width}" min="16" max="3840" step="16" required></label>
 				<label>高度（px）<input type="number" name="height" class="form-control" value="${DEFAULT_IMAGE_SIZE.height}" min="16" max="3840" step="16" required></label>
 				<label>生成方式<select name="redraw_mode" class="form-control">
-					<option>${INDIVIDUAL_MODE}</option>
-					<option>${COMBINED_MODE}</option>
+					<option data-redraw-mode="individual">${INDIVIDUAL_MODE}</option>
+					<option data-redraw-mode="combined">${COMBINED_MODE}</option>
 				</select></label>
 				<label data-result-count-field hidden>最终生成数量<input type="number" name="result_count" class="form-control" min="1" step="1" required disabled></label>
 				<div class="ozon-picture-prompt ozon-picture-prompt-options" data-draw-prompt-options role="group" aria-label="提示词方案" hidden></div>
 				<label class="ozon-picture-prompt">提示词<textarea name="prompt" class="form-control" rows="3" maxlength="24000" required></textarea></label>
 				<footer>
+					<small class="text-muted" data-redraw-count></small>
 					<button type="submit" class="btn btn-default btn-sm" data-run disabled>进行重绘</button>
 				</footer>
 			</form>
@@ -203,7 +203,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		hoverPreview.hideWithin(output);
 		const cards = Array.from(results.values(), result => {
 			const label = groups.find(group => group.preset.id === result.preset)?.preset.preset_name || result.preset_name;
-			const caption = [label, result.original ? "保留原图" : result.combined ? "合并生成" : result.applied ? "已应用" : ""]
+			const caption = [label, result.prompt_name, result.original ? "保留原图" : result.combined ? "合并生成" : result.applied ? "已应用" : ""]
 				.filter(Boolean).join(" · ");
 			const card = imageCard(result.url, caption, result.original ? "保留的原图" : "重绘结果", () => {
 				void changePictures(activeGroup, async () => {
@@ -386,9 +386,13 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			for (const field of group.form.querySelectorAll("input,select,textarea,[data-draw-prompt-option]")) field.disabled = busy;
 			const combined = group.form.elements.redraw_mode.value === COMBINED_MODE;
 			group.resultCountField.hidden = !combined;
-			group.form.elements.result_count.disabled = busy || !combined;
+			const promptCount = group.prompts.length;
+			group.form.elements.result_count.disabled = busy || !combined || promptCount > 1;
 			group.upload.disabled = busy || !open;
-			const needsAI = [...group.selected].some(file => !group.skipped.has(file));
+			const imageCount = group.selected.size - group.skipped.size;
+			const needsAI = imageCount > 0;
+			const generationCount = (combined ? 1 : imageCount) * promptCount;
+			group.previewCount.textContent = needsAI && promptCount > 1 ? `${promptCount} 条提示词 · 预计生成 ${generationCount} 张` : "";
 			group.start.disabled = busy || !open || loadingOptions || !group.selected.size ||
 				(needsAI && (!group.form.elements.model.value || !group.form.elements.shop.value));
 			group.start.formNoValidate = !needsAI;
@@ -617,12 +621,17 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		host.insertAdjacentHTML("beforeend", drawingGroupMarkup(index + 1));
 		const section = host.lastElementChild;
 		const field = selector => section.querySelector(selector);
+		const configuredPrompts = preset.prompts || [];
+		const prompts = configuredPrompts.length ? configuredPrompts.map(prompt => ({ ...prompt })) :
+			[{ instructions: preset.instructions || "" }];
 		const group = {
 			preset,
 			toggle: field("[data-draw-toggle]"),
 			panel: field("[data-draw-panel]"),
 			form: field("[data-redraw]"),
 			resultCountField: field("[data-result-count-field]"),
+			previewCount: field("[data-redraw-count]"),
+			prompts,
 			start: field("[data-run]"),
 			selection: field("[data-image-selection]"),
 			count: field("[data-draw-count]"),
@@ -635,7 +644,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		const { form, selected, start, selection, upload, picker } = group;
 		field("[data-draw-name]").textContent = preset.preset_name;
 		form.elements.redraw_mode.value = preset.redraw_mode === COMBINED_MODE ? COMBINED_MODE : INDIVIDUAL_MODE;
-		form.elements.result_count.value = preset.result_count || 1;
+		form.elements.result_count.value = prompts.length > 1 ? prompts.length : preset.result_count || 1;
 		form.elements.model.replaceChildren(...models.map(model => new Option(model, model)));
 		if (models.includes(preset.model)) form.elements.model.value = preset.model;
 		form.elements.shop.replaceChildren(...shops.map(shop => new Option(shop.label, shop.id)));
@@ -643,9 +652,10 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		form.elements.width.value = preset.width;
 		form.elements.height.value = preset.height;
 		const promptOptions = field("[data-draw-prompt-options]");
-		const prompts = preset.prompts || [];
-		form.elements.prompt.value = prompts[0]?.instructions ?? preset.instructions ?? "";
-		const buttons = prompts.map((prompt, index) => {
+		const promptInput = form.elements.prompt;
+		let activePrompt = 0;
+		promptInput.value = prompts[0].instructions;
+		const buttons = configuredPrompts.map((prompt, index) => {
 			const button = document.createElement("button");
 			button.type = "button";
 			button.className = "btn btn-default btn-sm";
@@ -653,16 +663,15 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			button.textContent = prompt.prompt_name;
 			button.setAttribute("aria-pressed", String(index === 0));
 			button.addEventListener("click", () => {
-				form.elements.prompt.value = prompt.instructions;
+				prompts[activePrompt].instructions = promptInput.value;
+				activePrompt = index;
+				promptInput.value = prompts[index].instructions;
 				for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
 			});
 			return button;
 		});
 		promptOptions.replaceChildren(...buttons);
 		promptOptions.hidden = !buttons.length;
-		form.elements.prompt.addEventListener("input", () => {
-			for (const button of buttons) button.setAttribute("aria-pressed", "false");
-		});
 		const referenceGroup = `redraw_ref_${preset.id}`;
 		const addReferences = references => {
 			const known = new Set(Array.from(selected).filter(file => file.group === referenceGroup).map(file => file.slot));
@@ -677,7 +686,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		groups.push(group);
 		activeGroup ||= group;
 		group.toggle.addEventListener("click", () => {
-			activeGroup = group;
+			hidePreview();
+			activeGroup = activeGroup === group ? null : group;
 			update();
 		});
 		form.addEventListener("change", update);
@@ -709,9 +719,15 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			if (start.disabled) return;
 			const { redraw_mode, result_count, ...options } = Object.fromEntries(new FormData(form));
 			const combined = redraw_mode === COMBINED_MODE;
-			const resultCount = Number(result_count);
+			const resultCount = prompts.length > 1 ? 1 : Number(result_count);
 			if (combined && !start.formNoValidate && (!Number.isSafeInteger(resultCount) || resultCount < 1)) {
 				group.status = "最终生成数量必须是大于零的整数。";
+				update();
+				return;
+			}
+			prompts[activePrompt].instructions = promptInput.value;
+			if (!start.formNoValidate && prompts.some(prompt => !prompt.instructions.trim())) {
+				group.status = "本组有空白提示词，请填写后再重绘。";
 				update();
 				return;
 			}
@@ -725,59 +741,18 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 				})) : undefined;
 				for (const file of batch) {
 					if (group.skipped.has(file)) requests.push({ file, keepOriginal: true });
-					else if (!combined) requests.push({ file });
-					else if (file === participating[0]) {
-						requests.push({ file, references, count: resultCount });
+					else if (!combined || file === participating[0]) {
+						for (const prompt of prompts) {
+							requests.push({ file, references, count: combined ? resultCount : 1,
+								prompt: prompt.instructions, promptName: prompt.prompt_name });
+						}
 					}
 				}
 				const total = requests.reduce((sum, request) => sum + (request.count ?? 1), 0);
-				let failure = "";
-				let processed = 0;
-				let generated = 0;
-				let kept = 0;
-				let pending = [];
-				const flush = async () => {
-					if (!pending.length) return;
-					group.status = `正在处理 ${processed + 1}–${processed + pending.length}/${total}…`;
-					update();
-					try {
-						for (const item of await redraw(pending, values)) {
-							if (item.status === "fulfilled") {
-								results.set(item.value.id, item.value);
-								generated++;
-							} else failure ||= item.reason?.message || "图片处理失败。";
-						}
-					} catch (error) {
-						failure ||= error.message || "图片处理失败。";
-					}
-					processed += pending.length;
-					pending = [];
-					renderResults();
-				};
-				for (const request of requests) {
-					if (request.keepOriginal) {
-						await flush();
-						const { file } = request;
-						try {
-							const { result } = await editRedraw("keep_original", {
-								preset: preset.id, source_group: file.group, slot: file.slot, source: file.name,
-							});
-							results.set(result.id, result);
-							kept++;
-							renderResults();
-						} catch (error) {
-							failure ||= error.message || "图片处理失败。";
-						}
-						processed++;
-						continue;
-					}
-					for (let remaining = request.count ?? 1; remaining > 0; remaining--) {
-						pending.push(request);
-						if (pending.length === PARALLEL_REDRAWS) await flush();
-					}
-				}
-				await flush();
-				group.status = `已保存 ${generated + kept}/${total} 张，重绘 ${generated} 张，保留原图 ${kept} 张。${failure}`;
+				group.status = "正在提交任务…";
+				update();
+				await redraw(requests, values);
+				group.status = `已提交 ${total} 张图片。可关闭弹窗，在任务栏查看进度。`;
 			});
 		});
 		renderSelection(group);
