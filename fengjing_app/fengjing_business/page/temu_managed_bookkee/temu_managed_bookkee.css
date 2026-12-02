@@ -140,12 +140,19 @@
 }
 
 .tmfb-file-slot-body:hover { border-color: var(--primary); }
+.tmfb-file-slot-body[aria-disabled="true"] { cursor: default; }
+.tmfb-file-slot-body[aria-disabled="true"]:hover { border-color: var(--border-color); }
 .tmfb-file-icon { display: flex; width: 42px; height: 48px; flex: 0 0 auto; align-items: center; justify-content: center; border-radius: 7px; background: #15803d; color: white; font-size: 10px; font-weight: 800; }
 .tmfb-file-copy { min-width: 0; }
 .tmfb-file-copy strong, .tmfb-file-copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tmfb-file-copy strong { font-size: 13px; }
 .tmfb-file-copy span { margin-top: 4px; color: var(--text-muted); font-size: 11px; }
 .tmfb-file-actions { justify-content: flex-end; min-height: 28px; margin-top: 8px; }
+.tmfb-guide-dialog { box-sizing: border-box; max-width: calc(100% - 24px); max-height: 94dvh; padding: 12px;
+	border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-color); }
+.tmfb-guide-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.tmfb-guide-dialog header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+.tmfb-guide-dialog img { display: block; max-width: 100%; max-height: calc(94dvh - 74px); object-fit: contain; }
 .tmfb-remarks-card { margin-top: 18px; padding: 15px; border: 1px solid var(--border-color); border-radius: 11px; }
 .tmfb-remarks-card label { display: block; margin-bottom: 7px; font-weight: 600; }
 

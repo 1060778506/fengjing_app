@@ -3,10 +3,11 @@ import re
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
+from secrets import token_hex
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import add_months, cint, get_datetime, get_first_day, getdate, now_datetime
 from openpyxl import load_workbook
 
 from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_importer import (
@@ -25,6 +26,7 @@ BATCH_DOCTYPE = "Temu Financial Reconciliation Batch"
 CHILD_FIELD = "files"
 CHILD_DOCTYPE = "Temu Financial Ledger Detail Report"
 SNAPSHOT_DOCTYPE = "Temu Financial Source JSON Snapshot"
+UNLOCK_SECONDS = 30 * 60
 
 
 def _as_list(value):
@@ -51,10 +53,39 @@ def _day_boundary(value, end_of_day=False):
 	return datetime_value.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def _get_batch_doc(name, permission_type="read"):
-	doc = frappe.get_doc(BATCH_DOCTYPE, name)
+def _get_batch_doc(name, permission_type="read", *, for_update=False):
+	doc = frappe.get_doc(BATCH_DOCTYPE, name, for_update=for_update)
 	doc.check_permission(permission_type)
 	return doc
+
+
+def _batch_period(doc):
+	return getdate(doc.end_date or doc.start_date or doc.creation)
+
+
+def _editable_cutoff():
+	return add_months(get_first_day(getdate(now_datetime())), -1)
+
+
+def _lock_details(doc, cutoff=None):
+	period = _batch_period(doc)
+	return {"requires_unlock": period < (cutoff or _editable_cutoff()), "lock_period": period.strftime("%Y年%m月")}
+
+
+def _grant_unlock(name):
+	token = token_hex(24)
+	frappe.cache.set_value(f"temu-batch-unlock:{token}", (frappe.session.user, name), expires_in_sec=UNLOCK_SECONDS)
+	return {"unlock_token": token, "unlock_seconds": UNLOCK_SECONDS}
+
+
+def _require_unlocked(doc, token):
+	if not _lock_details(doc)["requires_unlock"]:
+		return
+	if re.fullmatch(r"[0-9a-f]{48}", str(token or "")):
+		grant = frappe.cache.get_value(f"temu-batch-unlock:{token}", expires=True, use_local_cache=False)
+		if grant == (frappe.session.user, doc.name):
+			return
+	frappe.throw(_("这个历史对账批次已锁定，请在页面确认解锁后再修改。"), frappe.PermissionError)
 
 
 def _sync_summary(doc):
@@ -92,6 +123,7 @@ def _batch_payload(doc):
 		"owner": doc.owner,
 		"can_write": bool(doc.has_permission("write")),
 		"can_delete": bool(doc.has_permission("delete")),
+		**_lock_details(doc),
 		"files": [
 			_file_payload(row)
 			for row in sorted(doc.get(CHILD_FIELD) or [], key=lambda row: cint(row.sort_order))
@@ -271,7 +303,7 @@ def get_latest_fulfillment_bill(cost_center, period=None, page=1):
 @frappe.whitelist()
 def get_batches():
 	frappe.has_permission(BATCH_DOCTYPE, "read", throw=True)
-	return frappe.get_list(
+	rows = frappe.get_list(
 		BATCH_DOCTYPE,
 		fields=[
 			"name",
@@ -288,11 +320,19 @@ def get_batches():
 		order_by="creation desc, name desc",
 		limit_page_length=200,
 	)
+	cutoff = _editable_cutoff()
+	return [{**row, **_lock_details(row, cutoff)} for row in rows]
 
 
 @frappe.whitelist()
 def get_batch(name):
 	return _batch_payload(_get_batch_doc(name, "read"))
+
+
+@frappe.whitelist(methods=["POST"])
+def unlock_batch(name):
+	doc = _get_batch_doc(name, "write")
+	return _grant_unlock(doc.name) if _lock_details(doc)["requires_unlock"] else {}
 
 
 @frappe.whitelist()
@@ -303,15 +343,19 @@ def save_batch(
 	cost_center=None,
 	remarks=None,
 	file_metadata=None,
+	unlock_token=None,
 ):
 	start_date = _day_boundary(start_date)
 	end_date = _day_boundary(end_date, end_of_day=True)
 	_check_date_range(start_date, end_date)
 	if name:
-		doc = _get_batch_doc(name, "write")
+		doc = _get_batch_doc(name, "write", for_update=True)
+		_require_unlocked(doc, unlock_token)
+		was_locked = _lock_details(doc)["requires_unlock"]
 	else:
 		frappe.has_permission(BATCH_DOCTYPE, "create", throw=True)
 		doc = frappe.new_doc(BATCH_DOCTYPE)
+		was_locked = False
 
 	doc.start_date = start_date or None
 	doc.end_date = end_date or None
@@ -335,12 +379,17 @@ def save_batch(
 		doc.insert()
 	else:
 		doc.save()
-	return _batch_payload(doc)
+	payload = _batch_payload(doc)
+	if payload["requires_unlock"] and not was_locked:
+		payload.update(_grant_unlock(doc.name))
+	return payload
 
 
 @frappe.whitelist()
-def register_file(batch_name, file_doc_name, row_name=None, file_type=None, display_name=None, sort_order=0, notes=None, confirm_missing=0):
-	doc = _get_batch_doc(batch_name, "write")
+def register_file(batch_name, file_doc_name, row_name=None, file_type=None, display_name=None, sort_order=0, notes=None,
+	confirm_missing=0, unlock_token=None):
+	doc = _get_batch_doc(batch_name, "write", for_update=True)
+	_require_unlocked(doc, unlock_token)
 	file_doc = frappe.get_doc("File", file_doc_name)
 	if file_doc.attached_to_doctype != BATCH_DOCTYPE or file_doc.attached_to_name != doc.name:
 		frappe.throw(_("上传文件与当前对账批次不匹配。"), frappe.PermissionError)
@@ -403,8 +452,9 @@ def register_file(batch_name, file_doc_name, row_name=None, file_type=None, disp
 
 
 @frappe.whitelist()
-def delete_batch_file(batch_name, row_name):
-	doc = _get_batch_doc(batch_name, "write")
+def delete_batch_file(batch_name, row_name, unlock_token=None):
+	doc = _get_batch_doc(batch_name, "write", for_update=True)
+	_require_unlocked(doc, unlock_token)
 	row = next((item for item in doc.get(CHILD_FIELD) or [] if item.name == row_name), None)
 	if not row:
 		frappe.throw(_("文件记录不存在或已经被删除。"))
@@ -420,8 +470,9 @@ def delete_batch_file(batch_name, row_name):
 
 
 @frappe.whitelist()
-def delete_batch(name):
-	doc = _get_batch_doc(name, "delete")
+def delete_batch(name, unlock_token=None):
+	doc = _get_batch_doc(name, "delete", for_update=True)
+	_require_unlocked(doc, unlock_token)
 	from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_importer import (
 		delete_batch_data,
 	)
@@ -440,8 +491,9 @@ def delete_batch(name):
 
 
 @frappe.whitelist()
-def sync_batch_data(batch_name, force=0):
+def sync_batch_data(batch_name, force=0, unlock_token=None):
 	doc = _get_batch_doc(batch_name, "write")
+	_require_unlocked(doc, unlock_token)
 	from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_importer import (
 		sync_batch_data as run_sync,
 	)
