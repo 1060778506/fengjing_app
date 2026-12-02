@@ -29,6 +29,7 @@ CAPTURE_KEY = re.compile(r"[0-9a-f]{32}")
 CAPTURE_JSON_LIMIT = 5 * 1024 * 1024
 MAX_SKUS = 100
 PRODUCT_GALLERIES = ("main", "detail", "review")
+PASTED_IMAGE_LIMIT = 50 * 1024 * 1024
 # Keep pasted slots stable even if the browser plugin is still uploading its original images.
 FIRST_PASTED_IMAGE_SLOT = 1_000_000
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
@@ -107,9 +108,12 @@ def _image_files(filters):
 	}, fields=["name", "file_url", "content_hash", "attached_to_name"], order_by="creation asc, name asc")
 
 
-def _read_image(upload):
-	content = upload.read(get_max_file_size() + 1)
-	check_max_file_size(content)
+def _read_image(upload, *, max_size=None):
+	content = upload.read((get_max_file_size() if max_size is None else max_size) + 1)
+	if max_size is None:
+		check_max_file_size(content)
+	elif len(content) > max_size:
+		frappe.throw(f"单张图片不能超过 {max_size / 1048576:g} MB。")
 	try:
 		with Image.open(io.BytesIO(content)) as image:
 			suffix = IMAGE_SUFFIXES.get(image.format)
@@ -376,6 +380,7 @@ def get_ozon_capture(name):
 		"images": {group: [{**files[file], "slot": slot} for slot, file in slots if file in files]
 			for group, slots in _visible_image_slots(groups, edits).items()},
 		"videos": stored_capture_video_groups(doc),
+		"max_pasted_image_size": PASTED_IMAGE_LIMIT,
 		"redraw_results": [{**row, **files[row["name"]], "id": key,
 			"sku_groups": row.get("sku_groups") or _redraw_sku_groups([row.get("group")])}
 			for key, row in edits.get("redraw_results", {}).items() if row["name"] in files],
@@ -425,7 +430,7 @@ def paste_ozon_capture_images(name, modified, group):
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	names = edits.setdefault("pasted_images", {}).setdefault(group, [])
 	start = FIRST_PASTED_IMAGE_SLOT + len(names)
-	files = [_store_image(doc, *_read_image(upload)) for upload in uploads]
+	files = [_store_image(doc, *_read_image(upload, max_size=PASTED_IMAGE_LIMIT)) for upload in uploads]
 	names.extend(file.name for file in files)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()

@@ -1289,16 +1289,30 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			if (this.data !== current || !current?.can_edit || !await this.flushSkuEdits()) return;
 			const { record } = current;
+			const limit = current.max_pasted_image_size;
+			if (files.some(file => file.size > limit)) throw new Error(`单张图片不能超过 ${limit / 1048576} MB。`);
+			const batches = [[]];
+			let batchSize = 0;
+			for (const file of files) {
+				if (batchSize + file.size > limit || batches.at(-1).length === 20) {
+					batches.push([]);
+					batchSize = 0;
+				}
+				batches.at(-1).push(file);
+				batchSize += file.size;
+			}
 			const input = this.root.find(`[data-paste-ozon-image="${group}"]`)[0];
 			const restoreFocus = document.activeElement === input;
-			const payload = new FormData();
-			payload.set("name", record.name);
-			payload.set("modified", record.modified);
-			payload.set("group", group);
-			for (const file of files) payload.append("image", file);
-			await this.savePictureChanges(current, "paste_ozon_capture_images", payload, result => {
-				(current.images[group] ??= []).push(...result.images);
-			});
+			for (const batch of batches) {
+				const payload = new FormData();
+				payload.set("name", record.name);
+				payload.set("modified", record.modified);
+				payload.set("group", group);
+				for (const file of batch) payload.append("image", file);
+				await this.savePictureChanges(current, "paste_ozon_capture_images", payload, result => {
+					(current.images[group] ??= []).push(...result.images);
+				});
+			}
 			if (restoreFocus && this.data === current && document.activeElement === document.body) {
 				this.root.find(`[data-paste-ozon-image="${group}"]`)[0]?.focus({ preventScroll: true });
 			}
