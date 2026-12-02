@@ -34,7 +34,15 @@
 .tfa-table-wrap { overflow-x: auto; }
 .tfa-table-wrap table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .tfa-table-wrap th { padding: 8px 6px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; text-align: left; }
-.tfa-table-wrap th:nth-child(1) { width: 27%; }.tfa-table-wrap th:nth-child(2) { width: 24%; }.tfa-table-wrap th:nth-child(3) { width: 31%; }.tfa-table-wrap th:nth-child(4) { width: 18%; text-align: right; }
+.tfa-date-column { width: 27%; }.tfa-fee-column { width: 24%; }.tfa-reference-column { width: 31%; }
+.tfa-table-wrap .tfa-amount-column { width: 18%; text-align: right; }
+.tfa-panel[data-kind="bill"] table { min-width: 520px; }
+.tfa-panel[data-kind="bill"] .tfa-date-column { width: 22%; }
+.tfa-panel[data-kind="bill"] .tfa-fee-column { width: 18%; }
+.tfa-panel[data-kind="bill"] .tfa-reference-column { width: auto; }
+.tfa-table-wrap th.tfa-status-column, .tfa-status-cell { width: 55px; text-align: center; white-space: nowrap; }
+.tfa-status-cell input { margin: 0; cursor: pointer; accent-color: #258b94; }
+.tfa-status-cell input:disabled { cursor: default; }
 .tfa-table-wrap td { overflow: hidden; padding: 10px 6px; border-bottom: 1px solid #edf0f4; font-size: 11px; text-overflow: ellipsis; vertical-align: top; overflow-wrap: anywhere; }
 .tfa-table-wrap td small { display: block; overflow: hidden; margin-top: 3px; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .tfa-amount { font-weight: 700; text-align: right; white-space: nowrap; }

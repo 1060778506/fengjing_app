@@ -1,5 +1,6 @@
 const TEMU_FULFILLMENT_ANALYSIS_API =
-	"fengjing_app.fengjing_business.page.temu_fulfillment_analysis.temu_fulfillment_analysis.get_analysis";
+	"fengjing_app.fengjing_business.page.temu_fulfillment_analysis.temu_fulfillment_analysis";
+const TEMU_BILL_STATUSES = [["is_booked", "已记账"], ["is_charged", "已扣费"]];
 
 frappe.pages["temu_fulfillment_analysis"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: "Temu履约服务账单分析", single_column: true });
@@ -19,6 +20,7 @@ class TemuFulfillmentAnalysis {
 			bill_file: "", payment_file: "", bill_page: 1, payment_page: 1,
 		};
 		this.requestId = 0;
+		this.billStatusEdits = new Map();
 		this.renderShell();
 		this.bindEvents();
 		page.add_inner_button("刷新数据", () => this.load());
@@ -64,6 +66,7 @@ class TemuFulfillmentAnalysis {
 	}
 
 	bindEvents() {
+		this.root.on("change", "input[data-bill-status]", (event) => this.saveBillStatus(event.currentTarget));
 		this.root.on("change", "select[data-filter]", (event) => {
 			const field = event.currentTarget.dataset.filter;
 			this.state[field] = event.currentTarget.value;
@@ -103,7 +106,7 @@ class TemuFulfillmentAnalysis {
 		const requestId = ++this.requestId;
 		this.root.find(".tfa-shell").addClass("is-loading");
 		try {
-			const response = await frappe.call({ method: TEMU_FULFILLMENT_ANALYSIS_API, args: this.state });
+			const response = await frappe.call({ method: `${TEMU_FULFILLMENT_ANALYSIS_API}.get_analysis`, args: this.state });
 			if (requestId === this.requestId) this.render(response.message || {});
 		} catch (error) {
 			if (requestId === this.requestId) {
@@ -112,6 +115,28 @@ class TemuFulfillmentAnalysis {
 			}
 		} finally {
 			if (requestId === this.requestId) this.root.find(".tfa-shell").removeClass("is-loading");
+		}
+	}
+
+	async saveBillStatus(input) {
+		const { billStatus: field, billKey: bill_key, sourceFile: source_file_record } = input.dataset;
+		const key = `${bill_key}:${field}`;
+		const edit = { checked: input.checked, pending: true };
+		this.billStatusEdits.set(key, edit);
+		input.disabled = true;
+		try {
+			const response = await frappe.call({ method: `${TEMU_FULFILLMENT_ANALYSIS_API}.set_bill_status`, type: "POST",
+				args: { source_file_record, bill_key, field, checked: Number(edit.checked) } });
+			edit.checked = Boolean(response.message.checked);
+			edit.pending = false;
+			edit.requestId = this.requestId;
+		} catch (error) {
+			this.billStatusEdits.delete(key);
+			edit.checked = !edit.checked;
+			frappe.msgprint({ title: "账单状态保存失败", message: error?.message || "请刷新后重试。", indicator: "red" });
+		} finally {
+			this.root.find(`input[data-bill-key="${bill_key}"][data-bill-status="${field}"]`)
+				.prop("checked", edit.checked).prop("disabled", false);
 		}
 	}
 
@@ -124,6 +149,9 @@ class TemuFulfillmentAnalysis {
 	}
 
 	render(data) {
+		for (const [key, edit] of this.billStatusEdits) {
+			if (!edit.pending && edit.requestId < this.requestId) this.billStatusEdits.delete(key);
+		}
 		this.state.payment_month = data.selected_month || "all";
 		this.selectOptions("cost_center", data.stores, "全部店铺");
 		this.selectOptions("payment_month", data.months, "全部月份", "all");
@@ -158,12 +186,24 @@ class TemuFulfillmentAnalysis {
 		panel.find(".tfa-files").html(cards.join(""));
 	}
 
+	billStatusCells(row) {
+		return TEMU_BILL_STATUSES.map(([field, label]) => {
+			const edit = this.billStatusEdits.get(`${row.bill_key}:${field}`);
+			const checked = edit?.checked ?? row[field];
+			return `<td class="tfa-status-cell"><input type="checkbox" data-bill-status="${field}" data-bill-key="${this.escape(row.bill_key)}"
+				data-source-file="${this.escape(row.source_file_record)}" aria-label="${label} · ${this.escape(row.reference)}"
+				${checked ? "checked" : ""} ${!row.can_mark || edit?.pending ? "disabled" : ""}></td>`;
+		}).join("");
+	}
+
 	renderDetails(panel, kind, detail) {
 		const rows = detail.rows || [];
 		const page = detail.page || 1;
 		const pages = detail.page_count || 1;
+		const isBill = kind === "bill";
+		const statusHeads = isBill ? TEMU_BILL_STATUSES.map(([, label]) => `<th class="tfa-status-column" scope="col">${label}</th>`).join("") : "";
 		panel.find(".tfa-detail-head").text(`费用明细 · ${Number(detail.count || 0).toLocaleString("zh-CN")} 笔`);
-		panel.find(".tfa-detail").html(rows.length ? `<table><thead><tr><th>出账 / 缴费时间</th><th>费用类型</th><th>运单号 / SKU</th><th>金额</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${this.escape(row.billed_at || "—")}<small>缴费 ${this.escape(row.payment_initiated_at || "—")}</small></td><td>${this.escape(row.fee_type || "—")}<small>${this.escape(row.sheet || "")}</small></td><td>${this.escape(row.reference || "—")}<small title="${this.escape(row.source_file || "")}">${this.escape(row.source_file || "")}</small></td><td class="tfa-amount">${this.money([{currency: row.currency, amount: row.amount}])}</td></tr>`).join("")}</tbody></table>` : this.empty());
+		panel.find(".tfa-detail").html(rows.length ? `<table><thead><tr>${statusHeads}<th class="tfa-date-column">出账 / 缴费时间</th><th class="tfa-fee-column">费用类型</th><th class="tfa-reference-column">运单号 / SKU</th><th class="tfa-amount-column">金额</th></tr></thead><tbody>${rows.map((row) => `<tr>${isBill ? this.billStatusCells(row) : ""}<td>${this.escape(row.billed_at || "—")}<small>缴费 ${this.escape(row.payment_initiated_at || "—")}</small></td><td>${this.escape(row.fee_type || "—")}<small>${this.escape(row.sheet || "")}</small></td><td>${this.escape(row.reference || "—")}<small title="${this.escape(row.source_file || "")}">${this.escape(row.source_file || "")}</small></td><td class="tfa-amount">${this.money([{currency: row.currency, amount: row.amount}])}</td></tr>`).join("")}</tbody></table>` : this.empty());
 		panel.find(".tfa-pager").html(`<button type="button" class="btn btn-default btn-sm" data-page-kind="${kind}" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>上一页</button><span>${page} / ${pages}</span><button type="button" class="btn btn-default btn-sm" data-page-kind="${kind}" data-page="${page + 1}" ${page >= pages ? "disabled" : ""}>下一页</button>`);
 	}
 }

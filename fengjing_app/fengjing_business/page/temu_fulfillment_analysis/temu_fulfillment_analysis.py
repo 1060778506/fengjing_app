@@ -1,9 +1,10 @@
-"""Read-only view of imported Temu fulfillment bill and payment workbooks."""
+"""View imported Temu fulfillment workbooks and track bill review status."""
 
 import json
 import re
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 
 import frappe
 from frappe import _
@@ -18,6 +19,8 @@ from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_imp
 BATCH = "Temu Financial Reconciliation Batch"
 FILE_ROW = "Temu Financial Ledger Detail Report"
 SNAPSHOT = "Temu Financial Source JSON Snapshot"
+BILL_STATUS = "Temu Fulfillment Bill Status"
+BILL_STATUS_FIELDS = ("is_booked", "is_charged")
 WAYBILL_SHEET = "揽收及退回服务费"
 LABEL_SHEET = "第三方揽收入库贴标服务费"
 SOURCE_TYPES = {"bill": FULFILLMENT_FILE_TYPE, "payment": FREIGHT_PAYMENT_FILE_TYPE}
@@ -94,6 +97,31 @@ def _match_identity(row):
 	)
 
 
+def _bill_keys(rows):
+	occurrences = Counter()
+	for row in rows:
+		identity = (*_match_identity(row)[:-2], _money(row["amount"]), row["currency"],
+			row["operation_at"] if row["sheet"] == LABEL_SHEET else "")
+		occurrences[identity] += 1
+		row["bill_key"] = sha256(json.dumps([*identity, occurrences[identity]], ensure_ascii=False).encode()).hexdigest()
+	return rows
+
+
+def _load_bill_statuses(detail):
+	rows = detail["rows"]
+	if not rows:
+		return detail
+	statuses = {row.name: row for row in frappe.get_all(BILL_STATUS,
+		filters={"name": ["in", [row["bill_key"] for row in rows]]}, fields=["name", *BILL_STATUS_FIELDS])}
+	permissions = {name: frappe.get_cached_doc(BATCH, name).has_permission("write")
+		for name in {row["source_batch"] for row in rows}}
+	for row in rows:
+		status = statuses.get(row["bill_key"], {})
+		row.update({field: bool(status.get(field)) for field in BILL_STATUS_FIELDS})
+		row["can_mark"] = permissions[row["source_batch"]]
+	return detail
+
+
 def _sources(cost_center):
 	frappe.has_permission(BATCH, "read", throw=True)
 	batches = frappe.get_list(
@@ -152,7 +180,7 @@ def _sources(cost_center):
 			"payment_to": max((_text(item["payment_initiated_at"]) for item in parsed if item["payment_initiated_at"]), default="")[:10],
 		})
 		if kind == "bill":
-			bill_rows.extend(parsed)
+			bill_rows.extend(_bill_keys(parsed))
 			continue
 		occurrences = Counter()
 		for row in parsed:
@@ -196,6 +224,28 @@ def _detail_page(rows, page):
 		"rows": [{**row, "amount": _money(row["amount"])}
 			for row in rows[(page - 1) * page_size:page * page_size]],
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_bill_status(source_file_record, bill_key, field, checked):
+	if field not in BILL_STATUS_FIELDS or not re.fullmatch(r"[0-9a-f]{64}", str(bill_key or "")):
+		frappe.throw(_("请选择有效的账单状态。"))
+	file_row = frappe.get_doc(FILE_ROW, source_file_record)
+	if file_row.parenttype != BATCH or file_row.file_type != FULFILLMENT_FILE_TYPE:
+		frappe.throw(_("请选择履约服务账单详情。"), frappe.PermissionError)
+	batch = frappe.get_doc(BATCH, file_row.parent)
+	batch.check_permission("write")
+	snapshot = frappe.db.get_value(SNAPSHOT, {"source_file_record": file_row.name, "source_file_hash": file_row.file_hash,
+		"conversion_status": "成功"}, ["workbook_json"], as_dict=True)
+	if not snapshot or not any(row["bill_key"] == bill_key
+		for row in _bill_keys(_rows_from_snapshot(snapshot, batch.cost_center or "", file_row))):
+		frappe.throw(_("账单明细已变更，请刷新后重试。"))
+	if not frappe.db.exists(BILL_STATUS, bill_key):
+		frappe.get_doc(doctype=BILL_STATUS, bill_key=bill_key, cost_center=batch.cost_center).insert(
+			ignore_permissions=True, ignore_if_duplicate=True)
+	value = 1 if cint(checked) else 0
+	frappe.db.set_value(BILL_STATUS, bill_key, field, value)
+	return {"bill_key": bill_key, "field": field, "checked": bool(value)}
 
 
 @frappe.whitelist()
@@ -248,7 +298,8 @@ def get_analysis(cost_center=None, payment_month=None, fee_type=None, search=Non
 			unmatched.append(row)
 	return {
 		"stores": stores, "months": months, "selected_month": selected_month, "fee_types": fee_types,
-		"bill": {"count": len(bill_rows), "totals": _totals(bill_rows), "by_type": _groups(bill_rows, "fee_type"), "detail": _detail_page(bill_rows, bill_page)},
+		"bill": {"count": len(bill_rows), "totals": _totals(bill_rows), "by_type": _groups(bill_rows, "fee_type"),
+			"detail": _load_bill_statuses(_detail_page(bill_rows, bill_page))},
 		"payment": {"count": len(payment_rows), "totals": _totals(payment_rows), "by_type": _groups(payment_rows, "fee_type"), "detail": _detail_page(payment_rows, payment_page)},
 		"matched": {"count": len(matched), "totals": _totals(matched)},
 		"unmatched_payment": {"count": len(unmatched), "totals": _totals(unmatched)},

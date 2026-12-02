@@ -1,0 +1,15 @@
+{
+ "doctype": "DocType",
+ "module": "Fengjing Business",
+ "name": "Temu Fulfillment Bill Status",
+ "engine": "InnoDB",
+ "autoname": "field:bill_key",
+ "field_order": ["bill_key", "cost_center", "is_booked", "is_charged"],
+ "fields": [
+  {"fieldname": "bill_key", "fieldtype": "Data", "label": "账单明细标识", "reqd": 1, "read_only": 1},
+  {"fieldname": "cost_center", "fieldtype": "Link", "label": "店铺", "options": "Cost Center", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "is_booked", "fieldtype": "Check", "label": "已记账", "default": "0", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "is_charged", "fieldtype": "Check", "label": "已扣费", "default": "0", "read_only": 1, "in_list_view": 1}
+ ],
+ "permissions": [{"role": "System Manager", "read": 1}]
+}
