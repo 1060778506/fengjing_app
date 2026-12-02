@@ -18,7 +18,7 @@ from frappe.utils.file_manager import check_max_file_size, get_content_hash, get
 from PIL import Image, UnidentifiedImageError
 
 from ...capture_search import json_object, object_rows, search_pattern, search_text, variant_search_values
-from ...capture_videos import VIDEO_FIELD, save_capture_video, video_upload_progress
+from ...capture_videos import VIDEO_FIELD, save_capture_video, stored_capture_video_groups, video_upload_progress
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
 	DEFAULT_WORKBENCH,
 	LISTING_PROMPT,
@@ -1000,6 +1000,8 @@ def _capture_data(doc):
 			or category_paths("en").get(doc.shopify_category_id) or doc.product_category)
 	if doc.workbench_draft and doc.owner != frappe.session.user:
 		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
+	if doc.platform == MANUAL_PLATFORM:
+		record["main_video_url"] = next(iter(stored_capture_video_groups(doc).get("main", [])), None)
 	if doc.workbench_draft and not doc.draft_group and doc.raw_json:
 		data = frappe.parse_json(doc.raw_json)
 		if isinstance(data, dict) and data.get("captureMode") == "b2b":

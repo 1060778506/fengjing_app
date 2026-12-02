@@ -227,6 +227,10 @@ class ProductCaptureWorkspace {
 			this.renderImages("review", editor);
 		});
 		this.root.on("click", "[data-edit-image]", (event) => this.editDraftImage(event.currentTarget));
+		this.root.on("click", "[data-play-main-video]", (event) => {
+			event.preventDefault();
+			this.openMainVideo(event.currentTarget);
+		});
 		this.root.on("click", "[data-image-to-sku]", (event) => {
 			const button = event.currentTarget;
 			this.useMainImageForSku(this.editorFor(button), Number(button.dataset.imageToSku));
@@ -1461,6 +1465,7 @@ class ProductCaptureWorkspace {
 		const { record = {}, image_groups: groups = {}, sku_rows: skuRows } = data;
 		const upload = record.b2b_upload;
 		const id = Number(editor.data("productDraft"));
+		editor.data("mainVideoUrl", record.main_video_url || "");
 		if (!id) this.imageGroups = { main: [], detail: [], review: [], ...groups };
 		const imageSection = (group, label) => `
 			<section class="pcap-manual-images${group === "review" ? " pcap-review-photos" : ""}">
@@ -1555,6 +1560,29 @@ class ProductCaptureWorkspace {
 			if (row.initial_sku) sku.dataset.initialSku = "";
 		}
 		if (!id && record.name) this.patchStatus(this.data);
+	}
+
+	openMainVideo(link) {
+		this.hideHoverPreview();
+		const dialog = $(`
+			<dialog class="pcap-video-dialog" aria-label="商品视频">
+				<video controls playsinline preload="metadata" aria-label="商品视频"></video>
+				<p role="status" hidden>视频加载失败，请刷新后重试。</p>
+				<div class="pcap-prompt-actions"><button type="button" class="btn btn-default" data-close-video>关闭</button></div>
+			</dialog>`).appendTo(this.root)[0];
+		const video = dialog.querySelector("video");
+		video.addEventListener("error", () => { dialog.querySelector('[role="status"]').hidden = false; });
+		dialog.querySelector("[data-close-video]").addEventListener("click", () => dialog.close());
+		dialog.addEventListener("close", () => {
+			video.pause();
+			video.removeAttribute("src");
+			video.load();
+			dialog.remove();
+			if (link.isConnected) link.focus({ preventScroll: true });
+		}, { once: true });
+		video.src = link.href;
+		dialog.showModal();
+		void video.play().catch(() => {});
 	}
 
 	async openCaptureReview(button) {
@@ -2098,7 +2126,16 @@ class ProductCaptureWorkspace {
 				</button>
 				${this.imageFileInput(group, !sku)}
 			</div>`;
-		const grid = editor.find(`[data-image-group="${group}"]`).html(cards + upload);
+		const videoUrl = group === "main" ? editor.data("mainVideoUrl") : "";
+		const mainVideo = videoUrl?.startsWith("/private/files/") ? `
+			<figure>
+				<a class="pcap-video-preview" href="${this.esc(videoUrl)}" data-play-main-video aria-label="播放商品视频" aria-haspopup="dialog">
+					<video src="${this.esc(videoUrl)}" muted playsinline preload="metadata" aria-hidden="true"></video>
+					<span aria-hidden="true">▶</span>
+				</a>
+				<figcaption>商品视频</figcaption>
+			</figure>` : "";
+		const grid = editor.find(`[data-image-group="${group}"]`).html(mainVideo + cards + upload);
 		grid.find("[data-preview]").each((_, image) => this.showImageSize(image));
 		if (group === "main" || sku) {
 			this.updateMainSkuButtons(editor);
