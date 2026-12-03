@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from unicodedata import normalize
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import frappe
 import requests
@@ -16,6 +16,7 @@ from frappe.utils import cint, get_datetime, now_datetime
 from PIL import Image, ImageOps, UnidentifiedImageError
 from urllib3.filepost import choose_boundary, encode_multipart_formdata
 
+from ...ai_reference_images import AI_REFERENCE_WIDTH, ai_temporary_image_filename, ai_temporary_image_label, limit_ai_reference_width
 from .fengjing_product_capture import (
 	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, active_shopify_links,
 	manual_sku_rows, push_active, require_editable_capture, shopify_video_file,
@@ -30,7 +31,6 @@ VIDEO_PUSH_TIMEOUT = 900
 PRODUCT_FIELDS = "id handle status variants(first: 2) { nodes { id } }"
 LOCATION_ID = re.compile(r"gid://shopify/Location/[0-9]+")
 VARIANT_OPTION = "Pack"
-AI_IMAGE_WIDTH = 800
 AI_IMAGE_MANIFEST_TTL = 24 * 60 * 60
 
 
@@ -391,10 +391,9 @@ def _resize_for_ai(content):
 	try:
 		with Image.open(io.BytesIO(content)) as source:
 			image = ImageOps.exif_transpose(source)
-			height = max(1, round(image.height * AI_IMAGE_WIDTH / image.width))
-			if height > 12000:
+			if round(image.height * min(image.width, AI_REFERENCE_WIDTH) / image.width) > 12000:
 				raise ShopifyPushError("主图比例超出范围，请更换图片。")
-			image = image.convert("RGBA").resize((AI_IMAGE_WIDTH, height), Image.Resampling.LANCZOS)
+			image = limit_ai_reference_width(image).convert("RGBA")
 			background = Image.new("RGB", image.size, "white")
 			background.paste(image, mask=image.getchannel("A"))
 			output = io.BytesIO()
@@ -450,18 +449,22 @@ def prepare_ai_images(store, sources, document=None, draft_token=None, run_id=No
 			if not client.can_delete_files:
 				raise ShopifyPushError("上传和清理 AI 临时图片需要 Shopify 的 write_files 权限。")
 			files, filenames = {}, []
-			for index, name in enumerate(sources):
+			for name in sources:
 				content = frappe.get_doc("File", name).get_content() if name else next(new_images)[0]
 				image = _resize_for_ai(content)
 				digest = hashlib.sha256(image).hexdigest()[:32]
-				filename = f"fj-ai-temp-{batch}-{digest}.jpg"
+				# In-flight runs may still have an attachment under the old naming scheme.
+				legacy_name = f"fj-ai-temp-{batch}-{digest}.jpg"
+				filename = legacy_name if legacy_name in manifest["files"] else ai_temporary_image_filename(
+					"jpg", identifier=uuid5(NAMESPACE_URL, f"fengjing/shopify/ai-images/{batch}/{digest}"),
+				)
 				filenames.append(filename)
 				if filename not in files:
 					tracked_id = manifest["files"].get(filename)
 					if tracked_id:
 						files[filename] = {"id": tracked_id, "fileStatus": "PROCESSING"}
 					else:
-						file = client._upload_file(image, filename, f"AI 临时图片 {index + 1}")
+						file = client._upload_file(image, filename, ai_temporary_image_label(filename))
 						manifest["files"][filename] = file["id"]
 						cache.set_value(cache_key, manifest, expires_in_sec=AI_IMAGE_MANIFEST_TTL)
 						files[filename] = file

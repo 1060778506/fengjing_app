@@ -3,7 +3,7 @@ import io
 import re
 import time
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import frappe
 import requests
@@ -11,6 +11,7 @@ from frappe.utils import cint
 from frappe.utils.file_manager import get_max_file_size
 from PIL import Image, ImageOps
 
+from ...ai_reference_images import ai_temporary_image_filename, ai_temporary_image_label, resize_ai_redraw_reference
 from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import (
 	CONFIG_DOCTYPE, TeamorouterRequestError, _get_teamorouter_config, _teamorouter_json,
 )
@@ -222,6 +223,30 @@ def _release_group(state, task):
 			frappe.log_error(title="AI 绘图商品组释放失败")
 
 
+def render_redraw(task, content, suffix, row_name, model, prompt, width, height, kind, store):
+	content, _ = resize_ai_redraw_reference(content)
+	key, base_url, _ = _get_teamorouter_config(row_name)
+	filename = ai_temporary_image_filename(suffix, identifier=UUID(task))
+	with requests.Session() as session:
+		session.trust_env = False
+		client = ShopifyClient(session, _store(store))
+		if not client.can_delete_files:
+			raise ShopifyPushError("重绘暂存和清理原图需要 Shopify 的 write_files 权限。")
+		file_id = None
+		try:
+			file = client._upload_file(content, filename, ai_temporary_image_label(filename))
+			file_id = file["id"]
+			ready = client._wait_for_images({filename: file})
+			source_url = ready[filename]["image"]["url"]
+			if urlsplit(source_url).netloc != "cdn.shopify.com" or not source_url.startswith("https://"):
+				raise ShopifyPushError("Shopify 未返回有效的原图 CDN 链接。")
+			rendered = _provider_edit(kind, model, prompt, source_url, INPUT_MIME_TYPES[suffix],
+			                         width, height, key, base_url)
+		finally:
+			warning = _delete_redraw_source(client, filename, file_id)
+	return _output_image(rendered, width, height), warning
+
+
 def run_redraw(task, row_name, model, prompt, width, height, kind, store):
 	state = _get(task, "state")
 	if not state:
@@ -236,26 +261,8 @@ def run_redraw(task, row_name, model, prompt, width, height, kind, store):
 			raise TeamorouterRequestError("原图暂存已过期，请重试。")
 		content, suffix = source
 		_set(task, "state", {**state, "status": "running", "started": time.time()})
-		key, base_url, _ = _get_teamorouter_config(row_name)
-		filename = f"fj-ai-temp-redraw-{task}.{suffix}"
-		with requests.Session() as session:
-			session.trust_env = False
-			client = ShopifyClient(session, _store(store))
-			if not client.can_delete_files:
-				raise ShopifyPushError("重绘暂存和清理原图需要 Shopify 的 write_files 权限。")
-			file_id = None
-			try:
-				file = client._upload_file(content, filename, "AI 重绘临时原图")
-				file_id = file["id"]
-				ready = client._wait_for_images({filename: file})
-				source_url = ready[filename]["image"]["url"]
-				if urlsplit(source_url).netloc != "cdn.shopify.com" or not source_url.startswith("https://"):
-					raise ShopifyPushError("Shopify 未返回有效的原图 CDN 链接。")
-				rendered = _provider_edit(kind, model, prompt, source_url, INPUT_MIME_TYPES[suffix],
-				                         width, height, key, base_url)
-			finally:
-				warning = _delete_redraw_source(client, filename, file_id)
-		_set(task, "result", _output_image(rendered, width, height))
+		result, warning = render_redraw(task, content, suffix, row_name, model, prompt, width, height, kind, store)
+		_set(task, "result", result)
 		final = {"status": "ready"}
 	except (ShopifyPushError, TeamorouterRequestError, frappe.ValidationError) as error:
 		final["error"] = str(error)

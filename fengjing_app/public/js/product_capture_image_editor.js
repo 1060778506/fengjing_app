@@ -1,4 +1,4 @@
-import { mountDetailCrop } from "./product_capture_detail_crop.js?v=3";
+import { mountDetailCrop } from "./product_capture_detail_crop.js?v=5";
 
 const DEFAULT_SIZE = 1728;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -25,7 +25,9 @@ function limitCrop(area, { left, top, size }) {
 }
 
 export function openProductImageEditor({
-	root, products, selected, save, saveDetail, redraw, saveRedraws, lockRedraw, loadSource, dropProducts,
+	root, products, selected, save, saveDetail, queueRedraw, waitRedraw, forgetRedraw, saveRedraws, reserveRedraw, releaseRedraw, canEdit,
+	initialRedraw = [],
+	loadSource, dropProducts, onTaskState, onTaskSelect, onGroupSelect, onNewTask,
 	focusBack, onClose, settings, models = [], detailProductToken, rememberDetailProduct,
 }) {
 	const groups = products.filter(product => product.entries.length);
@@ -50,13 +52,15 @@ export function openProductImageEditor({
 				<button type="button" class="btn btn-default" data-photo-tab="crop" aria-pressed="false">裁切</button>
 			</div>
 			<div class="pcap-photo-header-actions">
-				<button type="button" class="btn btn-default btn-sm" data-photo-background hidden>后台继续</button>
 				<button type="button" class="btn btn-default pcap-photo-close" data-photo-close aria-label="关闭">×</button>
 			</div>
 		</header>
 		<div class="pcap-photo-layout">
-			<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片" tabindex="0"></aside>
-			<aside class="pcap-photo-library pcap-detail-library" data-detail-library aria-label="草稿商品" hidden></aside>
+			<div class="pcap-photo-sidebar">
+				<label>商品组<select class="form-control" data-photo-group></select></label>
+				<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片" tabindex="0"></aside>
+				<aside class="pcap-photo-library pcap-detail-library" data-detail-library aria-label="草稿商品" hidden></aside>
+			</div>
 			<section class="pcap-detail-crop" data-photo-panel="detail" aria-label="裁切详情页" hidden>
 				<p class="pcap-detail-crop-help">点击长图添加分割线，拖动可调整位置，右键可删除。</p>
 				<div class="pcap-detail-scroll" tabindex="0" aria-label="详情长图">
@@ -64,6 +68,7 @@ export function openProductImageEditor({
 				</div>
 				<footer class="pcap-crop-footer">
 					<span role="status" data-detail-crop-status>请选择商品。</span>
+					<span data-detail-crop-lock hidden>有详情图正在其他任务中处理，暂时不能裁切。</span>
 					<button type="button" class="btn btn-default" data-detail-crop-save disabled>裁切并且保存</button>
 					<button type="button" class="btn btn-primary" data-detail-crop-next disabled>裁切并下一个</button>
 				</footer>
@@ -103,11 +108,17 @@ export function openProductImageEditor({
 				</div>
 				<footer class="pcap-crop-footer">
 					<span role="status" data-photo-status></span>
+					<span data-crop-lock hidden>此图正在其他任务中处理或已更新。</span>
 					<button type="button" class="btn btn-default" data-crop-save>裁切</button>
 					<button type="button" class="btn btn-primary" data-crop-next aria-keyshortcuts="C"
 						title="裁切并下一张（C）">裁切并下一张</button>
 				</footer>
 			</section>
+			<aside class="pcap-photo-tasks">
+				<h4>任务</h4>
+				<button type="button" class="btn btn-default btn-sm" data-photo-new-task>新建任务</button>
+				<div data-photo-task-list></div>
+			</aside>
 		</div>
 		<img class="pcap-photo-outside-preview" data-photo-hover-image popover="manual" alt="" aria-hidden="true">`;
 	root.append(dialog);
@@ -124,17 +135,21 @@ export function openProductImageEditor({
 	const crop = find("[data-crop-save]");
 	const next = find("[data-crop-next]");
 	const library = find("[data-photo-library]");
-	const backgroundButton = find("[data-photo-background]");
+	const closeButton = find("[data-photo-close]");
 	const hoverImage = find("[data-photo-hover-image]");
 	const aiProducts = find("[data-ai-products]");
 	const aiEmpty = find("[data-ai-empty]");
 	const redrawButton = find("[data-ai-draw-execute]");
 	const saveButton = find("[data-ai-draw-save]");
 	const redrawStatus = find("[data-ai-redraw-status]");
+	const groupSelect = find("[data-photo-group]");
+	const newTaskButton = find("[data-photo-new-task]");
+	const taskList = find("[data-photo-task-list]");
 	const thumbs = new Map();
 	const thumbnailGroups = new Map();
 	const aiSelections = new Map();
 	const redrawResults = new Map();
+	const jobsByEntry = new Map();
 	let active = selected;
 	let area;
 	let originalUrl;
@@ -148,6 +163,40 @@ export function openProductImageEditor({
 	let savingRedraws = false;
 	let awaitingRedrawSave = false;
 	let hoveredImage = null;
+	let navigationKey;
+	let taskState;
+	groupSelect.addEventListener("change", () => onGroupSelect(groupSelect.value));
+	newTaskButton.addEventListener("click", onNewTask);
+	taskList.addEventListener("click", event => {
+		const button = event.target.closest("[data-photo-task]");
+		if (button) onTaskSelect(Number(button.dataset.photoTask));
+	});
+
+	function renderNavigation(group, groups, tasks) {
+		const key = JSON.stringify([group, groups, tasks]);
+		if (key === navigationKey) return;
+		navigationKey = key;
+		groupSelect.replaceChildren(...groups.map(item => {
+			const option = new Option(item.label, item.key);
+			option.disabled = item.disabled;
+			return option;
+		}));
+		groupSelect.value = group;
+		taskList.replaceChildren(...tasks.map(({ id, label, state, active }) => {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "btn btn-default btn-sm";
+			button.dataset.photoTask = id;
+			button.setAttribute("aria-pressed", String(active));
+			const name = document.createElement("strong");
+			name.textContent = `任务 ${id}`;
+			const info = document.createElement("small");
+			info.textContent = `${label} · ${state}`;
+			button.append(name, info);
+			return button;
+		}));
+		updateControls();
+	}
 
 	function hideHoverImage() {
 		hoveredImage = null;
@@ -183,21 +232,34 @@ export function openProductImageEditor({
 	dialog.addEventListener("scroll", hideHoverImage, true);
 
 	function updateControls() {
-		crop.disabled = widthInput.disabled = heightInput.disabled = busy || loadingImage || !area;
+		const canSwitch = !busy && !savingRedraws;
+		const cropLocked = !canEdit(active);
+		find("[data-crop-lock]").hidden = !cropLocked;
+		box.inert = cropLocked;
+		crop.disabled = widthInput.disabled = heightInput.disabled = busy || loadingImage || !area || cropLocked;
 		next.disabled = crop.disabled;
 		for (const button of rotateButtons) button.disabled = crop.disabled;
 		const working = busy || drawing || savingRedraws;
-		find("[data-photo-close]").disabled = working;
-		backgroundButton.hidden = !awaitingRedrawSave;
-		backgroundButton.disabled = savingRedraws;
-		for (const { button } of thumbs.values()) button.disabled = working;
+		closeButton.disabled = groupSelect.disabled = newTaskButton.disabled = !canSwitch;
+		for (const button of taskList.querySelectorAll("button")) button.disabled = !canSwitch;
+		for (const [entry, { button }] of thumbs) {
+			button.disabled = working || (dialog.dataset.photoMode === "ai" && !aiSelections.has(entry) && !canEdit(entry));
+			button.title = canEdit(entry) ? "" : "此图正在其他任务中处理或已更新";
+		}
 		for (const tab of dialog.querySelectorAll("[data-photo-tab]")) {
 			tab.disabled = working || (awaitingRedrawSave && tab.dataset.photoTab !== "ai");
 		}
 		for (const control of aiProducts.querySelectorAll("input, select, textarea, button")) control.disabled = working;
-		redrawButton.disabled = working || ![...aiSelections.keys()].some(entry => !redrawResults.get(entry)?.file);
+		redrawButton.disabled = working || ![...aiSelections.keys()].some(entry => !redrawResults.get(entry)?.file && canEdit(entry));
 		saveButton.disabled = working || !awaitingRedrawSave || !aiSelections.size ||
 			![...aiSelections.keys()].every(entry => redrawResults.get(entry)?.file);
+		detailCrop.refreshAvailability();
+		const state = savingRedraws || busy ? "保存中" : drawing ? "重绘中" : awaitingRedrawSave
+			? (aiProducts.querySelector("[data-retry-redraw]") ? "待重试" : "待保存") : "编辑中";
+		if (taskState !== state) {
+			taskState = state;
+			onTaskState(state);
+		}
 	}
 
 	function updateThumbs() {
@@ -214,7 +276,10 @@ export function openProductImageEditor({
 			clearRedrawResult(entry);
 			image.remove();
 			aiSelections.delete(entry);
+			void forgetResult(entry);
+			releaseRedraw(entry);
 		} else {
+			if (!canEdit(entry)) return;
 			const tile = document.createElement("figure");
 			const result = document.createElement("div");
 			result.className = "pcap-redraw-result";
@@ -243,6 +308,10 @@ export function openProductImageEditor({
 		}
 		thumb.aiProduct.hidden = !thumb.aiImages.childElementCount;
 		aiEmpty.hidden = aiSelections.size > 0;
+		if (awaitingRedrawSave && !aiSelections.size) {
+			awaitingRedrawSave = false;
+			redrawStatus.textContent = "";
+		}
 		updateThumbs();
 		updateControls();
 	}
@@ -264,6 +333,17 @@ export function openProductImageEditor({
 		panel.hidden = false;
 		if (!value.file) {
 			panel.textContent = value.message;
+			if (value.failed) {
+				const retry = document.createElement("button");
+				retry.type = "button";
+				retry.className = "pcap-redraw-retry";
+				retry.disabled = drawing || busy || savingRedraws;
+				retry.dataset.retryRedraw = "";
+				retry.textContent = "重试";
+				retry.setAttribute("aria-label", `重试${entry.label}的重绘`);
+				retry.addEventListener("click", () => void runRedraws([entry]));
+				panel.append(retry);
+			}
 			return;
 		}
 		const url = URL.createObjectURL(value.file);
@@ -280,15 +360,50 @@ export function openProductImageEditor({
 		remove.setAttribute("aria-label", `删除${entry.label}的重绘结果`);
 		remove.addEventListener("click", () => {
 			clearRedrawResult(entry);
+			void forgetResult(entry);
 			redrawStatus.textContent = "可重新绘制这张图片，或取消选中后保存其他结果。";
 			updateControls();
 		});
 		panel.append(preview, label, remove);
 	}
 
-	async function runRedraws() {
-		if (redrawButton.disabled) return;
-		const tasks = [...aiSelections.keys()].filter(entry => !redrawResults.get(entry)?.file).map(entry => {
+	async function forgetResult(entry) {
+		const job = jobsByEntry.get(entry);
+		if (!job) return;
+		try {
+			await forgetRedraw(job.names);
+			if (jobsByEntry.get(entry) === job) jobsByEntry.delete(entry);
+		} catch {
+			redrawStatus.textContent = "未能清理后台结果，请稍后再试。";
+		}
+	}
+
+	async function trackRedraws(jobs) {
+		const total = jobs.length;
+		let completed = 0;
+		redrawStatus.textContent = `正在重绘 0 / ${total}`;
+		await Promise.all(jobs.map(async ({ entry, job }) => {
+			try {
+				showRedrawResult(entry, { message: "等待后台绘图…" });
+				const file = await waitRedraw(job, state => {
+					job.status = state.status;
+					const message = state.status === "queued" ? "正在排队…" : state.attempt > 1
+						? `正在重试 ${state.attempt - 1} / 3…` : "正在重绘…";
+					showRedrawResult(entry, { message });
+				});
+				showRedrawResult(entry, { file });
+			} catch (error) {
+				showRedrawResult(entry, { message: error?.message || "重绘失败。", failed: true });
+			}
+			redrawStatus.textContent = `已处理 ${++completed} / ${total}`;
+		}));
+		const failures = aiProducts.querySelectorAll("[data-retry-redraw]").length;
+		redrawStatus.textContent = failures ? `${failures} 张重绘失败，可在对应图片上重试。` : "重绘完成，请检查图片后保存。";
+	}
+
+	async function runRedraws(entries) {
+		if (busy || drawing || savingRedraws) return;
+		const tasks = entries.filter(entry => aiSelections.has(entry) && !redrawResults.get(entry)?.file).map(entry => {
 			const card = thumbs.get(entry).aiProduct;
 			const options = {
 				model: card.querySelector("[data-ai-draw-model]").value,
@@ -298,36 +413,36 @@ export function openProductImageEditor({
 			};
 			return { entry, options };
 		});
-		if (tasks.some(({ options }) => !options.model || !options.prompt ||
+		if (!tasks.length) return;
+		const newTasks = tasks.filter(({ entry }) => {
+			const job = jobsByEntry.get(entry);
+			return !job || job.status === "failed";
+		});
+		if (newTasks.some(({ options }) => !options.model || !options.prompt ||
 			![options.width, options.height].every(value => Number.isSafeInteger(value) && value > 0))) {
 			redrawStatus.textContent = "请为每个选中商品填写提示词、模型及有效的生成尺寸。";
 			return;
 		}
+		if (!reserveRedraw([...aiSelections.keys()])) {
+			redrawStatus.textContent = "选图正在其他任务中处理或已更新，请取消选中后再试。";
+			return;
+		}
 
 		drawing = awaitingRedrawSave = true;
-		lockRedraw(true);
-		const total = tasks.length;
-		let completed = 0;
-		let failures = 0;
-		for (const { entry } of tasks) showRedrawResult(entry, { message: "等待重绘…" });
-		redrawStatus.textContent = `正在重绘 0 / ${total}`;
 		updateControls();
-		const work = async () => {
-			while (tasks.length) {
-				const { entry, options } = tasks.shift();
-				showRedrawResult(entry, { message: "正在重绘…" });
-				try {
-					showRedrawResult(entry, { file: await redraw(entry, options) });
-				} catch (error) {
-					failures++;
-					showRedrawResult(entry, { message: error.message || "重绘失败，请重试。" });
-				}
-				redrawStatus.textContent = `已处理 ${++completed} / ${total}`;
-			}
-		};
 		try {
-			await Promise.all([work(), work()]);
-			redrawStatus.textContent = failures ? `${failures} 张重绘失败，可重试或取消选中。` : "重绘完成，请检查图片后保存。";
+			redrawStatus.textContent = "正在提交后台任务…";
+			if (newTasks.length) {
+				const queued = await queueRedraw(newTasks);
+				for (const { entry, job } of queued) {
+					job.names = [...(jobsByEntry.get(entry)?.names || []), job.name];
+					jobsByEntry.set(entry, job);
+				}
+			}
+			await trackRedraws(tasks.map(({ entry }) => ({ entry, job: jobsByEntry.get(entry) })));
+		} catch (error) {
+			redrawStatus.textContent = error?.message || "无法提交重绘任务，请重试。";
+			for (const { entry } of newTasks) showRedrawResult(entry, { message: redrawStatus.textContent, failed: true });
 		} finally {
 			drawing = false;
 			updateControls();
@@ -350,9 +465,10 @@ export function openProductImageEditor({
 				clearRedrawResult(entry);
 				if (entry === active) area = undefined;
 			}
+			await Promise.all(changes.map(({ entry }) => forgetResult(entry)));
 			awaitingRedrawSave = false;
 			hideHoverImage();
-			lockRedraw(false);
+			releaseRedraw();
 			redrawStatus.textContent = "已将重绘图片保存到商品草稿。";
 		} catch (error) {
 			redrawStatus.textContent = error.message || "重绘结果保存失败，请重试。";
@@ -490,9 +606,11 @@ export function openProductImageEditor({
 	const detailCrop = mountDetailCrop({
 		library: find("[data-detail-library]"), panel: find('[data-photo-panel="detail"]'), products,
 		productToken: detailProductToken, rememberProduct: rememberDetailProduct,
+		canEdit: entries => entries.every(canEdit),
 		setSaving: saving => { busy = saving; updateControls(); },
+		onLastSave: closeDialog,
 		save: async (product, originals, files) => {
-			const images = await saveDetail(product.id, originals.map(entry => entry.image), files);
+			const images = await saveDetail(product.id, originals, files);
 			for (const entry of originals) {
 				if (aiSelections.has(entry)) toggleAiImage(entry);
 				thumbs.get(entry).button.remove();
@@ -595,6 +713,7 @@ export function openProductImageEditor({
 			for (const panel of dialog.querySelectorAll("[data-photo-panel]")) panel.hidden = panel.dataset.photoPanel !== tab;
 			for (const btn of dialog.querySelectorAll("[data-photo-tab]")) btn.setAttribute("aria-pressed", String(btn === button));
 			updateThumbs();
+			updateControls();
 			library.style.setProperty("--pcap-thumb-size", tab === "ai" ? "112px" : "84px");
 			if (tab === "detail") detailCrop.show();
 			if (tab === "crop") {
@@ -713,7 +832,7 @@ export function openProductImageEditor({
 	document.addEventListener("keydown", handleCropShortcut);
 
 	async function applyCrop(advance) {
-		if (!area || busy || loadingImage) return;
+		if (crop.disabled) return;
 		applySize();
 		const entry = active;
 		const selection = area;
@@ -770,24 +889,23 @@ export function openProductImageEditor({
 
 	crop.addEventListener("click", () => applyCrop(false));
 	next.addEventListener("click", () => applyCrop(true));
-	redrawButton.addEventListener("click", runRedraws);
+	redrawButton.addEventListener("click", () => void runRedraws([...aiSelections.keys()]));
 	saveButton.addEventListener("click", acceptRedraws);
-	const closeDialog = () => {
-		if (busy || drawing || savingRedraws) return;
-		if (awaitingRedrawSave && !window.confirm("放弃尚未保存的重绘结果？")) return;
+	function closeDialog() {
+		if (busy || savingRedraws) return;
 		dialog.close();
 		hideHoverImage();
+		if (awaitingRedrawSave) return;
 		resizeStage.disconnect();
 		document.removeEventListener("keydown", handleCropShortcut);
 		window.removeEventListener("resize", positionHoverImage);
 		++version;
 		for (const entry of redrawResults.keys()) clearRedrawResult(entry);
-		if (awaitingRedrawSave) lockRedraw(false);
 		URL.revokeObjectURL(originalUrl || "");
 		dialog.remove();
 		onClose();
 		focusBack();
-	};
+	}
 	const isNewProductDrop = event => {
 		if (!awaitingRedrawSave || event.target !== dialog) return false;
 		const bounds = dialog.getBoundingClientRect();
@@ -805,18 +923,44 @@ export function openProductImageEditor({
 		event.preventDefault();
 		dropProducts(Array.from(event.dataTransfer.files), event);
 	});
-	find("[data-photo-close]").addEventListener("click", closeDialog);
-	backgroundButton.addEventListener("click", () => {
-		hideHoverImage();
-		dialog.close();
-	});
+	closeButton.addEventListener("click", closeDialog);
 	dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 	dialog.showModal();
-	toggleAiImage(selected);
+	if (initialRedraw.length) {
+		for (const { entry, job } of initialRedraw) {
+			if (!aiSelections.has(entry)) toggleAiImage(entry);
+			jobsByEntry.set(entry, job);
+			const controls = thumbs.get(entry).aiProduct;
+			const model = controls.querySelector("[data-ai-draw-model]");
+			if (![...model.options].some(option => option.value === job.options.model)) {
+				model.add(new Option(job.options.model, job.options.model));
+			}
+			model.value = job.options.model;
+			controls.querySelector("[data-ai-draw-prompt]").value = job.options.prompt;
+			controls.querySelector("[data-ai-width]").value = job.options.width;
+			controls.querySelector("[data-ai-height]").value = job.options.height;
+		}
+		drawing = awaitingRedrawSave = true;
+		updateControls();
+		void trackRedraws(initialRedraw).finally(() => {
+			drawing = false;
+			updateControls();
+		});
+	} else toggleAiImage(selected);
 	void select(selected);
 	return {
+		renderNavigation,
+		refreshLocks: updateControls,
+		hide() {
+			if (busy || savingRedraws) return false;
+			hideHoverImage();
+			if (dialog.open) dialog.close();
+			return true;
+		},
 		show() {
 			if (!dialog.open) dialog.showModal();
+			updateControls();
+			if (dialog.dataset.photoMode === "crop" && !area && !loadingImage) void select(active);
 		},
 	};
 }

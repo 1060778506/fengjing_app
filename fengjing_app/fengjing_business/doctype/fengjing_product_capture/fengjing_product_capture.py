@@ -82,6 +82,8 @@ class FengjingProductCapture(Document):
 	def on_trash(self):
 		if not capture_can_delete(self):
 			frappe.throw("只能删除尚未推送到 Shopify、且当前未在推送中的商品。")
+		from ..fengjing_capture_redraw_task.fengjing_capture_redraw_task import delete_capture_tasks
+		delete_capture_tasks(self.name)
 
 
 def _text(value, limit):

@@ -17,20 +17,28 @@ MAX_PROMPT_LENGTH = 24000
 REDRAW_INDIVIDUAL = "逐张重绘"
 REDRAW_COMBINED = "合并参考图"
 DEFAULT_DRAWING_PROMPT_NAME = "默认提示词"
-REMOVE_GIFTS_INSTRUCTION = "去掉画面中所有赠品和赠品相关文字；保留商品本体、原本随货销售的配件及其规格。"
-DRAWING_RESTRICTION = "仅处理水印、文字和赠品，不改动商品本体，不添加原图没有的信息。"
+LEGACY_B2B_DRAWING_PROMPT = (
+	"移除图片中的半透明水印，自然还原水印覆盖的区域。"
+	"将图片中的说明文字翻译成准确、自然的英文，并保持排版清晰。"
+	"完整保留原图中的尺寸、重量、单位和标注对应的位置，不修改任何数值。"
+	"保持产品的形状、比例、颜色、材质、结构、配件和数量。"
+	"仅处理水印、文字和赠品，不改动商品本体，不添加原图没有的信息。\n"
+	"去掉画面中所有赠品和赠品相关文字；保留商品本体、原本随货销售的配件及其规格。"
+)
+PREVIOUS_B2B_DRAWING_PROMPT = (
+	"将参考图整理为清晰的 B2B 商品图。保持商品本体的外形、比例、颜色、材质、结构、数量及随货配件与参考图一致。保留商品本体上的品牌和实物标识。整理时可省略单独的赠品促销内容和可编辑的装饰性文字叠层。\n"
+	"把商品说明、规格、尺寸线旁的文字和单位说明完整翻译为自然英文。尺寸和重量标注必须使用英文，包括近似词。将“约12cm”写成“Approx. 12 cm”，将“约1.5公斤”写成“Approx. 1.5 kg”。原数值、单位含义、标注位置和所指部位保持一致。输出的说明和规格中不得残留中文或中英混排。不添加参考图中没有的规格、卖点或配件。"
+)
+DEFAULT_B2B_DRAWING_PROMPT = (
+	"将参考图整理为清晰的商品图。保持商品本体的外形、比例、颜色、材质、结构、数量及随货配件与参考图一致。保留商品本体上的品牌和实物标识。整理时可省略单独的赠品促销内容和可编辑的装饰性文字叠层。\n"
+	"将原图中清晰可辨的商品说明和规格标注完整翻译成自然英文，包括尺寸、重量、单位和表示近似的词。逐项保留原图数值、单位含义、标注位置和所指部位。参考图是所有规格的唯一来源。原图没有或无法辨认的规格留空，不推测、不补写。输出的说明和规格只使用英文，不保留中文或中英混排。"
+)
 DEFAULT_DRAWING_PRESET = {
 	"preset_name": "商品图英文整理",
 	"width": 1728,
 	"height": 1728,
 	"model": "gpt-image-2.6-sunburst",
-	"instructions": (
-		"移除图片中的半透明水印，自然还原水印覆盖的区域。"
-		"将图片中的说明文字翻译成准确、自然的英文，并保持排版清晰。"
-		"完整保留原图中的尺寸、重量、单位和标注对应的位置，不修改任何数值。"
-		"保持产品的形状、比例、颜色、材质、结构、配件和数量。"
-		+ DRAWING_RESTRICTION + "\n" + REMOVE_GIFTS_INSTRUCTION + "\n"
-	),
+	"instructions": DEFAULT_B2B_DRAWING_PROMPT,
 }
 DEFAULT_OZON_DRAWING_PRESET = {
 	"preset_name": "商品图基础重绘",
@@ -203,6 +211,12 @@ def seed_product_capture_settings():
 				"prompt_name": DEFAULT_DRAWING_PROMPT_NAME, "instructions": preset.instructions,
 			})
 			preset.instructions = ""
+			updated = True
+	b2b_preset_keys = {row.preset_key for row in settings.drawing_presets if (row.platform or B2B) == B2B}
+	for row in settings.drawing_prompts:
+		if (row.preset_key in b2b_preset_keys and row.prompt_name == DEFAULT_DRAWING_PROMPT_NAME
+			and (row.instructions or "").strip() in {LEGACY_B2B_DRAWING_PROMPT, PREVIOUS_B2B_DRAWING_PROMPT}):
+			row.instructions = DEFAULT_DRAWING_PRESET["instructions"]
 			updated = True
 	if updated:
 		settings.save(ignore_permissions=True)

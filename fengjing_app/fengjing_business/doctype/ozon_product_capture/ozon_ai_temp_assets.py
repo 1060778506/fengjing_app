@@ -9,6 +9,7 @@ import frappe
 import requests
 from PIL import Image, ImageOps
 
+from ...ai_reference_images import ai_temporary_image_filename, ai_temporary_image_label, limit_ai_reference_width
 from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import CONFIG_DOCTYPE
 from .ozon_product_capture import DOCTYPE
 
@@ -70,8 +71,9 @@ class OzonTemporaryImage:
 			raise ShopifyTemporaryImageError(f"Shopify 暂存图片失败（{field}）。")
 		return result
 
-	def upload(self, task, content, mime):
-		filename = f"fj-ozon-ai-{task}.{mime.split('/')[-1]}"
+	def upload(self, content, mime):
+		extension = "jpg" if mime == "image/jpeg" else mime.split("/")[-1]
+		filename = ai_temporary_image_filename(extension)
 		staged = self.graphql("stagedUploadsCreate",
 			"mutation($input: [StagedUploadInput!]!) { stagedUploadsCreate(input: $input) { "
 			"stagedTargets { url resourceUrl parameters { name value } } userErrors { message } } }",
@@ -85,7 +87,8 @@ class OzonTemporaryImage:
 			raise ShopifyTemporaryImageError("Shopify 未接收暂存图片。")
 		created = self.graphql("fileCreate",
 			"mutation($input: [FileCreateInput!]!) { fileCreate(files: $input) { files { id } userErrors { message } } }",
-			{"input": [{"filename": filename, "contentType": "IMAGE", "originalSource": target["resourceUrl"],
+			{"input": [{"filename": filename, "contentType": "IMAGE", "alt": ai_temporary_image_label(filename),
+				"originalSource": target["resourceUrl"],
 				"duplicateResolutionMode": "RAISE_ERROR"}]})
 		remote = next(iter(created["files"]), None)
 		if not remote:
@@ -167,9 +170,8 @@ def _compressed_file(capture_name, file_id):
 	try:
 		with Image.open(io.BytesIO(file.get_content())) as source:
 			image = ImageOps.exif_transpose(source)
-			image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-			rgba = image.convert("RGBA")
-			background = Image.new("RGB", image.size, "white")
+			rgba = limit_ai_reference_width(image).convert("RGBA")
+			background = Image.new("RGB", rgba.size, "white")
 			background.paste(rgba, mask=rgba.getchannel("A"))
 	except (OSError, ValueError, Image.DecompressionBombError) as exc:
 		raise OzonProductAiError("有商品图片无法读取，请检查该商品的图片后重试。") from exc
@@ -192,11 +194,11 @@ def temporary_image_session(shop):
 			cleanup_temporary_images(temporary, shop)
 
 
-def upload_temporary_images(capture_name, file_ids, task, temporary):
+def upload_temporary_images(capture_name, file_ids, temporary):
 	links = {}
-	for index, file_id in enumerate(file_ids, 1):
+	for file_id in file_ids:
 		try:
-			links[file_id] = temporary.upload(f"product-{task}-{index}", _compressed_file(capture_name, file_id), "image/jpeg")
+			links[file_id] = temporary.upload(_compressed_file(capture_name, file_id), "image/jpeg")
 		except ShopifyTemporaryImageError as exc:
 			raise OzonProductAiError(str(exc)) from exc
 		except (requests.RequestException, ValueError, KeyError) as exc:

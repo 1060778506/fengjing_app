@@ -32,7 +32,7 @@
 .pcap-edit-image:hover { outline: 1px solid var(--primary, #2563eb); }
 .pcap-hover-image { position: fixed; z-index: 1100; display: block; height: auto; pointer-events: none; outline: 1px solid var(--capture-line); border-radius: 6px; background: var(--capture-surface, #fff); box-shadow: 0 10px 32px rgb(0 0 0 / 24%); }
 .pcap-hover-image[hidden] { display: none; }
-.pcap-photo-dialog { box-sizing: border-box; width: min(1100px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--capture-line); border-radius: 10px; background: var(--capture-surface, #fff); color: var(--capture-ink, #222); }
+.pcap-photo-dialog { box-sizing: border-box; width: min(1300px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--capture-line); border-radius: 10px; background: var(--capture-surface, #fff); color: var(--capture-ink, #222); }
 .pcap-photo-dialog::backdrop { background: rgb(0 0 0 / 42%); }
 .pcap-photo-dialog [hidden] { display: none !important; }
 .pcap-photo-header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--capture-line); }
@@ -63,15 +63,25 @@
 .pcap-ai-images img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--capture-panel); }
 .pcap-ai-images figcaption { overflow: hidden; margin-top: 3px; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .pcap-ai-images button { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--capture-line); border-radius: 4px; background: var(--capture-surface, #fff); color: var(--capture-ink); font-size: 16px; line-height: 16px; cursor: pointer; }
+.pcap-ai-images .pcap-redraw-retry { display: block; position: static; width: auto; height: auto; margin-top: 6px; padding: 2px 6px; font-size: 12px; }
 .pcap-ai-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--capture-line); }
 .pcap-ai-footer [role="status"] { margin-right: auto; color: var(--capture-muted); font-size: 12px; }
-.pcap-photo-layout { display: grid; grid-template-columns: minmax(210px, 305px) minmax(0, 1fr); height: min(900px, calc(100dvh - 84px)); }
-.pcap-photo-dialog[data-photo-mode="ai"] .pcap-photo-layout { grid-template-columns: clamp(240px, 29vw, 360px) minmax(0, 1fr); }
+.pcap-photo-layout { display: grid; grid-template-columns: minmax(165px, 250px) minmax(0, 1fr) minmax(124px, 160px); height: min(900px, calc(100dvh - 84px)); }
+.pcap-photo-sidebar { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; border-right: 1px solid var(--capture-line); }
+.pcap-photo-sidebar > label { display: block; margin: 0; padding: 12px 12px 0; }
+.pcap-photo-sidebar select { margin-top: 4px; }
+.pcap-photo-tasks { display: grid; align-content: start; gap: 8px; min-width: 0; min-height: 0; overflow: auto; padding: 12px; border-left: 1px solid var(--capture-line); }
+.pcap-photo-tasks h4 { margin: 0; font-size: 14px; }
+.pcap-photo-tasks [data-photo-task-list] { display: grid; gap: 6px; }
+.pcap-photo-tasks [data-photo-task] { text-align: left; white-space: normal; }
+.pcap-photo-tasks [data-photo-task][aria-pressed="true"] { border-color: var(--primary); }
+.pcap-photo-tasks small { display: block; margin-top: 2px; color: var(--capture-muted); }
+.pcap-photo-dialog [data-crop-lock], .pcap-photo-dialog [data-detail-crop-lock] { color: var(--text-warning, #835600); }
 .pcap-photo-outside-preview {
 	position: fixed; inset: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0;
 	border: 0; border-radius: 6px; background: var(--capture-surface, #fff); box-shadow: 0 8px 24px rgb(0 0 0 / 30%); pointer-events: none;
 }
-.pcap-photo-library { overflow: auto; min-height: 0; padding: 12px; border-right: 1px solid var(--capture-line); }
+.pcap-photo-library { overflow: auto; min-height: 0; padding: 12px; }
 .pcap-photo-library, .pcap-ai-products { scrollbar-width: none; }
 .pcap-photo-library::-webkit-scrollbar, .pcap-ai-products::-webkit-scrollbar { display: none; }
 .pcap-photo-library section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--capture-line); }
@@ -114,9 +124,11 @@
 .pcap-detail-line { position: absolute; left: 0; right: 0; height: 16px; padding: 0; transform: translateY(-50%); border: 0; background: transparent; cursor: ns-resize; touch-action: none; }
 .pcap-detail-line::after { content: ""; display: block; height: 2px; background: #2563eb; box-shadow: 0 0 0 1px #fff; pointer-events: none; }
 .pcap-detail-line:focus-visible { outline: 2px solid #2563eb; }
-@media (max-width: 680px) {
-	.pcap-photo-header-actions:has([data-photo-background]:not([hidden])) { grid-column: 1 / -1; }
-	.pcap-photo-layout, .pcap-photo-dialog[data-photo-mode="ai"] .pcap-photo-layout { grid-template-columns: 1fr; height: auto; }
+@media (max-width: 800px) {
+	.pcap-photo-layout { grid-template-columns: 1fr; height: auto; }
+	.pcap-photo-sidebar, .pcap-photo-tasks { border: 0; }
+	.pcap-photo-tasks { grid-row: 2; border-bottom: 1px solid var(--capture-line); }
+	.pcap-photo-tasks [data-photo-task-list] { grid-auto-flow: column; grid-auto-columns: max-content; overflow: auto; }
 	.pcap-photo-library { max-height: 180px; border-right: 0; border-bottom: 1px solid var(--capture-line); }
 	.pcap-photo-thumbnails { grid-template-columns: repeat(auto-fill, minmax(min(var(--pcap-thumb-size, 112px), 100%), 1fr)); }
 	.pcap-ai-products { max-height: 52dvh; }
@@ -192,6 +204,11 @@
 .pcap-shopify-video-upload span { font-size: 22px; line-height: 1; }
 .pcap-shopify-video-hint { display: block; margin-top: 4px; color: var(--capture-muted); font-size: 10px; line-height: 1.45; }
 .pcap-shopify-video-hint:empty { display: none; }
+.pcap-shopify-video-card { position: relative; }
+.pcap-shopify-video-tooltip { position: absolute; z-index: 5; inset-block-start: 100%; inset-inline-start: 0;
+	visibility: hidden; padding: 6px 9px; border: 1px solid var(--capture-line); border-radius: 5px;
+	background: var(--capture-surface); color: var(--capture-ink); white-space: nowrap; pointer-events: none; }
+.pcap-shopify-video-card:is(:hover, :has(:focus-visible)) .pcap-shopify-video-tooltip { visibility: visible; }
 .pcap-images label { display: block; padding: 5px 3px 0; margin: 0; }
 .pcap-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .pcap-fields > label { min-width: 0; }
@@ -247,6 +264,8 @@
 .pcap-image-section-header [data-toggle-review-selection] { margin-inline-start: auto; }
 .pcap-image-paste { width: 100px; max-width: 45%; height: 25px; padding: 2px 6px; font-size: 12px; }
 .pcap-images [data-sort-gallery-image], .pcap-images [data-sort-gallery-image] .pcap-edit-image { cursor: grab; }
+.pcap-images [data-sort-image-preview] { touch-action: none; user-select: none; }
+.pcap-images .pcap-gallery-moving { opacity: .55; }
 .pcap-images [data-gallery-drop-edge="before"] { box-shadow: -3px 0 var(--primary); }
 .pcap-images [data-gallery-drop-edge="after"] { box-shadow: 3px 0 var(--primary); }
 .pcap-images[data-gallery-drop-edge] { outline: 1px dashed var(--primary); outline-offset: 2px; }

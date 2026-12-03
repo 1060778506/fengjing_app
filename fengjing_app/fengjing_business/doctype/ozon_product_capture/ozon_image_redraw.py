@@ -12,6 +12,7 @@ import requests
 from frappe.utils.file_manager import get_max_file_size
 from PIL import Image, ImageOps
 
+from ...ai_reference_images import resize_ai_redraw_reference
 from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import (
 	CONFIG_DOCTYPE, TeamorouterRequestError, _get_teamorouter_config, _teamorouter_json, get_configured_teamorouter_models,
 )
@@ -361,13 +362,12 @@ def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height,
 			temporary = OzonTemporaryImage(session, store)
 			try:
 				images = []
-				for index, file_name in enumerate(source_names, 1):
-					content = frappe.get_doc("File", file_name).get_content()
-					with Image.open(io.BytesIO(content)) as image:
-						mime = IMAGE_MIME.get(image.format)
+				for file_name in source_names:
+					content, image_format = resize_ai_redraw_reference(frappe.get_doc("File", file_name).get_content())
+					mime = IMAGE_MIME.get(image_format)
 					if not mime:
 						raise OzonRedrawError("原图格式不支持重绘。")
-					url = temporary.upload(f"{task}-{index}", content, mime)
+					url = temporary.upload(content, mime)
 					images.append({"image_url": url})
 				response = _teamorouter_json("POST", f"{base_url}/images/edits", key, request_timeout=(10, 300),
 					json={"model": model, "prompt": prompt, "images": images,

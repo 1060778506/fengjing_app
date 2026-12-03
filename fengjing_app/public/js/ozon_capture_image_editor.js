@@ -38,7 +38,7 @@ function drawingGroupMarkup(number) {
 	</section>`;
 }
 
-export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, skuLabels, referenceImages, canCropDetails,
+export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, skuLabels, referenceImages, canCropDetails, selectionKey,
 	loadOptions, redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
 	const dialog = document.createElement("dialog");
 	dialog.className = "ozon-picture-editor";
@@ -168,6 +168,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			const remove = () => {
 				group.skipped.delete(file);
 				group.selected.delete(file);
+				saveSelection(group);
 				renderSelection(group);
 				update();
 			};
@@ -190,6 +191,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			checkbox.addEventListener("change", () => {
 				if (checkbox.checked) group.skipped.delete(file);
 				else group.skipped.add(file);
+				saveSelection(group);
 				update();
 			});
 			label.append(checkbox, "参与 AI");
@@ -198,6 +200,13 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		});
 		group.selection.replaceChildren(...cards, group.upload, group.picker);
 		group.count.textContent = `${group.selected.size} 张已选`;
+	};
+	const sourceKey = file => JSON.stringify([file.group, file.slot, file.name]);
+	const saveSelection = group => {
+		try {
+			localStorage.setItem(`${selectionKey}:${group.preset.id}`, JSON.stringify([...group.selected].map(file =>
+				[sourceKey(file), group.skipped.has(file)])));
+		} catch { /* Selection still works when browser storage is unavailable. */ }
 	};
 	const renderResults = () => {
 		hoverPreview.hideWithin(output);
@@ -428,6 +437,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 				activeGroup.selected.delete(file);
 				activeGroup.skipped.delete(file);
 			}
+			saveSelection(activeGroup);
 			renderSelection(activeGroup);
 			update();
 		});
@@ -462,7 +472,10 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	};
 	const refreshSkuSources = galleries => {
 		for (const [group, rows] of Object.entries(galleries)) updateSkuSources(group, rows);
-		for (const group of groups) renderSelection(group);
+		for (const group of groups) {
+			saveSelection(group);
+			renderSelection(group);
+		}
 	};
 	for (const file of images) addSource(file);
 	renderResults();
@@ -680,8 +693,23 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			}
 		};
 		addReferences(referenceImages(preset.id));
-		for (const file of images) {
-			if (latestResult(group, file)) selected.add(file);
+		let saved;
+		try {
+			saved = JSON.parse(localStorage.getItem(`${selectionKey}:${preset.id}`));
+		} catch { /* Fall back to the first picture and prior results. */ }
+		if (Array.isArray(saved)) {
+			const available = new Map([...images, ...selected].map(file => [sourceKey(file), file]));
+			selected.clear();
+			for (const [key, skipped] of saved) {
+				const file = available.get(key);
+				if (!file) continue;
+				selected.add(file);
+				if (skipped) group.skipped.add(file);
+			}
+		} else {
+			for (const file of images) {
+				if (latestResult(group, file)) selected.add(file);
+			}
 		}
 		groups.push(group);
 		activeGroup ||= group;
@@ -696,6 +724,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			void changePictures(group, async () => {
 				const result = await editRedraw("upload_reference", { preset: preset.id }, files);
 				addReferences(result.images);
+				saveSelection(group);
 				renderSelection(group);
 			});
 		};
@@ -733,6 +762,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			}
 			const values = { ...options, preset: preset.id };
 			void changePictures(group, async () => {
+				saveSelection(group);
 				const batch = [...selected];
 				const participating = batch.filter(file => !group.skipped.has(file));
 				const requests = [];

@@ -1,12 +1,13 @@
 const MAX_DETAIL_IMAGES = 20;
 const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 
-export function mountDetailCrop({ library, panel, products, productToken, rememberProduct, setSaving, save }) {
+export function mountDetailCrop({ library, panel, products, productToken, rememberProduct, setSaving, save, onLastSave, canEdit }) {
 	const strip = panel.querySelector("[data-detail-strip]");
 	const scroll = strip.parentElement;
 	const status = panel.querySelector("[data-detail-crop-status]");
 	const saveButton = panel.querySelector("[data-detail-crop-save]");
 	const nextButton = panel.querySelector("[data-detail-crop-next]");
+	const lock = panel.querySelector("[data-detail-crop-lock]");
 	const productButtons = new Map();
 	const remembered = new Map();
 	const cuts = new Map();
@@ -22,8 +23,11 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 		&& entries.every((entry, index) => entry.image === images[index]);
 
 	function updateControls() {
-		saveButton.disabled = nextButton.disabled = saving || !composition || !cuts.size;
-		for (const line of cuts.keys()) line.disabled = saving;
+		const blocked = Boolean(composition && !canEdit(composition.entries));
+		lock.hidden = !blocked;
+		strip.inert = blocked;
+		saveButton.disabled = nextButton.disabled = saving || !composition || !cuts.size || blocked;
+		for (const line of cuts.keys()) line.disabled = saving || blocked;
 		for (const { button } of productButtons.values()) button.disabled = saving;
 	}
 
@@ -180,6 +184,7 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 		updateControls();
 		status.textContent = "正在裁切并保存详情图…";
 		const canvas = document.createElement("canvas");
+		let lastSaved = false;
 		try {
 			const files = [];
 			for (let index = 1; index < positions.length; index++) {
@@ -204,10 +209,14 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 			}
 			await save(product, entries, files);
 			remembered.delete(product);
-			const upcoming = advance && products[products.indexOf(product) + 1];
-			if (upcoming) rememberProduct(upcoming.token);
-			await select(upcoming || product, `已保存 ${files.length} 张详情图。${advance && !upcoming ? " 已到最后一个商品。" : ""}`);
-			if (upcoming) productButtons.get(upcoming).button.scrollIntoView({ block: "nearest" });
+			const upcoming = advance && products.slice(products.indexOf(product) + 1)
+				.find(candidate => detailEntries(candidate).length);
+			lastSaved = advance && !upcoming;
+			if (!lastSaved) {
+				if (upcoming) rememberProduct(upcoming.token);
+				await select(upcoming || product, `已保存 ${files.length} 张详情图。`);
+				if (upcoming) productButtons.get(upcoming).button.scrollIntoView({ block: "nearest" });
+			}
 		} catch (error) {
 			status.textContent = error.message || "详情图保存失败，请重试。";
 		} finally {
@@ -216,6 +225,7 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 			setSaving(false);
 			updateControls();
 		}
+		if (lastSaved) onLastSave();
 	}
 
 	for (const product of products) {
@@ -241,6 +251,7 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 	nextButton.addEventListener("click", () => void saveCuts(true));
 
 	return {
+		refreshAvailability: updateControls,
 		show() {
 			for (const [product, { image }] of productButtons) {
 				const main = product.entries.find(entry => entry.group === "main");

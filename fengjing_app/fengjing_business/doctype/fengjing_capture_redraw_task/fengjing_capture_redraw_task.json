@@ -1,0 +1,24 @@
+{
+ "doctype": "DocType",
+ "name": "Fengjing Capture Redraw Task",
+ "module": "Fengjing Business",
+ "engine": "InnoDB",
+ "autoname": "prompt",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "permissions": [],
+ "field_order": ["batch", "draft_group", "capture", "gallery", "image_index", "source", "options_json", "status", "attempt", "message", "result_file"],
+ "fields": [
+  {"fieldname":"batch","label":"绘图批次","fieldtype":"Data","reqd":1,"search_index":1},
+  {"fieldname":"draft_group","label":"商品组","fieldtype":"Data","reqd":1},
+  {"fieldname":"capture","label":"商品草稿","fieldtype":"Data","reqd":1,"search_index":1},
+  {"fieldname":"gallery","label":"图片区","fieldtype":"Data","reqd":1},
+  {"fieldname":"image_index","label":"图片位置","fieldtype":"Int"},
+  {"fieldname":"source","label":"原图文件","fieldtype":"Data","reqd":1},
+  {"fieldname":"options_json","label":"绘图参数","fieldtype":"Long Text","reqd":1},
+  {"fieldname":"status","label":"状态","fieldtype":"Select","options":"queued\nrunning\nready\nfailed","reqd":1},
+  {"fieldname":"attempt","label":"尝试次数","fieldtype":"Int"},
+  {"fieldname":"message","label":"处理信息","fieldtype":"Small Text"},
+  {"fieldname":"result_file","label":"结果文件","fieldtype":"Data"}
+ ]
+}

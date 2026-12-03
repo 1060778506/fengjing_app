@@ -2,7 +2,6 @@ const MAX_PRODUCT_SKUS = 100;
 const REMOVED_IMAGE_PREFIX = "removed_";
 const PENDING_B2B_GROUP = "pending-b2b";
 const BATCH_IMAGE_GROUPS = new Set(["batch", "batch-new"]);
-const B2B_GALLERY_DRAG_TYPE = "application/x-fengjing-b2b-gallery-image";
 const AI_FILL_CONCURRENCY = 3;
 const ALL_PRODUCTS_COLLECTION = "All Products";
 const collectionTitleKey = title => title.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
@@ -21,6 +20,8 @@ class ProductCaptureWorkspace {
 		const base = "fengjing_app.fengjing_business.doctype.fengjing_product_capture.";
 		this.api = base + "fengjing_product_capture.";
 		this.shopifyApi = base + "shopify_push.";
+		this.workbenchRedrawApi = "fengjing_app.fengjing_business.doctype.fengjing_capture_redraw_task.fengjing_capture_redraw_task.";
+		this.redrawPolls = new Map();
 		this.pushApi = base + "shopify_push.queue_push";
 		this.root = $('<div class="pcap"></div>').appendTo(page.main);
 		this.page = 1;
@@ -35,6 +36,7 @@ class ProductCaptureWorkspace {
 		this.activeDraftGroup = null;
 		this.groupAiRuns = new Map();
 		this.imageEditors = new Map();
+		this.imageTaskSequence = 0;
 		this.aiFillActive = 0;
 		this.aiFillWaiters = [];
 		this.activeDraft = null;
@@ -138,12 +140,12 @@ class ProductCaptureWorkspace {
 			const group = event.currentTarget.dataset.openDrafts;
 			const open = () => {
 				this.showDrafts(this.groupEditors(group)[0]);
-				this.imageEditors.get(group)?.show();
 				if (group === PENDING_B2B_GROUP) void this.refreshWorkbenchCaptures();
 			};
 			if (this.selected && this.dirty) return frappe.confirm("放弃尚未保存的编辑？", open);
 			open();
 		});
+		this.root.on("click", "[data-open-image-tasks]", event => this.openImageGroupTask(event.currentTarget.dataset.openImageTasks));
 		this.root.on("pointerdown focusin", "[data-product-draft], [data-detail]", (event) => {
 			if (!this.working) this.activateEditor($(event.currentTarget));
 		});
@@ -177,6 +179,7 @@ class ProductCaptureWorkspace {
 		this.root.on("click", "[data-add-sku]", (event) => this.addSku(this.editorFor(event.currentTarget)));
 		this.root.on("click", "[data-remove-sku]", (event) => {
 			const editor = this.editorFor(event.currentTarget);
+			if (this.working || this.readonlyCapture(editor)) return;
 			this.removeSkuRows(editor, [event.currentTarget.closest("[data-sku-row]")]);
 			this.updateButtons();
 		});
@@ -188,25 +191,28 @@ class ProductCaptureWorkspace {
 			if (files.length) this.addImageFiles(input.dataset.pasteGalleryImage, files, this.editorFor(input));
 			else frappe.show_alert({ message: "请先复制图片，再粘贴到这里。", indicator: "orange" });
 		});
-		this.root.on("dragstart", "[data-sort-gallery-image]", event => {
+		this.root.on("pointerdown", "[data-sort-gallery-image]", event => {
+			const pointer = event.originalEvent;
 			const card = event.currentTarget;
 			const editor = this.editorFor(card);
-			if (this.working || this.readonlyCapture(editor)) return event.preventDefault();
+			if (!pointer.isPrimary || pointer.button !== 0 || this.working || this.readonlyCapture(editor)) return;
+			const interactive = event.target.closest("button, a, input, label");
+			if (interactive && !interactive.hasAttribute("data-sort-image-preview")) return;
 			const group = card.closest("[data-image-group]").dataset.imageGroup;
 			const image = this.imagesFor(editor)[group]?.[Number(card.dataset.replaceImage)];
-			if (!image) return event.preventDefault();
-			const transfer = event.originalEvent.dataTransfer;
-			transfer.effectAllowed = "move";
-			transfer.setData(B2B_GALLERY_DRAG_TYPE, "image");
-			this.galleryImageDrag = { group, image, editor: editor[0] };
+			if (image) this.galleryImageDrag = { group, image, editor, card, pointerId: pointer.pointerId,
+				x: pointer.clientX, y: pointer.clientY, active: false };
 		});
-		this.root.on("dragover drop", "[data-sort-image-gallery]", event => this.handleGalleryImageDrop(event));
-		this.root.on("dragleave", "[data-sort-image-gallery]", event => {
-			if (!event.currentTarget.contains(event.relatedTarget)) this.clearGalleryImageDropMark();
-		});
-		this.root.on("dragend", "[data-sort-gallery-image]", () => {
-			this.galleryImageDrag = null;
-			this.clearGalleryImageDropMark();
+		window.addEventListener("pointermove", event => this.moveGalleryImagePointer(event));
+		window.addEventListener("pointerup", event => this.finishGalleryImagePointer(event));
+		window.addEventListener("pointercancel", event => this.finishGalleryImagePointer(event));
+		this.root[0].addEventListener("click", event => {
+			if (!this.suppressGalleryClick || !event.detail) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+		}, true);
+		this.root.on("dragstart", "[data-sort-gallery-image]", event => {
+			event.preventDefault();
 		});
 		this.root.on("click", "[data-pick-images]", (event) => {
 			event.currentTarget.parentElement.querySelector("input").click();
@@ -304,7 +310,7 @@ class ProductCaptureWorkspace {
 			if (this.selected && this.dirty) return frappe.confirm("放弃尚未保存的编辑并刷新？", () => this.refresh(true));
 			this.refresh(true);
 		}, "refresh");
-		this.draftsReady = this.restoreWorkbenchDrafts();
+		this.draftsReady = this.restoreWorkbenchDrafts().then(() => this.restoreImageTasks());
 		frappe.realtime.on("fengjing_b2b_capture", ({ name }) => {
 			if (this.root[0]?.isConnected) void this.receiveB2BCapture(name);
 		});
@@ -513,7 +519,7 @@ class ProductCaptureWorkspace {
 	}
 
 	async fillProductsWithAi(singleEditor = null) {
-		if (this.working) return;
+		if (this.working || (this.activeDraft !== null && this.imageGroupBusy(this.activeDraftGroup))) return;
 		const store = this.root.find("[data-store]").val();
 		const model = this.root.find("[data-ai-model]").val();
 		const editors = (singleEditor ? [singleEditor] : this.aiEditors()).filter(editor => !this.readonlyCapture(editor));
@@ -883,9 +889,10 @@ class ProductCaptureWorkspace {
 
 	editorFor(element) { return $(element).closest("[data-product-draft], [data-detail]"); }
 
-	readonlyCapture(editor) {
+	readonlyCapture(editor, { allowImageTasks = false } = {}) {
 		const draft = this.drafts.get(Number(editor.data("productDraft")));
-		if (draft?.removing || draft?.record?.b2b_upload || this.groupAiRuns.has(draft?.group)) return true;
+		if (draft?.removing || draft?.record?.b2b_upload || this.groupAiRuns.has(draft?.group)
+			|| (!allowImageTasks && draft && this.imageDraftBusy(draft.id))) return true;
 		return Boolean(editor.is("[data-detail]") && (this.data?.record.shopify_locked ||
 			["排队中", "推送中"].includes(this.data?.record.push_status)));
 	}
@@ -1244,10 +1251,10 @@ class ProductCaptureWorkspace {
 		}
 		if (this.working) return;
 		const groupAtDrop = this.activeDraftGroup;
-		const busyAtDrop = new Set(this.groupAiRuns.keys());
+		const busyAtDrop = new Set([...this.groupAiRuns.keys(), ...[...this.draftGroups.keys()].filter(group => this.imageGroupBusy(group))]);
 		const keepView = busyAtDrop.has(groupAtDrop) || this.root.find(".pcap-photo-dialog[open]").length > 0;
 		await this.draftsReady;
-		const isBusy = group => busyAtDrop.has(group) || this.groupAiRuns.has(group);
+		const isBusy = group => busyAtDrop.has(group) || this.groupAiRuns.has(group) || this.imageGroupBusy(group);
 		let group;
 		if (!newGroup) {
 			group = groupAtDrop || this.activeDraftGroup;
@@ -1283,7 +1290,7 @@ class ProductCaptureWorkspace {
 		draft.editor.find("[data-retry-draft]").prop("hidden", !error);
 	}
 
-	saveWorkbenchDraft(draft, { finalize = false, groups = draft.images, force = false, cropDetail = false } = {}) {
+	saveWorkbenchDraft(draft, { finalize = false, force = false, cropDetail = false, updateImages } = {}) {
 		clearTimeout(draft.saveTimer);
 		const save = async () => {
 			if (draft.removing || !this.drafts.has(draft.id)) throw new Error("草稿正在移除。");
@@ -1291,7 +1298,8 @@ class ProductCaptureWorkspace {
 			const revision = draft.revision;
 			this.showDraftSaveState(draft, "正在保存草稿…");
 			const form = draft.editor.find("[data-manual]")[0];
-			const snapshot = Object.fromEntries(Object.entries(groups).map(([group, images]) => [group, [...images]]));
+			const source = updateImages ? updateImages(draft.images) : draft.images;
+			const snapshot = Object.fromEntries(Object.entries(source).map(([group, images]) => [group, [...images]]));
 			const result = await this.persistManualProduct(
 				this.manualSavePayload(form, { keepDraft: !finalize, groups: snapshot, cropDetail }),
 			);
@@ -1311,6 +1319,7 @@ class ProductCaptureWorkspace {
 					}
 				}
 			}
+			if (updateImages) draft.images = source;
 			draft.savedRevision = revision;
 			this.showDraftSaveState(draft);
 			this.updateButtons();
@@ -1322,7 +1331,7 @@ class ProductCaptureWorkspace {
 	}
 
 	async downloadDraftImages(button) {
-		if (button.disabled || this.working || this.groupAiRuns.has(this.activeDraftGroup)) return;
+		if (button.disabled || this.working || this.groupAiRuns.has(this.activeDraftGroup) || this.imageGroupBusy(this.activeDraftGroup)) return;
 		const drafts = this.aiEditors().map(editor => this.drafts.get(Number(editor.data("productDraft"))));
 		this.working = true;
 		this.updateButtons();
@@ -1400,9 +1409,9 @@ class ProductCaptureWorkspace {
 
 	discardDraft(id) {
 		const draft = this.drafts.get(id);
-		if (this.working || !draft || draft.removing || this.groupAiRuns.has(draft.group)) return;
+		if (this.working || !draft || this.readonlyCapture(draft.editor)) return;
 		frappe.confirm("移除这个商品草稿及其图片？", async () => {
-			if (this.working || draft.removing || this.groupAiRuns.has(draft.group) || this.drafts.get(id) !== draft) return;
+			if (this.working || this.readonlyCapture(draft.editor) || this.drafts.get(id) !== draft) return;
 			draft.removing = true;
 			clearTimeout(draft.saveTimer);
 			this.updateButtons();
@@ -1510,14 +1519,14 @@ class ProductCaptureWorkspace {
 		editor.data("shopifyVideoLimit", record.max_shopify_video_size || 1_000_000_000);
 		if (!id) this.imageGroups = { main: [], detail: [], review: [], ...groups };
 		const imageSection = (group, label) => `
-			<section class="pcap-manual-images${group === "review" ? " pcap-review-photos" : ""}">
+			<section class="pcap-manual-images${group === "review" ? " pcap-review-photos" : ""}" data-sort-image-gallery="${group}">
 				<div class="pcap-image-section-header">
 					<h4>${label}</h4>
 					<input type="text" class="form-control pcap-image-paste" data-paste-gallery-image="${group}"
 						placeholder="粘贴图片" aria-label="粘贴图片到${label}" autocomplete="off">
 					${group === "review" ? '<button type="button" class="btn btn-default btn-xs" data-toggle-review-selection disabled>全选</button>' : ""}
 				</div>
-				<div class="pcap-images" data-image-group="${group}" data-sort-image-gallery></div>
+				<div class="pcap-images" data-image-group="${group}"></div>
 			</section>`;
 		editor.html(`
 			<header class="pcap-detail-head pcap-manual-head">
@@ -1905,47 +1914,133 @@ class ProductCaptureWorkspace {
 		preview.hidden = false;
 	}
 
-	async editDraftImage(button) {
+	photoProducts(group) {
+		return [...this.drafts.values()].filter(draft => draft.group === group && draft.record
+			&& !this.readonlyCapture(draft.editor, { allowImageTasks: true })).map(draft => {
+			const { id, token, editor } = draft;
+			const skuGroups = editor.find("[data-sku-row]").get().map(row => `sku_${row.dataset.skuRow}`);
+			const labels = { main: "主图", detail: "详情图", review: "评论图" };
+			const entries = ["main", ...skuGroups, "detail", "review"].flatMap(key =>
+				(draft.images[key] || []).flatMap((image, index) => image.file || image.name || image.copySourceName ? [{
+					id, group: key, index, image, label: labels[key] ? `${labels[key]} ${index + 1}` : `SKU ${skuGroups.indexOf(key) + 1}`,
+				}] : []));
+			const title = editor.find("[name=title_zh]").val().trim() || editor.find("[name=title]").val().trim();
+			return { id, token, title: title || `新商品 ${id}`, entries };
+		});
+	}
+
+	imageGroupBusy(group) {
+		return [...this.imageEditors.values()].some(task => task.group === group && task.reserved.size);
+	}
+
+	imageDraftBusy(id) {
+		return [...this.imageEditors.values()].some(task => [...task.reserved].some(entry => entry.id === id));
+	}
+
+	canEditTaskImage(task, entry) {
+		const draft = this.drafts.get(entry.id);
+		return !this.working && draft?.group === task.group && !this.readonlyCapture(draft.editor, { allowImageTasks: true })
+			&& draft.images[entry.group]?.[entry.index] === entry.image
+			&& ![...this.imageEditors.values()].some(other => other !== task &&
+				[...other.reserved].some(image => image.id === entry.id && image.group === entry.group && image.index === entry.index));
+	}
+
+	updateImageTaskNavigation() {
+		if (!this.imageEditors.size) return;
+		const groups = [...this.draftGroups].map(([key, index]) => ({
+			key, label: key === PENDING_B2B_GROUP ? "B2B 上传未完成" : `商品组 ${index}`,
+			disabled: ![...this.drafts.values()].some(draft => draft.group === key && draft.record
+				&& !this.readonlyCapture(draft.editor, { allowImageTasks: true })
+				&& Object.entries(draft.images).some(([bucket, images]) =>
+					!bucket.startsWith(REMOVED_IMAGE_PREFIX) && images.length)),
+		}));
+		for (const task of this.imageEditors.values()) {
+			task.editor?.refreshLocks();
+			task.editor?.renderNavigation(task.group, groups, [...this.imageEditors.values()].map(other => ({
+				id: other.id, label: groups.find(item => item.key === other.group)?.label || "商品组",
+				state: other.state, active: task === other,
+			})));
+		}
+	}
+
+	showImageTask(task) {
+		if (!task || this.working) return;
+		if (!task.editor) {
+			void this.createImageTask(task.group, null, task);
+			return;
+		}
+		const current = this.activeImageTask;
+		if (current && current !== task && !current.editor.hide()) return;
+		this.activeImageTask = task;
+		const draft = [...this.drafts.values()].find(draft => draft.group === task.group);
+		if (draft && task.group !== this.activeDraftGroup) this.showDrafts(draft.editor);
+		task.editor.show();
+	}
+
+	openImageGroupTask(group) {
+		const tasks = [...this.imageEditors.values()].filter(task => task.group === group);
+		const task = tasks.find(item => item.reserved.size) || tasks.at(-1);
+		if (task) this.showImageTask(task);
+		else void this.createImageTask(group);
+	}
+
+	editDraftImage(button) {
 		const editor = this.editorFor(button);
-		if (this.working || this.readonlyCapture(editor) || this.root.find(".pcap-photo-dialog[open]").length
-			|| this.openingImageEditor) return;
-		const draftId = Number(editor.data("productDraft"));
-		const { group, editImage } = button.dataset;
+		if (this.working || this.readonlyCapture(editor, { allowImageTasks: true })) return;
+		const id = Number(editor.data("productDraft"));
+		const draft = this.drafts.get(id);
+		if (!draft) return;
+		void this.createImageTask(draft.group, { id, group: button.dataset.group, index: Number(button.dataset.editImage) });
+	}
+
+	async createImageTask(group, preferred, restored) {
+		if (this.openingImageEditor || this.working) return;
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=21"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=25"), this.optionsRequest,
 			]);
-			if (!button.isConnected || this.working || this.readonlyCapture(editor) || this.activeDraft !== draftId) return;
-			const products = this.aiEditors().map(editor => {
-				const id = Number(editor.data("productDraft"));
-				const draft = this.drafts.get(id);
-				const skuGroups = editor.find("[data-sku-row]").get().map(row => `sku_${row.dataset.skuRow}`);
-				const entries = ["main", ...skuGroups, "detail"].flatMap(key => {
-					const images = draft.images[key] || [];
-					const sku = skuGroups.indexOf(key);
-					return images.flatMap((image, index) => image.file || image.name || image.copySourceName ? [{
-						id, group: key, index, image, label: sku < 0
-							? `${key === "main" ? "主图" : "详情图"} ${index + 1}` : `SKU ${sku + 1}`,
-					}] : []);
-				});
-				const title = editor.find("[name=title_zh]").val().trim() || editor.find("[name=title]").val().trim();
-				return { id, token: draft.token, title: title || `新商品 ${id}`, entries };
-			});
-			const selected = products.flatMap(item => item.entries).find(entry =>
-				entry.id === draftId && entry.group === group && entry.index === Number(editImage));
-			if (!selected) return;
-			const productGroup = this.activeDraftGroup;
+			if (this.working) return;
+			const products = this.photoProducts(group);
+			const entries = products.flatMap(item => item.entries);
+			const task = restored || { id: ++this.imageTaskSequence, group, batch: crypto.randomUUID().replaceAll("-", ""),
+				reserved: new Set(), state: "编辑中" };
+			const initialRedraw = restored ? this.matchRedrawEntries(entries, restored.jobs) : [];
+			if (restored) task.reserved = new Set(initialRedraw.map(({ entry }) => entry));
+			const selected = initialRedraw[0]?.entry || (preferred && entries.find(entry => entry.id === preferred.id &&
+				entry.group === preferred.group && entry.index === preferred.index))
+				|| entries.find(entry => this.canEditTaskImage(task, entry)) || entries[0];
+			if (!selected) {
+				frappe.show_alert({ message: "这个商品组暂无可编辑的图片。", indicator: "orange" });
+				this.updateImageTaskNavigation();
+				return;
+			}
+			if (this.activeImageTask && !this.activeImageTask.editor.hide()) return;
 			const store = this.root.find("[data-store]").val();
-			let redrawLease;
-			const detailSelectionKey = `fengjing-detail-crop:${frappe.session.user}:${productGroup}`;
+			const release = entry => {
+				if (entry) task.reserved.delete(entry);
+				else {
+					task.reserved.clear();
+					task.jobs = [];
+				}
+				this.updateButtons();
+			};
+			const canEdit = entry => this.canEditTaskImage(task, entry);
+			const detailSelectionKey = `fengjing-detail-crop:${frappe.session.user}:${group}`;
 			let detailProductToken;
 			try {
 				detailProductToken = localStorage.getItem(detailSelectionKey);
 			} catch { /* The picker still opens when browser storage is unavailable. */ }
-			const imageEditor = openProductImageEditor({
+			task.editor = openProductImageEditor({
 				root: this.root[0], products, selected, settings: this.workbenchSettings, models: this.aiModels,
-				detailProductToken,
+				detailProductToken, canEdit, initialRedraw,
+				onTaskState: state => {
+					task.state = state;
+					this.updateImageTaskNavigation();
+				},
+				onTaskSelect: id => this.showImageTask(this.imageEditors.get(id)),
+				onGroupSelect: nextGroup => this.openImageGroupTask(nextGroup),
+				onNewTask: () => void this.createImageTask(group),
 				rememberDetailProduct: token => {
 					try {
 						localStorage.setItem(detailSelectionKey, token);
@@ -1957,12 +2052,11 @@ class ProductCaptureWorkspace {
 					const newGroup = clientX >= left && clientX <= right && clientY >= top && clientY <= bottom;
 					this.addImageFiles(newGroup ? "batch-new" : "batch", files);
 				},
-				save: (entry, image) => this.saveCroppedDraftImage(entry, image),
-				saveDetail: (id, originals, files) => this.saveCroppedDetailPages(id, originals, files),
-				redraw: async (entry, options) => {
-					await redrawLease?.ready;
-					return this.redrawDraftImage(entry, options, { group: productGroup, store });
-				},
+				save: (entry, image) => this.saveCroppedDraftImage(entry, image, canEdit),
+				saveDetail: (id, originals, files) => this.saveCroppedDetailPages(id, originals, files, canEdit),
+				queueRedraw: entries => this.queueImageRedraw(task, entries, store),
+				waitRedraw: (job, onState) => this.waitForImageRedraw(task.batch, job, onState),
+				forgetRedraw: names => frappe.xcall(this.workbenchRedrawApi + "clear_workbench_redraw", { tasks: JSON.stringify(names) }),
 				saveRedraws: changes => this.saveDraftImageChanges(changes.map(({ entry, file }) => ({
 					entry,
 					image: { file,
@@ -1970,80 +2064,128 @@ class ProductCaptureWorkspace {
 						redraw_original_name: entry.image.redraw_original_name || entry.image.original_name || entry.image.name,
 						redrawOriginalFile: entry.image.redrawOriginalFile || entry.image.originalFile || entry.image.file,
 					},
-				}))),
-				lockRedraw: locked => {
-					if (locked) {
-						this.groupAiRuns.set(productGroup, { type: "redraw" });
-						redrawLease ||= this.holdDraftGroup(productGroup);
-						redrawLease?.ready.catch(() => {});
-					} else {
-						void redrawLease?.release();
-						redrawLease = null;
-						this.groupAiRuns.delete(productGroup);
-					}
+				})), canEdit),
+				reserveRedraw: entries => {
+					if (!entries.every(canEdit)) return false;
+					task.reserved = new Set(entries);
 					this.updateButtons();
+					return true;
 				},
+				releaseRedraw: release,
 				focusBack: () => {
-					const editor = this.drafts.get(draftId)?.editor;
-					editor?.find(`[data-group="${group}"][data-edit-image="${editImage}"]`)[0]?.focus({ preventScroll: true });
+					if (!preferred) return;
+					this.drafts.get(preferred.id)?.editor
+						.find(`[data-group="${preferred.group}"][data-edit-image="${preferred.index}"]`)[0]?.focus({ preventScroll: true });
 				},
-				onClose: () => this.imageEditors.delete(productGroup),
+				onClose: () => {
+					this.imageEditors.delete(task.id);
+					if (this.activeImageTask === task) this.activeImageTask = null;
+					this.updateImageTaskNavigation();
+				},
 			});
-			this.imageEditors.set(productGroup, imageEditor);
+			this.imageEditors.set(task.id, task);
+			this.activeImageTask = task;
+			const draft = this.drafts.get(selected.id);
+			if (draft && group !== this.activeDraftGroup) this.showDrafts(draft.editor);
+			this.updateImageTaskNavigation();
 		} catch {
+			this.activeImageTask?.editor.show();
 			frappe.msgprint("图片编辑器加载失败，请刷新后重试。");
 		} finally {
 			this.openingImageEditor = false;
 		}
 	}
 
-	async redrawDraftImage({ image }, options, { group, store }) {
-		const api = "/api/method/" + this.api.replace(/fengjing_product_capture\.$/, "image_redraw.");
-		const payload = new FormData();
-		if (!store) throw new Error("请先在工作台选择用于暂存原图的 Shopify 店铺。");
-		const file = await this.readDraftImage(image);
-		for (const [key, value] of Object.entries(options)) payload.set(key, value);
-		payload.set("store", store);
-		payload.set("images", file);
-		if (group) payload.set("group", group);
-		const started = await fetch(api + "start_redraw", {
-			method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: payload,
-			signal: AbortSignal.timeout(90000),
-		});
-		const response = await started.json().catch(() => ({}));
-		const task = response.message?.task;
-		if (!started.ok || !task) {
-			let messages;
-			try {
-				messages = JSON.parse(response._server_messages || "[]").map(message => JSON.parse(message).message);
-			} catch {
-				messages = [];
-			}
-			throw new Error(messages.join("\n") || "无法启动重绘，请检查模型和站点配置。");
+	matchRedrawEntries(entries, rows) {
+		const jobs = new Map();
+		for (const row of rows) {
+			const entry = entries.find(item => this.drafts.get(item.id)?.record?.name === row.capture &&
+				item.group === row.gallery && item.index === Number(row.image_index) && item.image.name === row.source);
+			if (!entry) continue;
+			jobs.set(entry, { ...row, names: [...(jobs.get(entry)?.names || []), row.name] });
 		}
+		return [...jobs].map(([entry, job]) => ({ entry, job }));
+	}
 
-		const query = "?task=" + encodeURIComponent(task);
-		const deadline = Date.now() + 1160000;
-		while (Date.now() < deadline) {
-			await new Promise(resolve => setTimeout(resolve, 2000));
-			const poll = await fetch(api + "redraw_status" + query, {
-				cache: "no-store", signal: AbortSignal.timeout(15000),
-			}).catch(() => null);
-			if (poll?.status === 401 || poll?.status === 403) throw new Error("重绘任务已过期或无权查看。");
-			if (!poll?.ok) continue;
-			const { message: status } = await poll.json().catch(() => ({}));
-			if (status?.status === "failed") throw new Error(status.error || "重绘失败，请重试。");
-			if (status?.status !== "ready") continue;
-			if (status.warning) frappe.show_alert({ message: status.warning, indicator: "orange" });
-			const download = await fetch(api + "redraw_image" + query, { cache: "no-store", signal: AbortSignal.timeout(30000) });
-			const result = await download.blob();
-			if (!download.ok || !result.size || !/^image\/(png|jpeg|webp)$/.test(result.type)) {
-				throw new Error("重绘结果无法读取，请重试。");
+	async restoreImageTasks() {
+		try {
+			const rows = await frappe.xcall(this.workbenchRedrawApi + "list_workbench_redraw", {}, "GET");
+			const batches = new Map();
+			for (const row of rows || []) {
+				if (!batches.has(row.batch)) batches.set(row.batch, []);
+				batches.get(row.batch).push(row);
 			}
-			const extension = result.type.split("/")[1];
-			return new File([result], `${file.name.replace(/\.[^.]+$/, "")}-AI重绘.${extension}`, { type: result.type });
+			for (const [batch, jobs] of batches) {
+				const group = jobs[0].draft_group;
+				const matched = this.matchRedrawEntries(this.photoProducts(group).flatMap(product => product.entries), jobs);
+				if (!matched.length) continue;
+				const states = matched.map(({ job }) => job.status);
+				const state = states.some(value => ["queued", "running"].includes(value)) ? "重绘中"
+					: states.includes("failed") ? "待重试" : "待保存";
+				const id = ++this.imageTaskSequence;
+				this.imageEditors.set(id, { id, batch, group, jobs, state, reserved: new Set(matched.map(({ entry }) => entry)) });
+			}
+			this.updateButtons();
+		} catch {
+			frappe.show_alert({ message: "暂时无法恢复后台绘图任务，刷新页面可重试。", indicator: "orange" });
 		}
-		throw new Error("等待重绘超时，请重试。");
+	}
+
+	async queueImageRedraw(task, entries, store) {
+		if (!store) throw new Error("请先在工作台选择用于暂存原图的 Shopify 店铺。");
+		const drafts = new Set(entries.map(({ entry }) => this.drafts.get(entry.id)));
+		for (const draft of drafts) await this.saveWorkbenchDraft(draft);
+		task.pendingSubmission ||= new Map();
+		const pending = entries.map(({ entry, options }) => ({
+			entry, options, payload: {
+				id: task.pendingSubmission.get(entry) || crypto.randomUUID().replaceAll("-", ""),
+				capture: this.drafts.get(entry.id).record.name, gallery: entry.group, index: entry.index,
+				source: entry.image.name, ...options,
+			},
+		}));
+		for (const { entry, payload } of pending) task.pendingSubmission.set(entry, payload.id);
+		await frappe.xcall(this.workbenchRedrawApi + "queue_workbench_redraw", {
+			batch: task.batch, store, jobs: JSON.stringify(pending.map(item => item.payload)),
+		});
+		for (const { entry } of pending) task.pendingSubmission.delete(entry);
+		return pending.map(({ entry, payload, options }) => ({ entry, job: { name: payload.id, status: "queued", options } }));
+	}
+
+	pollImageRedraw(batch) {
+		const previous = this.redrawPolls.get(batch);
+		if (previous) return previous;
+		const poll = frappe.xcall(this.workbenchRedrawApi + "list_workbench_redraw", { batch }, "GET");
+		this.redrawPolls.set(batch, poll);
+		void poll.finally(() => {
+			setTimeout(() => this.redrawPolls.delete(batch), 1500);
+		}).catch(() => {});
+		return poll;
+	}
+
+	async waitForImageRedraw(batch, job, onState) {
+		const deadline = Date.now() + 30 * 60 * 1000;
+		while (Date.now() < deadline) {
+			const rows = await this.pollImageRedraw(batch).catch(() => null);
+			const state = rows?.find(row => row.name === job.name);
+			if (rows && !state) throw new Error("这项后台绘图任务已清理。");
+			if (state) {
+				onState(state);
+				if (state.status === "failed") throw new Error(state.message || "重绘失败，请重试。");
+				if (state.status === "ready") {
+					const response = await fetch("/api/method/" + this.workbenchRedrawApi + "download_workbench_redraw?task=" +
+						encodeURIComponent(job.name), { cache: "no-store", signal: AbortSignal.timeout(30000) });
+					const blob = await response.blob();
+					if (!response.ok || !/^image\/(png|jpeg|webp)$/.test(blob.type) || !blob.size) {
+						throw new Error("结果已保存在后台，暂时无法读取，请重试下载。");
+					}
+					if (state.message) frappe.show_alert({ message: state.message, indicator: "orange" });
+					const extension = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[blob.type];
+					return new File([blob], `${job.name}-AI重绘.${extension}`, { type: blob.type });
+				}
+			}
+			await new Promise(resolve => setTimeout(resolve, 2500));
+		}
+		throw new Error("后台仍在处理，可稍后继续查看。");
 	}
 
 	async cropDraftStorage(method, value) {
@@ -2077,7 +2219,7 @@ class ProductCaptureWorkspace {
 		return new File([blob], url.split("/").pop(), { type: blob.type });
 	}
 
-	async saveCroppedDraftImage(entry, image) {
+	async saveCroppedDraftImage(entry, image, canEdit) {
 		const saved = await this.saveDraftImageChanges([{
 			entry, image: {
 				...image,
@@ -2086,56 +2228,62 @@ class ProductCaptureWorkspace {
 				redraw_original_name: entry.image.redraw_original_name,
 				redrawOriginalFile: entry.image.redrawOriginalFile,
 			},
-		}]);
+		}], canEdit);
 		return saved[0];
 	}
 
-	async saveCroppedDetailPages(id, originals, files) {
+	async saveCroppedDetailPages(id, entries, files, canEdit) {
 		const draft = this.drafts.get(id);
-		const unchanged = () => draft && !draft.removing && !this.readonlyCapture(draft.editor)
-			&& draft.images.detail.length === originals.length
+		const originals = entries.map(entry => entry.image);
+		const unchanged = () => draft && entries.every(canEdit) && draft.images.detail.length === originals.length
 			&& draft.images.detail.every((image, index) => image === originals[index]);
-		if (!unchanged()) throw new Error("详情图已变更，请重新打开编辑器。");
+		if (!unchanged()) throw new Error("详情图正在其他任务中处理或已更新。");
 		await this.saveWorkbenchDraft(draft);
-		if (!unchanged()) throw new Error("详情图已变更，请重新打开编辑器。");
 		const removedGroup = REMOVED_IMAGE_PREFIX + "detail";
-		const removed = [...(draft.images[removedGroup] || []), ...originals];
-		const groups = {
-			...draft.images,
-			detail: files.map(file => ({ file })),
-			[removedGroup]: [...new Map(removed.map(image => [image.name, image])).values()],
-		};
-		await this.saveWorkbenchDraft(draft, { groups, force: true, cropDetail: true });
-		draft.images = groups;
+		const detail = files.map(file => ({ file }));
+		await this.saveWorkbenchDraft(draft, { force: true, cropDetail: true, updateImages: groups => {
+			if (!unchanged()) throw new Error("详情图正在其他任务中处理或已更新。");
+			const removed = [...(groups[removedGroup] || []), ...originals];
+			return {
+				...groups, detail,
+				[removedGroup]: [...new Map(removed.map(image => [image.name, image])).values()],
+			};
+		} });
 		this.renderImages("detail", draft.editor);
-		return groups.detail;
+		this.updateImageTaskNavigation();
+		return detail;
 	}
 
-	async saveDraftImageChanges(changes) {
+	async saveDraftImageChanges(changes, canEdit) {
 		const byDraft = new Map();
 		const saved = [];
 		for (const [index, { entry, image }] of changes.entries()) {
 			const draft = this.drafts.get(entry.id);
-			const current = draft?.images[entry.group]?.[entry.index];
-			if (current !== entry.image && current?.file === image.file) {
-				saved[index] = current;
-				continue;
-			}
-			if (!current || current !== entry.image) throw new Error("草稿图片已变更，请重新打开编辑器。");
+			if (!draft) throw new Error("商品草稿已移除。");
 			if (!byDraft.has(draft)) byDraft.set(draft, []);
 			byDraft.get(draft).push({ index, entry, image });
 		}
 		for (const [draft, edits] of byDraft) {
-			const groups = Object.fromEntries(Object.entries(draft.images).map(([group, images]) => [group, [...images]]));
-			for (const { entry, image } of edits) groups[entry.group][entry.index] = { ...image };
-			await this.saveWorkbenchDraft(draft, { groups, force: true });
-			for (const { index, entry } of edits) {
-				saved[index] = groups[entry.group][entry.index];
+			await this.saveWorkbenchDraft(draft, { force: true, updateImages: current => {
+				const groups = Object.fromEntries(Object.entries(current).map(([group, images]) => [group, [...images]]));
+				for (const { index, entry, image } of edits) {
+					const existing = current[entry.group]?.[entry.index];
+					if (existing?.file === image.file && existing !== entry.image) {
+						saved[index] = existing;
+						continue;
+					}
+					if (!canEdit(entry)) throw new Error("图片正在其他任务中处理或已更新。");
+					const replacement = { publish_with_detail: entry.image.publish_with_detail, ...image };
+					groups[entry.group][entry.index] = saved[index] = replacement;
+				}
+				return groups;
+			} });
+			for (const { entry } of edits) {
 				if (entry.image.file_url?.startsWith("blob:")) URL.revokeObjectURL(entry.image.file_url);
 			}
-			draft.images = groups;
 			for (const group of new Set(edits.map(({ entry }) => entry.group))) this.renderImages(group, draft.editor);
 		}
+		this.updateImageTaskNavigation();
 		return saved;
 	}
 
@@ -2188,15 +2336,16 @@ class ProductCaptureWorkspace {
 		const label = { main: "主图", detail: "详情图", review: "评论图" }[group] || "SKU 图片";
 		const sku = group.startsWith("sku_");
 		const images = this.imagesFor(editor)[group];
-		const editImage = group !== "review" && Boolean(editor.data("productDraft"));
+		const editImage = Boolean(editor.data("productDraft"));
 		const cards = images.map((image, index) => {
 			const preview = `<img src="${this.esc(image.file_url)}" alt="${label} ${index + 1}" loading="lazy" draggable="false" data-preview>`;
 			return `
-			<figure data-drop-images="${group}" data-replace-image="${index}" ${sku ? "" : 'draggable="true" data-sort-gallery-image'}
+			<figure data-drop-images="${group}" data-replace-image="${index}" ${sku ? "" : "data-sort-gallery-image"}
 				title="${sku ? "拖入一张图片替换" : "拖动卡片排序，或拖入本地图片替换"}">
 				${editImage ? `<button type="button" class="pcap-edit-image" data-group="${group}" data-edit-image="${index}"
-					aria-label="编辑${label} ${index + 1}">${preview}</button>` :
-					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" draggable="false">${preview}</a>`}
+					${sku ? "" : "data-sort-image-preview"} aria-label="编辑${label} ${index + 1}">${preview}</button>` :
+					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" draggable="false"
+						${sku ? "" : "data-sort-image-preview"}>${preview}</a>`}
 				<figcaption data-dimensions></figcaption>
 				<div class="pcap-image-actions">
 					<button type="button" class="btn btn-default btn-xs" data-group="${group}" data-remove-image="${index}">移除</button>
@@ -2245,7 +2394,9 @@ class ProductCaptureWorkspace {
 					<button type="button" class="btn btn-default btn-xs" data-pick-shopify-video>替换</button>
 					<button type="button" class="btn btn-default btn-xs" data-remove-shopify-video>移除</button>
 				</div>` : ""}
-				<small class="pcap-shopify-video-hint">1080 × 1080（1:1）<br>1920 × 1080（16:9）<br>1080 × 1920（9:16）<br>单个最大 1 GB</small>
+				<small class="pcap-shopify-video-hint pcap-shopify-video-tooltip" role="tooltip">
+					1080 × 1080（1:1）<br>1920 × 1080（16:9）<br>1080 × 1920（9:16）<br>单个最大 1 GB
+				</small>
 				<small class="pcap-shopify-video-hint" data-shopify-video-status role="status"></small>
 			</figure>` : "";
 		const grid = editor.find(`[data-image-group="${group}"]`).html(mainVideo + shopifyVideo + cards + upload);
@@ -2262,36 +2413,64 @@ class ProductCaptureWorkspace {
 		this.galleryImageDropMark = null;
 	}
 
-	handleGalleryImageDrop(event) {
-		const transfer = event.originalEvent.dataTransfer;
+	moveGalleryImagePointer(event) {
 		const drag = this.galleryImageDrag;
-		if (!drag || !transfer.types.includes(B2B_GALLERY_DRAG_TYPE)) return;
-		event.preventDefault();
-		const gallery = event.currentTarget;
-		const editor = this.editorFor(gallery);
+		if (drag?.pointerId !== event.pointerId) return;
+		if (!drag.active) {
+			if (!drag.card.isConnected || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+			drag.active = true;
+			drag.card.setPointerCapture(event.pointerId);
+			drag.card.classList.add("pcap-gallery-moving");
+			this.hideHoverPreview();
+		}
+		const target = this.galleryImageTarget(drag, event);
 		this.clearGalleryImageDropMark();
-		if (editor[0] !== drag.editor || this.working || this.readonlyCapture(editor)) {
-			if (event.type === "dragover") transfer.dropEffect = "none";
-			return;
-		}
-		const card = event.target.closest("[data-sort-gallery-image], [data-main-video-card]");
-		const video = card?.hasAttribute("data-main-video-card");
-		const bounds = card?.getBoundingClientRect();
-		const after = video || (bounds && event.originalEvent.clientX >= bounds.left + bounds.width / 2);
-		if (event.type === "dragover") {
-			transfer.dropEffect = "move";
-			this.galleryImageDropMark = card || gallery;
-			this.galleryImageDropMark.dataset.galleryDropEdge = card && !after ? "before" : "after";
-			return;
-		}
-		this.galleryImageDrag = null;
-		const group = gallery.dataset.imageGroup;
+		if (!target || target.card === drag.card) return;
+		this.galleryImageDropMark = target.card || target.gallery.querySelector("[data-image-group]");
+		this.galleryImageDropMark.dataset.galleryDropEdge = target.card && !target.after ? "before" : "after";
+	}
+
+	galleryImageTarget(drag, event) {
+		const element = document.elementFromPoint(event.clientX, event.clientY);
+		const gallery = element?.closest("[data-sort-image-gallery]");
+		const editor = drag.editor;
+		if (!gallery || this.editorFor(gallery)[0] !== editor[0] || this.working || this.readonlyCapture(editor)) return null;
+		const group = gallery.dataset.sortImageGallery;
 		const groups = this.imagesFor(editor);
 		const destination = groups[group];
 		const source = groups[drag.group];
 		const from = source.indexOf(drag.image);
-		if (from === -1) return;
-		let to = video ? 0 : card ? Number(card.dataset.replaceImage) + Number(after) : destination.length;
+		if (from === -1) return null;
+		const card = element.closest("[data-sort-gallery-image], [data-main-video-card]");
+		const video = card?.hasAttribute("data-main-video-card");
+		const target = card && !video ? Number(card.dataset.replaceImage) : null;
+		let after = video;
+		if (target !== null) {
+			if (source === destination) {
+				after = from < target;
+			} else {
+				const bounds = card.getBoundingClientRect();
+				after = event.clientX >= bounds.left + bounds.width / 2;
+			}
+		}
+		return { group, gallery, card, after, source, destination, from,
+			to: video ? 0 : target === null ? destination.length : target + Number(after) };
+	}
+
+	finishGalleryImagePointer(event) {
+		const drag = this.galleryImageDrag;
+		if (drag?.pointerId !== event.pointerId) return;
+		this.galleryImageDrag = null;
+		if (!drag.active) return;
+		drag.card.classList.remove("pcap-gallery-moving");
+		this.clearGalleryImageDropMark();
+		if (event.type !== "pointerup") return;
+		this.suppressGalleryClick = true;
+		setTimeout(() => { this.suppressGalleryClick = false; }, 0);
+		const target = this.galleryImageTarget(drag, event);
+		if (!target || target.card === drag.card) return;
+		const { group, source, destination, from } = target;
+		let { to } = target;
 		if (source === destination) {
 			if (from < to) to--;
 			if (from === to) return;
@@ -2304,9 +2483,9 @@ class ProductCaptureWorkspace {
 		}
 		source.splice(from, 1);
 		destination.splice(to, 0, drag.image);
-		this.markDirty(editor);
-		if (group !== drag.group) this.renderImages(drag.group, editor);
-		this.renderImages(group, editor);
+		this.markDirty(drag.editor);
+		if (group !== drag.group) this.renderImages(drag.group, drag.editor);
+		this.renderImages(group, drag.editor);
 	}
 
 	updateReviewSelection(editor) {
@@ -2604,7 +2783,8 @@ class ProductCaptureWorkspace {
 		for (const draft of this.drafts.values()) {
 			const unavailable = this.working || this.groupAiRuns.has(draft.group) || draft.removing;
 			draft.editor.find("form > fieldset, [data-add-sku]").prop("disabled", unavailable || Boolean(draft.record?.b2b_upload));
-			draft.editor.find("[data-discard-draft]").prop("disabled", unavailable);
+			draft.editor.find("[data-discard-draft]").prop("disabled", unavailable || this.imageDraftBusy(draft.id));
+			draft.editor.find("[data-publish-review]").prop("disabled", unavailable || this.imageDraftBusy(draft.id));
 			draft.editor.find("[data-retry-draft]").prop("disabled", unavailable);
 		}
 		detail.find("[data-add-sku]").prop("disabled", this.working || readonly);
@@ -2615,12 +2795,13 @@ class ProductCaptureWorkspace {
 		const draft = this.drafts.get(this.activeDraft);
 		const activeDrafts = this.aiEditors().map(editor => this.drafts.get(Number(editor.data("productDraft"))));
 		const activeRun = draft && this.groupAiRuns.get(draft.group);
+		const drawing = draft && this.imageGroupBusy(draft.group);
 		const unavailable = activeDrafts.some(item => !item.record || item.removing || item.record.b2b_upload);
 		const hasImages = activeDrafts.some(item => Object.entries(item.images).some(([group, images]) =>
 			(["main", "detail", "review"].includes(group) || group.startsWith("sku_")) && images.length));
 		this.root.find("[data-download-images]").prop("disabled",
-			this.working || Boolean(activeRun) || !hasImages || activeDrafts.some(item => item.removing));
-		const cannotSave = this.working || Boolean(activeRun) ||
+			this.working || drawing || Boolean(activeRun) || !hasImages || activeDrafts.some(item => item.removing));
+		const cannotSave = this.working || drawing || Boolean(activeRun) ||
 			(draft ? !draft.record || draft.removing || Boolean(draft.record.b2b_upload) : readonly) || !form;
 		this.root.find("[data-save-product]").prop("disabled", cannotSave);
 		this.root.find(".pcap-header [data-add-first-sku]").prop("disabled", this.working ||
@@ -2628,7 +2809,7 @@ class ProductCaptureWorkspace {
 			.attr("title", "为各份草稿使用各自的第一张主图");
 		this.root.find("[data-save-and-push]").prop("disabled", cannotSave || unavailable || !store);
 		this.root.find("[data-ai-prepare]").prop("disabled",
-			this.working || Boolean(activeRun) || unavailable || !store || !model || !this.aiEditors().some(editor => this.canStartAi(editor)))
+			this.working || drawing || Boolean(activeRun) || unavailable || !store || !model || !this.aiEditors().some(editor => this.canStartAi(editor)))
 			.text(activeRun?.type === "fill" ? `AI填写 ${activeRun.done}/${activeRun.total}` : "AI填写");
 		this.root.find("[data-ai-regenerate]").each((_, button) => {
 			const editor = this.editorFor(button);
@@ -2641,12 +2822,13 @@ class ProductCaptureWorkspace {
 		const groupButtons = [...this.draftGroups].map(([group, index]) => {
 			const active = this.activeDraft !== null && group === this.activeDraftGroup;
 			const run = this.groupAiRuns.get(group);
-			const progress = run?.type === "fill" ? ` · AI填写 ${run.done}/${run.total}` : run ? " · 查看绘图" : "";
+			const progress = run?.type === "fill" ? ` · AI填写 ${run.done}/${run.total}` : "";
 			const label = group === PENDING_B2B_GROUP ? "B2B 上传未完成" : `商品组 ${index} · 新商品草稿`;
 			return `<button type="button" class="btn btn-default btn-sm pcap-draft-switch" data-open-drafts="${group}"
 				aria-pressed="${active}" ${this.working ? "disabled" : ""}>
 				${label}（${counts.get(group)}）${progress}
-			</button>`;
+			</button>${this.imageGroupBusy(group) ? `<button type="button" class="btn btn-default btn-sm pcap-draft-switch"
+				data-open-image-tasks="${group}">查看绘图</button>` : ""}`;
 		}).join("");
 		if (groupButtons !== this.groupButtons) {
 			this.groupButtons = groupButtons;
@@ -2669,6 +2851,7 @@ class ProductCaptureWorkspace {
 			} else if (status.find("a").length) status.empty();
 		});
 		this.root.find('[data-batch-create] button').prop("disabled", this.working);
+		this.updateImageTaskNavigation();
 	}
 
 	scheduleStatus() {

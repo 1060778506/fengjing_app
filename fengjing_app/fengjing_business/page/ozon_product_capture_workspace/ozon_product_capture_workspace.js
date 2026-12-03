@@ -491,7 +491,7 @@ class OzonProductCaptureWorkspace {
 					<div class="ozon-capture-actions">
 						${originalLink}
 						${can_delete ? '<button type="button" class="btn btn-default btn-sm" data-remove>移除草稿</button>' : ""}
-						${can_edit ? `<button type="button" class="btn btn-default btn-sm" data-select-template>Ozon 模板</button>
+						${can_edit ? `<button type="button" class="btn btn-default btn-sm" data-select-template>上传ozon模版</button>
 							<input type="file" accept=".xlsx" data-template-file hidden>` : ""}
 						${template ? `<small class="ozon-capture-template-name text-muted" title="${this.esc(template.filename)}">
 							${this.esc(template.filename)}</small>` : ""}
@@ -1161,7 +1161,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=23");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=24");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();
@@ -1180,6 +1180,7 @@ class OzonProductCaptureWorkspace {
 				group: file.group, slot: file.slot, source: file.name });
 			openOzonImageEditor({
 				root: this.root[0], image: active, images, skuLabels,
+				selectionKey: `fengjing-ozon-redraw:${frappe.session.user}:${current.record.name}`,
 				detailImages: current.images.detail || [],
 				results: current.redraw_results || [],
 				referenceImages: preset => (current.images[`redraw_ref_${preset}`] || []),

@@ -434,7 +434,7 @@ def run_ozon_product_ai(name, task, modified, model, row, shop=None, revision=No
 		batches = (len(skus) + SKUS_PER_REQUEST - 1) // SKUS_PER_REQUEST
 		progress(f"正在压缩并上传 {len(file_ids)} 张图片到 Shopify…")
 		with temporary_image_session(store) as temporary:
-			links = upload_temporary_images(name, file_ids, task, temporary)
+			links = upload_temporary_images(name, file_ids, temporary)
 			for start in range(0, len(skus), SKUS_PER_REQUEST):
 				batch = skus[start:start + SKUS_PER_REQUEST]
 				progress(f"正在识别商品和 SKU（{start // SKUS_PER_REQUEST + 1}/{batches}）…")
