@@ -946,7 +946,7 @@ export function openProductImageEditor({
 			drawing = false;
 			updateControls();
 		});
-	} else toggleAiImage(selected);
+	}
 	void select(selected);
 	return {
 		renderNavigation,

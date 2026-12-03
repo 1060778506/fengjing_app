@@ -1161,7 +1161,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=24");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=25");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();

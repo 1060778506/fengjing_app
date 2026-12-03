@@ -650,7 +650,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			count: field("[data-draw-count]"),
 			upload: field("[data-reference-add]"),
 			picker: field("[data-reference-input]"),
-			selected: new Set(index === 0 ? [image] : []),
+			selected: new Set(),
 			skipped: new Set(),
 			status: "",
 		};
@@ -696,7 +696,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		let saved;
 		try {
 			saved = JSON.parse(localStorage.getItem(`${selectionKey}:${preset.id}`));
-		} catch { /* Fall back to the first picture and prior results. */ }
+		} catch { /* Fall back to existing references and results. */ }
 		if (Array.isArray(saved)) {
 			const available = new Map([...images, ...selected].map(file => [sourceKey(file), file]));
 			selected.clear();

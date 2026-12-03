@@ -1998,7 +1998,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=25"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=26"), this.optionsRequest,
 			]);
 			if (this.working) return;
 			const products = this.photoProducts(group);
