@@ -168,6 +168,7 @@
 	padding: 14px; border: 1px solid var(--border-color);
 	border-radius: 8px; background: var(--card-bg, var(--fg-color)); color: var(--text-color); }
 .ozon-picture-editor[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.ozon-picture-editor:has([data-ai-panel]:not([hidden])) { width: min(1440px, calc(100vw - clamp(104px, 20vw, 300px))); margin-inline: auto; }
 .ozon-picture-editor::backdrop { background: rgb(0 0 0 / 40%); }
 .ozon-picture-editor [hidden] { display: none !important; }
 .ozon-picture-outside-preview { position: fixed; inset: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0;
@@ -279,4 +280,7 @@
 	.ozon-picture-ai-results { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 	.ozon-picture-ai-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 24dvh) minmax(0, 1fr); }
 	.ozon-picture-source-library { border-inline-end: 0; }
+	.ozon-picture-header { grid-template-columns: minmax(0, 1fr) auto; }
+	.ozon-picture-modes { grid-column: 1; }
+	.ozon-picture-header [data-close] { grid-column: 2; }
 }

@@ -23,11 +23,13 @@ export function mountOzonImageHoverPreview(container, { selector, getPlacement, 
 		if (!preview.naturalHeight) return;
 		const ratio = preview.naturalWidth / preview.naturalHeight;
 		const { clientWidth, clientHeight } = document.documentElement;
-		const width = Math.min(PREVIEW_WIDTH, clientWidth - 2 * VIEWPORT_MARGIN,
+		const { edge, x, y, fitOnSide } = getPlacement(source);
+		const available = fitOnSide ? (edge === "left" ? x : clientWidth - x) - IMAGE_GAP - VIEWPORT_MARGIN
+			: clientWidth - 2 * VIEWPORT_MARGIN;
+		const width = Math.min(PREVIEW_WIDTH, available,
 			(clientHeight - 2 * VIEWPORT_MARGIN) * ratio);
 		if (width <= 0) return hide();
 		const height = width / ratio;
-		const { edge, x, y } = getPlacement(source);
 		const clamp = (coordinate, size, limit) =>
 			Math.max(VIEWPORT_MARGIN, Math.min(coordinate, limit - size - VIEWPORT_MARGIN));
 		const left = edge === "left" ? x - IMAGE_GAP - width : edge === "right" ? x + IMAGE_GAP : x;

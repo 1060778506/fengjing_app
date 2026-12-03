@@ -62,9 +62,14 @@
 .pcap-redraw-result { min-height: 32px; border-bottom: 1px solid var(--capture-line); color: var(--capture-muted); font-size: 12px; overflow-wrap: anywhere; }
 .pcap-redraw-result span { display: block; margin-top: 4px; }
 .pcap-ai-images img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--capture-panel); }
+.pcap-redraw-result:has(img) + .pcap-redraw-original { background: #fff; color: #222; }
+.pcap-redraw-result:has(img) + .pcap-redraw-original [data-redraw-source] { opacity: .3; background: #fff; }
 .pcap-ai-images figcaption { overflow: hidden; margin-top: 3px; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .pcap-ai-images button { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--capture-line); border-radius: 4px; background: var(--capture-surface, #fff); color: var(--capture-ink); font-size: 16px; line-height: 16px; cursor: pointer; }
 .pcap-ai-images .pcap-redraw-retry { display: block; position: static; width: auto; height: auto; margin-top: 6px; padding: 2px 6px; font-size: 12px; }
+.pcap-redraw-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; }
+.pcap-redraw-result-actions span { margin-top: 0; }
+.pcap-ai-images .pcap-redraw-rerun { position: static; width: auto; height: auto; padding: 2px 6px; font-size: 12px; }
 .pcap-ai-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--capture-line); }
 .pcap-ai-footer [role="status"] { margin-right: auto; color: var(--capture-muted); font-size: 12px; }
 .pcap-photo-layout { display: grid; grid-template-columns: minmax(165px, 250px) minmax(0, 1fr) minmax(124px, 160px); height: min(900px, calc(100dvh - 84px)); }

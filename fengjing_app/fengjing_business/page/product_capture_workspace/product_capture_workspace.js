@@ -1440,7 +1440,14 @@ class ProductCaptureWorkspace {
 		draft.editor.remove();
 		this.drafts.delete(id);
 		const remaining = this.groupEditors(draft.group);
-		if (!remaining.length) this.draftGroups.delete(draft.group);
+		if (!remaining.length) {
+			this.draftGroups.delete(draft.group);
+			for (const task of this.imageEditors.values()) {
+				if (task.group !== draft.group || task.reserved.size) continue;
+				if (task.editor) task.editor.dispose();
+				else this.imageEditors.delete(task.id);
+			}
+		}
 		if (this.activeDraft === id) {
 			const next = remaining[0] || this.groupEditors(this.draftGroups.keys().next().value)[0];
 			this.activateEditor(next || this.root.find("[data-detail]"));
@@ -1963,10 +1970,14 @@ class ProductCaptureWorkspace {
 		}
 	}
 
-	showImageTask(task) {
+	showImageTask(task, preferred) {
 		if (!task || this.working) return;
+		if (preferred && task.editor && !task.editor.matchesProducts(this.photoProducts(task.group))) {
+			task.editor.dispose();
+			task.editor = null;
+		}
 		if (!task.editor) {
-			void this.createImageTask(task.group, null, task);
+			void this.createImageTask(task.group, preferred, task);
 			return;
 		}
 		const current = this.activeImageTask;
@@ -1974,7 +1985,7 @@ class ProductCaptureWorkspace {
 		this.activeImageTask = task;
 		const draft = [...this.drafts.values()].find(draft => draft.group === task.group);
 		if (draft && task.group !== this.activeDraftGroup) this.showDrafts(draft.editor);
-		task.editor.show();
+		task.editor.show(preferred);
 	}
 
 	openImageGroupTask(group) {
@@ -1990,7 +2001,11 @@ class ProductCaptureWorkspace {
 		const id = Number(editor.data("productDraft"));
 		const draft = this.drafts.get(id);
 		if (!draft) return;
-		void this.createImageTask(draft.group, { id, group: button.dataset.group, index: Number(button.dataset.editImage) });
+		const preferred = { id, group: button.dataset.group, index: Number(button.dataset.editImage) };
+		const idle = [...this.imageEditors.values()].findLast(task =>
+			task.group === draft.group && task.state === "编辑中" && !task.reserved.size);
+		if (idle) this.showImageTask(idle, preferred);
+		else void this.createImageTask(draft.group, preferred);
 	}
 
 	async createImageTask(group, preferred, restored) {
@@ -1998,14 +2013,14 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=27"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=30"), this.optionsRequest,
 			]);
 			if (this.working) return;
 			const products = this.photoProducts(group);
 			const entries = products.flatMap(item => item.entries);
 			const task = restored || { id: ++this.imageTaskSequence, group, batch: crypto.randomUUID().replaceAll("-", ""),
 				reserved: new Set(), state: "编辑中" };
-			const initialRedraw = restored ? this.matchRedrawEntries(entries, restored.jobs) : [];
+			const initialRedraw = restored?.jobs?.length ? this.matchRedrawEntries(entries, restored.jobs) : [];
 			if (restored) task.reserved = new Set(initialRedraw.map(({ entry }) => entry));
 			const selected = initialRedraw[0]?.entry || (preferred && entries.find(entry => entry.id === preferred.id &&
 				entry.group === preferred.group && entry.index === preferred.index))
@@ -2147,6 +2162,7 @@ class ProductCaptureWorkspace {
 		await frappe.xcall(this.workbenchRedrawApi + "queue_workbench_redraw", {
 			batch: task.batch, store, jobs: JSON.stringify(pending.map(item => item.payload)),
 		});
+		this.redrawPolls.delete(task.batch);
 		for (const { entry } of pending) task.pendingSubmission.delete(entry);
 		return pending.map(({ entry, payload, options }) => ({ entry, job: { name: payload.id, status: "queued", options } }));
 	}
@@ -2157,7 +2173,9 @@ class ProductCaptureWorkspace {
 		const poll = frappe.xcall(this.workbenchRedrawApi + "list_workbench_redraw", { batch }, "GET");
 		this.redrawPolls.set(batch, poll);
 		void poll.finally(() => {
-			setTimeout(() => this.redrawPolls.delete(batch), 1500);
+			setTimeout(() => {
+				if (this.redrawPolls.get(batch) === poll) this.redrawPolls.delete(batch);
+			}, 1500);
 		}).catch(() => {});
 		return poll;
 	}

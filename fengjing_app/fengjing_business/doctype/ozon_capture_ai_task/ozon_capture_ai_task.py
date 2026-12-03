@@ -75,7 +75,9 @@ def list_ozon_ai_tasks(page=1, capture=None):
 	frappe.has_permission("Ozon Product Capture", "read", throw=True)
 	page = max(1, cint(page))
 	owner = {"owner": frappe.session.user}
-	rows = frappe.get_all(DOCTYPE, filters=owner, fields=TASK_FIELDS, order_by="creation desc, name desc",
+	rows = frappe.get_all(DOCTYPE, filters=owner,
+		or_filters=[["task_type", "!=", "redraw"], ["status", "!=", "ready"]],
+		fields=TASK_FIELDS, order_by="creation desc, name desc",
 		limit_start=(page - 1) * PAGE_SIZE, limit_page_length=PAGE_SIZE + 1)
 	current = frappe.get_all(DOCTYPE, filters={**owner, "capture": capture}, fields=TASK_FIELDS,
 		order_by="creation desc, name desc", limit_page_length=PAGE_SIZE) if capture else []

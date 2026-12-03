@@ -386,6 +386,11 @@ class OzonProductCaptureWorkspace {
 			this.captureTasks = result.capture_tasks || [];
 			this.taskRecordNeedsReload ||= this.captureTasks.some(task => previous.has(task.name) && !this.taskIsActive(task));
 			this.renderProductAiProgress();
+			if (this.tasksOpen && !result.rows.length && result.page > 1) {
+				this.taskPage = result.page - 1;
+				void this.refreshTasks();
+				return;
+			}
 			if (this.tasksOpen) this.renderTasks(result);
 			this.reloadFinishedTaskRecord();
 		} catch {
@@ -1161,7 +1166,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=25");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=26");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();

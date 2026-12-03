@@ -1,5 +1,5 @@
 import { mountOzonDetailCrop } from "./ozon_detail_crop.js?v=2";
-import { mountOzonImageHoverPreview } from "./ozon_image_hover_preview.js?v=1";
+import { mountOzonImageHoverPreview } from "./ozon_image_hover_preview.js?v=2";
 
 const DEFAULT_IMAGE_SIZE = { width: 768, height: 1024 };
 const IMAGE_SECTIONS = [["main", "主图"], ["sku", "SKU"], ["detail", "详情图"], ["review", "评论图"]];
@@ -134,7 +134,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		canPreview: () => dialog.open && mode === "ai" && !skuPicker.matches(":popover-open"),
 		getPlacement() {
 			const bounds = dialog.getBoundingClientRect();
-			return { edge: "left", x: bounds.left, y: bounds.top + bounds.height / 2 };
+			return { edge: "left", fitOnSide: true, x: bounds.left, y: bounds.top + bounds.height / 2 };
 		},
 	});
 	const hidePreview = hoverPreview.hide;

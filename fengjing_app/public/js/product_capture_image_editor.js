@@ -150,6 +150,7 @@ export function openProductImageEditor({
 	const aiSelections = new Map();
 	const redrawResults = new Map();
 	const jobsByEntry = new Map();
+	const activeRedraws = new Set();
 	let active = selected;
 	let area;
 	let originalUrl;
@@ -159,7 +160,6 @@ export function openProductImageEditor({
 	let loadingImage = false;
 	let gesture;
 	let projection;
-	let drawing = false;
 	let savingRedraws = false;
 	let awaitingRedrawSave = false;
 	let hoveredImage = null;
@@ -242,7 +242,7 @@ export function openProductImageEditor({
 		crop.disabled = widthInput.disabled = heightInput.disabled = busy || loadingImage || !area || cropLocked;
 		next.disabled = crop.disabled;
 		for (const button of rotateButtons) button.disabled = crop.disabled;
-		const working = busy || drawing || savingRedraws;
+		const working = busy || activeRedraws.size > 0 || savingRedraws;
 		closeButton.disabled = groupSelect.disabled = newTaskButton.disabled = !canSwitch;
 		for (const button of taskList.querySelectorAll("button")) button.disabled = !canSwitch;
 		for (const [entry, { button }] of thumbs) {
@@ -253,11 +253,15 @@ export function openProductImageEditor({
 			tab.disabled = working || (awaitingRedrawSave && tab.dataset.photoTab !== "ai");
 		}
 		for (const control of aiProducts.querySelectorAll("input, select, textarea, button")) control.disabled = working;
+		for (const [entry, tile] of aiSelections) {
+			const action = tile.querySelector("[data-redraw-again], [data-retry-redraw]");
+			if (action) action.disabled = busy || savingRedraws || activeRedraws.has(entry) || !canEdit(entry);
+		}
 		redrawButton.disabled = working || ![...aiSelections.keys()].some(entry => !redrawResults.get(entry)?.file && canEdit(entry));
 		saveButton.disabled = working || !awaitingRedrawSave || !aiSelections.size ||
 			![...aiSelections.keys()].every(entry => redrawResults.get(entry)?.file);
 		detailCrop.refreshAvailability();
-		const state = savingRedraws || busy ? "保存中" : drawing ? "重绘中" : awaitingRedrawSave
+		const state = savingRedraws || busy ? "保存中" : activeRedraws.size ? "重绘中" : awaitingRedrawSave
 			? (aiProducts.querySelector("[data-retry-redraw]") ? "待重试" : "待保存") : "编辑中";
 		if (taskState !== state) {
 			taskState = state;
@@ -340,7 +344,6 @@ export function openProductImageEditor({
 				const retry = document.createElement("button");
 				retry.type = "button";
 				retry.className = "pcap-redraw-retry";
-				retry.disabled = drawing || busy || savingRedraws;
 				retry.dataset.retryRedraw = "";
 				retry.textContent = "重试";
 				retry.setAttribute("aria-label", `重试${entry.label}的重绘`);
@@ -357,6 +360,16 @@ export function openProductImageEditor({
 		preview.dataset.photoHover = preview.alt;
 		const label = document.createElement("span");
 		label.textContent = "重绘结果";
+		const redrawAgain = document.createElement("button");
+		redrawAgain.type = "button";
+		redrawAgain.className = "pcap-redraw-rerun";
+		redrawAgain.dataset.redrawAgain = "";
+		redrawAgain.textContent = "重绘";
+		redrawAgain.setAttribute("aria-label", `重新绘制${entry.label}`);
+		redrawAgain.addEventListener("click", () => void runRedraws([entry], { redrawAgain: true }));
+		const actions = document.createElement("div");
+		actions.className = "pcap-redraw-result-actions";
+		actions.append(label, redrawAgain);
 		const remove = document.createElement("button");
 		remove.type = "button";
 		remove.textContent = "×";
@@ -367,7 +380,7 @@ export function openProductImageEditor({
 			redrawStatus.textContent = "可重新绘制这张图片，或取消选中后保存其他结果。";
 			updateControls();
 		});
-		panel.append(preview, label, remove);
+		panel.append(preview, actions, remove);
 	}
 
 	async function forgetResult(entry) {
@@ -381,10 +394,16 @@ export function openProductImageEditor({
 		}
 	}
 
+	function updateRedrawProgress() {
+		if (activeRedraws.size) {
+			redrawStatus.textContent = `${activeRedraws.size} 张图片正在排队或重绘…`;
+			return;
+		}
+		const failures = aiProducts.querySelectorAll("[data-retry-redraw], [data-redraw-submit-error]").length;
+		redrawStatus.textContent = failures ? `${failures} 张重绘失败，可在对应图片上重试。` : "重绘完成，请检查图片后保存。";
+	}
+
 	async function trackRedraws(jobs) {
-		const total = jobs.length;
-		let completed = 0;
-		redrawStatus.textContent = `正在重绘 0 / ${total}`;
 		await Promise.all(jobs.map(async ({ entry, job }) => {
 			try {
 				showRedrawResult(entry, { message: "等待后台绘图…" });
@@ -397,16 +416,18 @@ export function openProductImageEditor({
 				showRedrawResult(entry, { file });
 			} catch (error) {
 				showRedrawResult(entry, { message: error?.message || "重绘失败。", failed: true });
+			} finally {
+				activeRedraws.delete(entry);
+				updateRedrawProgress();
+				updateControls();
 			}
-			redrawStatus.textContent = `已处理 ${++completed} / ${total}`;
 		}));
-		const failures = aiProducts.querySelectorAll("[data-retry-redraw]").length;
-		redrawStatus.textContent = failures ? `${failures} 张重绘失败，可在对应图片上重试。` : "重绘完成，请检查图片后保存。";
 	}
 
-	async function runRedraws(entries) {
-		if (busy || drawing || savingRedraws) return;
-		const tasks = entries.filter(entry => aiSelections.has(entry) && !redrawResults.get(entry)?.file).map(entry => {
+	async function runRedraws(entries, { redrawAgain = false } = {}) {
+		if (busy || savingRedraws) return;
+		const tasks = entries.filter(entry => aiSelections.has(entry) && !activeRedraws.has(entry)
+			&& (redrawAgain || !redrawResults.get(entry)?.file)).map(entry => {
 			const card = thumbs.get(entry).aiProduct;
 			const options = {
 				model: card.querySelector("[data-ai-draw-model]").value,
@@ -419,7 +440,7 @@ export function openProductImageEditor({
 		if (!tasks.length) return;
 		const newTasks = tasks.filter(({ entry }) => {
 			const job = jobsByEntry.get(entry);
-			return !job || job.status === "failed";
+			return redrawAgain || !job || job.status === "failed";
 		});
 		if (newTasks.some(({ options }) => !options.model || !options.prompt ||
 			![options.width, options.height].every(value => Number.isSafeInteger(value) && value > 0))) {
@@ -431,10 +452,14 @@ export function openProductImageEditor({
 			return;
 		}
 
-		drawing = awaitingRedrawSave = true;
+		awaitingRedrawSave = true;
+		for (const { entry } of tasks) {
+			activeRedraws.add(entry);
+			aiSelections.get(entry).querySelector("[data-redraw-submit-error]")?.remove();
+		}
+		updateRedrawProgress();
 		updateControls();
 		try {
-			redrawStatus.textContent = "正在提交后台任务…";
 			if (newTasks.length) {
 				const queued = await queueRedraw(newTasks);
 				for (const { entry, job } of queued) {
@@ -442,14 +467,22 @@ export function openProductImageEditor({
 					jobsByEntry.set(entry, job);
 				}
 			}
-			await trackRedraws(tasks.map(({ entry }) => ({ entry, job: jobsByEntry.get(entry) })));
 		} catch (error) {
-			redrawStatus.textContent = error?.message || "无法提交重绘任务，请重试。";
-			for (const { entry } of newTasks) showRedrawResult(entry, { message: redrawStatus.textContent, failed: true });
-		} finally {
-			drawing = false;
+			const message = error?.message || "无法提交重绘任务，请重试。";
+			for (const { entry } of newTasks) {
+				if (redrawResults.has(entry)) {
+					const errorText = document.createElement("span");
+					errorText.dataset.redrawSubmitError = "";
+					errorText.textContent = message;
+					aiSelections.get(entry).firstElementChild.append(errorText);
+				} else showRedrawResult(entry, { message, failed: true });
+			}
+			for (const { entry } of tasks) activeRedraws.delete(entry);
+			updateRedrawProgress();
 			updateControls();
+			return;
 		}
+		await trackRedraws(tasks.map(({ entry }) => ({ entry, job: jobsByEntry.get(entry) })));
 	}
 
 	async function acceptRedraws() {
@@ -898,7 +931,13 @@ export function openProductImageEditor({
 		if (busy || savingRedraws) return;
 		dialog.close();
 		hideHoverImage();
-		if (awaitingRedrawSave) return;
+		focusBack();
+	}
+
+	function dispose() {
+		if (busy || savingRedraws || awaitingRedrawSave) return;
+		if (dialog.open) dialog.close();
+		hideHoverImage();
 		resizeStage.disconnect();
 		document.removeEventListener("keydown", handleCropShortcut);
 		window.removeEventListener("resize", positionHoverImage);
@@ -907,7 +946,6 @@ export function openProductImageEditor({
 		URL.revokeObjectURL(originalUrl || "");
 		dialog.remove();
 		onClose();
-		focusBack();
 	}
 	const isNewProductDrop = event => {
 		if (!awaitingRedrawSave || event.target !== dialog) return false;
@@ -943,27 +981,40 @@ export function openProductImageEditor({
 			controls.querySelector("[data-ai-width]").value = job.options.width;
 			controls.querySelector("[data-ai-height]").value = job.options.height;
 		}
-		drawing = awaitingRedrawSave = true;
+		awaitingRedrawSave = true;
+		for (const { entry } of initialRedraw) activeRedraws.add(entry);
+		updateRedrawProgress();
 		updateControls();
-		void trackRedraws(initialRedraw).finally(() => {
-			drawing = false;
-			updateControls();
-		});
+		void trackRedraws(initialRedraw);
 	}
 	void select(selected);
 	return {
+		dispose,
 		renderNavigation,
 		refreshLocks: updateControls,
+		matchesProducts(current) {
+			return products.length === current.length && products.every((product, index) => {
+				const latest = current[index];
+				if (product.id !== latest.id || product.title !== latest.title || product.entries.length !== latest.entries.length) {
+					return false;
+				}
+				const images = new Map(latest.entries.map(entry => [`${entry.group}:${entry.index}`, entry.image]));
+				return product.entries.every(entry => images.get(`${entry.group}:${entry.index}`) === entry.image);
+			});
+		},
 		hide() {
 			if (busy || savingRedraws) return false;
 			hideHoverImage();
 			if (dialog.open) dialog.close();
 			return true;
 		},
-		show() {
+		show(preferred) {
 			if (!dialog.open) dialog.showModal();
 			updateControls();
-			if (dialog.dataset.photoMode === "crop" && !area && !loadingImage) void select(active);
+			const entry = preferred && groups.find(group => group.id === preferred.id)?.entries
+				.find(item => item.group === preferred.group && item.index === preferred.index);
+			if (entry) void select(entry);
+			else if (dialog.dataset.photoMode === "crop" && !area && !loadingImage) void select(active);
 		},
 	};
 }
