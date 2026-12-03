@@ -207,12 +207,15 @@ export function openProductImageEditor({
 		if (!hoveredImage || !dialog.open || !hoverImage.naturalWidth || !hoverImage.naturalHeight) return;
 		const bounds = dialog.getBoundingClientRect();
 		const ratio = hoverImage.naturalWidth / hoverImage.naturalHeight;
-		const width = Math.floor(Math.min(600, window.innerWidth - 24, (window.innerHeight - 24) * ratio));
+		const padding = 12;
+		const gap = 12;
+		const right = bounds.left - gap;
+		const width = Math.floor(Math.min(700, right - padding, (window.innerHeight - 2 * padding) * ratio));
 		if (width < 1) return hideHoverImage();
 		const height = width / ratio;
 		hoverImage.style.width = width + "px";
-		hoverImage.style.left = Math.max(12, bounds.left - width - 12) + "px";
-		hoverImage.style.top = clamp(bounds.top + (bounds.height - height) / 2, 12, window.innerHeight - height - 12) + "px";
+		hoverImage.style.left = (right - width) + "px";
+		hoverImage.style.top = clamp(bounds.top + (bounds.height - height) / 2, padding, window.innerHeight - height - padding) + "px";
 		if (!hoverImage.matches(":popover-open")) hoverImage.showPopover();
 	}
 	hoverImage.addEventListener("load", positionHoverImage);
