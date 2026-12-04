@@ -112,7 +112,53 @@
         }, 7);
     }
 
+    function confirmTransitReceiptPosting(frm) {
+        const doc = frm.doc;
+        const timeIsSet = Boolean(Number(doc.set_posting_time));
+        const posting = timeIsSet
+            ? [doc.posting_date, doc.posting_time?.split(".")[0]].filter(Boolean).join(" ")
+            : frappe.datetime.system_datetime();
+        const dateText = frappe.utils.escape_html(posting || "—");
+        let confirmed = false;
+
+        return new Promise(resolve => {
+            const dialog = new frappe.ui.Dialog({
+                title: __("丰境app提醒您"),
+                fields: [{
+                    fieldtype: "HTML",
+                    fieldname: "posting_reminder",
+                    options: `<p>${__("请确认过账日期和时间与仓库实际收货时间一致。")}</p>
+                        <p><strong>${__("过账日期和时间")} ${dateText}</strong></p>
+                        ${timeIsSet ? "" : `<p class="text-muted">${__("系统会使用提交时的当前时间。补录时请返回修改。")}</p>`}`
+                }],
+                primary_action_label: __("确认提交"),
+                primary_action() {
+                    confirmed = true;
+                    dialog.hide();
+                },
+                secondary_action_label: __("返回修改"),
+                secondary_action() {
+                    dialog.hide();
+                },
+                onhide() {
+                    resolve(confirmed);
+                }
+            });
+            dialog.show();
+        });
+    }
+
     frappe.ui.form.on("Stock Entry", {
+        async before_submit(frm) {
+            const doc = frm.doc;
+            if (doc.purpose !== "Material Transfer" || !doc.outgoing_stock_entry || Number(doc.add_to_transit)) {
+                return;
+            }
+
+            if (!(await confirmTransitReceiptPosting(frm))) {
+                frappe.validated = false;
+            }
+        },
         async custom_解析套件(frm) {
             try {
                 await parseBundles(frm);
