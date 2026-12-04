@@ -2,6 +2,10 @@ const TEMU_ANALYTICS_METHOD =
 	"fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_analytics";
 const STORAGE_EPR_REMARK = "__storage_epr_fees__";
 const STORAGE_EPR_REMARKS = new Set(["仓储综合服务费", "合规EPR环保费", "合规EPR物流包装环保费"]);
+const LEDGER_REMARK_GUIDES = new Map([
+	["消费者及履约保障-售后问题", "(去Temu财务对账明细-售后对账)"],
+	["推广服务费", "(去Temu广告数据分析-汇总)"],
+]);
 
 frappe.pages["temu_finance_overvi"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: "Temu财务总览", single_column: true });
@@ -359,7 +363,11 @@ class TemuFinanceOverview {
 				.localeCompare(b === STORAGE_EPR_REMARK ? "仓储与EPR费用" : b, "zh-CN"));
 		if (this.ledgerRemark && !remarks.includes(this.ledgerRemark)) this.ledgerRemark = "";
 		this.$.find(".tfo-ledger-remarks").html(button("", "全部备注", this.ledgerRemark, "data-ledger-remark")
-			+ remarks.map((remark) => button(remark, remark === STORAGE_EPR_REMARK ? "仓储与EPR费用" : remark, this.ledgerRemark, "data-ledger-remark")).join(""));
+			+ remarks.map((remark) => {
+				const filterButton = button(remark, remark === STORAGE_EPR_REMARK ? "仓储与EPR费用" : remark, this.ledgerRemark, "data-ledger-remark");
+				const guide = LEDGER_REMARK_GUIDES.get(remark);
+				return guide ? `<div class="tfo-ledger-remark-with-guide">${filterButton}<small>${this.esc(guide)}</small></div>` : filterButton;
+			}).join(""));
 	}
 
 	renderLedgerSummary(rows, currency) {
