@@ -21,15 +21,15 @@ function downloadGuideButton(guide) {
 	return `<button type="button" class="btn btn-xs btn-default tmfb-view-guide" data-guide="${guide}">下载方式</button>`;
 }
 const DEFAULT_FILE_TYPES = [
-	"欧区待处理",
 	"全球待处理",
 	"美区待处理",
-	"欧区结算中",
+	"欧区待处理",
 	"全球结算中",
 	"美区结算中",
-	"欧区财务",
+	"欧区结算中",
 	"全球财务",
 	"美区财务",
+	"欧区财务",
 	"财务明细",
 	"广告》数据报表》店铺数据报表",
 	"广告》数据报表》商品数据报表",
@@ -233,11 +233,18 @@ class TemuManagedBookkeepingPage {
 					return;
 				}
 				const files = [...(event.originalEvent.dataTransfer?.files || [])];
-				const slotId = $slot.closest(".tmfb-freight-payment-slot").length
-					? this.$main.find(".tmfb-freight-payment-slot .tmfb-file-slot.is-empty").last().attr("data-slot-id")
-					: $slot.attr("data-slot-id");
-				if (files.length) this.setPendingFiles(slotId, files);
+				if (files.length) this.setPendingFiles($slot.attr("data-slot-id"), files);
 			}
+		});
+		this.$main.on("click", ".tmfb-open-comparison", (event) => {
+			const slotId = $(event.currentTarget).closest(".tmfb-file-slot").attr("data-slot-id");
+			this.showReplacementComparison(this.getSlot(slotId));
+		});
+		this.$main.on("click", ".tmfb-dismiss-comparison", (event) => {
+			const $button = $(event.currentTarget);
+			const slot = this.getSlot($button.closest(".tmfb-file-slot").attr("data-slot-id"));
+			if (slot) slot.replacementComparison = null;
+			$button.closest(".tmfb-replacement-comparison").remove();
 		});
 		this.$main.on("click", ".tmfb-remove-file", (event) => {
 			event.preventDefault();
@@ -334,20 +341,23 @@ class TemuManagedBookkeepingPage {
 		return slot === this.shipmentSlot || slot === this.fulfillmentSlot || this.freightPaymentSlots.includes(slot);
 	}
 
-	formSignature() {
-		const fileState = (slot) => slot ? [
+	fileState(slot) {
+		return slot ? [
 			slot.row_name || "", slot.file_type || "", slot.display_name || "", slot.file_url || "", slot.sort_order || 0, slot.notes || "",
 			slot.pending_file ? [slot.pending_file.name, slot.pending_file.size, slot.pending_file.lastModified] : null,
 		] : null;
+	}
+
+	formSignature() {
 		return JSON.stringify({
 			cost_center: this.costCenterControl?.get_value() || "",
 			start_date: this.startDateControl?.get_value() || "",
 			end_date: this.endDateControl?.get_value() || "",
 			remarks: this.$main.find(".tmfb-remarks").val() || "",
-			shipment: fileState(this.shipmentSlot),
-			fulfillment: fileState(this.fulfillmentSlot),
-			freight_payments: this.freightPaymentSlots.filter((slot) => slot.row_name || slot.pending_file).map(fileState),
-			files: this.fileSlots.map(fileState),
+			shipment: this.fileState(this.shipmentSlot),
+			fulfillment: this.fileState(this.fulfillmentSlot),
+			freight_payments: this.freightPaymentSlots.filter((slot) => slot.row_name || slot.pending_file).map(slot => this.fileState(slot)),
+			files: this.fileSlots.map(slot => this.fileState(slot)),
 		});
 	}
 
@@ -431,11 +441,11 @@ class TemuManagedBookkeepingPage {
 			frappe.msgprint({ title: "文件格式不正确", message: "这里只允许上传 .xlsx 文件。", indicator: "red" });
 			return;
 		}
-		slot.pending_file = files[0];
+		this.stageFile(slot, files[0]);
 		for (const file of files.slice(1)) {
 			const newSlot = this.makeFreightPaymentSlot();
-			newSlot.pending_file = file;
 			this.freightPaymentSlots.push(newSlot);
+			this.stageFile(newSlot, file);
 		}
 		this.ensureFreightPaymentEmptySlot();
 		this.userEdited = true;
@@ -451,13 +461,142 @@ class TemuManagedBookkeepingPage {
 		}
 		const slot = this.getSlot(slotId);
 		if (!slot) return;
-		slot.pending_file = file;
+		this.stageFile(slot, file);
 		if (!slot.file_type || (slot.sort_order > INITIAL_FILE_SLOTS && /^文件 \d+$/.test(slot.file_type))) {
 			slot.file_type = file.name.replace(/\.xlsx$/i, "");
 		}
 		this.userEdited = true;
 		this.markDirty();
 		this.renderFileSlots();
+	}
+
+	stageFile(slot, file) {
+		slot.pending_file = file;
+		slot.replacementComparison = null;
+		if (slot.file_type === FREIGHT_PAYMENT_FILE_TYPE) this.previewFreightPaymentTotals(slot, file);
+		if (!slot.file_url) return;
+
+		const comparison = { state: "checking", oldName: slot.original_file_name, newName: file.name };
+		slot.replacementComparison = comparison;
+		comparison.pending = this.fetchReplacementDetails(slot).then(details => {
+			comparison.details = details;
+			comparison.state = details.same_content ? "same" : "different";
+		}, (error) => {
+			comparison.state = "unavailable";
+			comparison.error = error.message;
+		}).finally(() => {
+			if (this.getSlot(slot.client_id) === slot && slot.replacementComparison === comparison) {
+				this.renderFileSlots();
+			}
+		});
+	}
+
+	replacementComparisonHtml(slot) {
+		const state = slot.replacementComparison?.state;
+		if (!state) return "";
+		const [icon, label] = {
+			checking: ["…", "正在对比文件"],
+			same: ["✓", "替换文件一致"],
+			different: ["✗", "替换文件不一致"],
+			unavailable: ["!", "暂时无法对比文件"],
+		}[state];
+		const status = `<span aria-hidden="true">${icon}</span> ${label}`;
+		const reviewable = state !== "checking";
+		return `<div class="tmfb-replacement-comparison" data-comparison-state="${state}">
+			${reviewable ? `<button type="button" class="tmfb-open-comparison" aria-haspopup="dialog">${status}</button>` : `<span role="status">${status}</span>`}
+			<button type="button" class="btn btn-xs btn-link tmfb-dismiss-comparison" aria-label="关闭文件对比提示">×</button>
+		</div>`;
+	}
+
+	showReplacementComparison(slot) {
+		const comparison = slot?.replacementComparison;
+		if (!comparison || comparison.state === "checking") return;
+
+		const dialog = document.createElement("dialog");
+		dialog.className = "tmfb-guide-dialog tmfb-comparison-dialog";
+		dialog.setAttribute("aria-label", "替换文件对比");
+		dialog.innerHTML = `<header><strong>替换文件对比</strong><form method="dialog">
+			<button type="submit" class="btn btn-default btn-sm">关闭</button></form></header>
+			<div class="tmfb-comparison-body">${this.replacementDetailsHtml(comparison)}</div>`;
+		this.$main[0].append(dialog);
+		dialog.addEventListener("close", () => dialog.remove(), { once: true });
+		dialog.showModal();
+	}
+
+	async previewFreightPaymentTotals(slot, file) {
+		slot.paidTotals = undefined;
+		let totals = null;
+		try {
+			const result = await this.fetchXlsxPreview("preview_freight_payment_totals", file);
+			totals = result.totals;
+		} catch {
+			// The save flow validates the file independently and reports upload failures.
+		}
+		if (this.getSlot(slot.client_id) === slot && slot.pending_file === file) {
+			slot.paidTotals = totals;
+			this.renderFileSlots();
+		}
+	}
+
+	fetchReplacementDetails(slot) {
+		return this.fetchXlsxPreview("preview_file_replacement", slot.pending_file, {
+			batch_name: this.currentBatch.name,
+			row_name: slot.row_name,
+			file_url: slot.file_url,
+		});
+	}
+
+	async fetchXlsxPreview(method, file, fields = {}) {
+		const formData = new FormData();
+		for (const [name, value] of Object.entries(fields)) formData.append(name, value);
+		formData.append("file", file, file.name);
+		const response = await fetch(`/api/method/${TEMU_BOOKKEEPING_METHOD}.${method}`, {
+			method: "POST",
+			headers: { "Accept": "application/json", "X-Frappe-CSRF-Token": frappe.csrf_token },
+			body: formData,
+			signal: AbortSignal.timeout(60000),
+		});
+		const payload = await response.json().catch(() => ({}));
+		if (!response.ok || !payload.message || payload.message.error) {
+			throw new Error(payload.message?.error || this.responseError(payload) || "暂时无法读取文件，请重试。");
+		}
+		return payload.message;
+	}
+
+	replacementDetailsHtml(comparison) {
+		const { details, state } = comparison;
+		const escape = (value) => frappe.utils.escape_html(String(value ?? "—"));
+		const summary = `<dl class="tmfb-comparison-files">
+			<div><dt>对比基准（已保存的版本）</dt><dd>${escape(details?.old_name || comparison.oldName)}</dd></div>
+			<div><dt>本次所选文件</dt><dd>${escape(details?.new_name || comparison.newName)}</dd></div>
+		</dl>`;
+		if (state === "same") return `${summary}<p>两份文件的工作表和单元格内容一致。</p>`;
+		if (state === "unavailable") {
+			return `${summary}<p>${escape(comparison.error || "暂时无法对比这两份文件。")}</p>`;
+		}
+		const sheetChanges = [
+			details.added_sheets.length ? `新增工作表 ${details.added_sheets.map(escape).join("、")}` : "",
+			details.removed_sheets.length ? `移除工作表 ${details.removed_sheets.map(escape).join("、")}` : "",
+		].filter(Boolean);
+		const columnSummary = details.columns.map(column =>
+			`<li>${escape(column.sheet)} · ${escape(column.field || column.column)}（${column.count} 处）</li>`).join("");
+		const changes = details.details.map(row => {
+			const change = row.kind === "added" ? "新增行" : row.kind === "removed" ? "移除行"
+				: `${escape(row.field || row.column)}${row.field ? `（${escape(row.column)} 列）` : ""}`;
+			const location = row.old_row === row.new_row ? `第 ${row.old_row} 行`
+				: [row.old_row && `原第 ${row.old_row} 行`, row.new_row && `新第 ${row.new_row} 行`].filter(Boolean).join(" → ");
+			return `<tr><td>${escape(row.sheet)} · ${escape(location)}${row.key ? `<small>${escape(row.key)}</small>` : ""}</td>
+				<td>${change}</td><td>${escape(row.before)}</td><td>${escape(row.after)}</td></tr>`;
+		}).join("");
+		return `${summary}
+			<p><strong>${details.changed_cells} 处单元格修改</strong> · 新增 ${details.added_rows} 行 · 移除 ${details.removed_rows} 行</p>
+			${sheetChanges.length ? `<p>${sheetChanges.join(" · ")}</p>` : ""}
+			${columnSummary ? `<ul class="tmfb-comparison-columns">${columnSummary}</ul>` : ""}
+			${details.detail_count > details.details.length ? `<p>以下显示前 ${details.details.length} 项，共 ${details.detail_count} 项。</p>` : ""}
+			${changes ? `<div class="tmfb-comparison-table"><table class="table table-bordered">
+				<thead><tr><th>位置</th><th>字段</th><th>对比基准</th><th>本次所选文件</th></tr></thead>
+				<tbody>${changes}</tbody>
+			</table></div>` : ""}`;
 	}
 
 	async removeFile(slotId) {
@@ -476,21 +615,75 @@ class TemuManagedBookkeepingPage {
 			return;
 		}
 		const name = this.currentBatch.name;
-		frappe.confirm(`确定删除文件“${frappe.utils.escape_html(slot.original_file_name || slot.file_type)}”吗？`, async () => {
-			if (this.currentBatch?.name !== name || !this.canEditBatch()) return;
+		const rowName = slot.row_name;
+		const fileLabel = frappe.utils.escape_html(slot.original_file_name || slot.file_type);
+		const keepPending = slot.pending_file ? "<br>已选的新文件会保留，点击「保存批次」后上传。" : "";
+		frappe.confirm(`确定删除已保存的文件“${fileLabel}”吗？${keepPending}`, async () => {
+			if (this.currentBatch?.name !== name || this.getSlot(slotId) !== slot || slot.row_name !== rowName || !this.canEditBatch()) return;
 			try {
-				await frappe.call({
+				const { message: batch } = await frappe.call({
 					method: `${TEMU_BOOKKEEPING_METHOD}.delete_batch_file`,
-					args: { batch_name: name, row_name: slot.row_name, unlock_token: this.getUnlockToken() },
+					args: { batch_name: name, row_name: rowName, unlock_token: this.getUnlockToken() },
 					freeze: true, freeze_message: "正在删除文件…",
 				});
-				await this.reloadCurrentBatch();
-				await this.loadBatchList();
+				if (this.currentBatch?.name === name && this.getSlot(slotId) === slot && slot.row_name === rowName) {
+					this.applyFileDeletion(slot, batch);
+				}
+				this.batchList = this.batchList.map(row => row.name === name
+					? { ...row, file_count: batch.file_count, status: batch.status, modified: batch.modified }
+					: row);
+				this.renderBatchList();
 				frappe.show_alert({ message: "文件已删除", indicator: "green" });
 			} catch (error) {
 				this.showError("文件删除失败", error);
 			}
 		});
+	}
+
+	applyFileDeletion(slot, batch) {
+		const saved = JSON.parse(this.savedFormSignature);
+		const pending = slot.pending_file;
+		const rowName = slot.row_name;
+
+		if (slot === this.shipmentSlot) {
+			const empty = this.makeShipmentSlot();
+			saved.shipment = this.fileState(empty);
+			if (!pending) this.shipmentSlot = empty;
+		} else if (slot === this.fulfillmentSlot) {
+			const empty = this.makeFulfillmentSlot();
+			saved.fulfillment = this.fileState(empty);
+			if (!pending) this.fulfillmentSlot = empty;
+		} else if (this.freightPaymentSlots.includes(slot)) {
+			saved.freight_payments = saved.freight_payments.filter(state => state[0] !== rowName);
+			if (!pending) this.freightPaymentSlots = this.freightPaymentSlots.filter(item => item !== slot);
+			this.ensureFreightPaymentEmptySlot();
+		} else {
+			const savedIndex = saved.files.findIndex(state => state[0] === rowName);
+			if (savedIndex >= INITIAL_FILE_SLOTS) {
+				saved.files.splice(savedIndex, 1);
+				saved.files.forEach((state, index) => { state[4] = index + 1; });
+			} else if (savedIndex >= 0) {
+				saved.files[savedIndex] = this.fileState(this.makeEmptySlot(savedIndex + 1));
+			}
+			if (!pending) {
+				const index = this.fileSlots.indexOf(slot);
+				if (index < INITIAL_FILE_SLOTS) this.fileSlots[index] = this.makeEmptySlot(index + 1);
+				else this.fileSlots.splice(index, 1);
+			}
+		}
+
+		if (pending) {
+			Object.assign(slot, {
+				row_name: null, file_url: null, file_hash: null, file_size: 0, original_file_name: null,
+				uploaded_at: null, uploaded_by: null, replacementComparison: null,
+			});
+		}
+		this.currentBatch = batch;
+		this.savedFormSignature = JSON.stringify(saved);
+		this.reindexSlots();
+		this.markDirty();
+		this.$main.find(".tmfb-status-pill").text(batch.status || "草稿");
+		this.renderFileSlots();
 	}
 
 	reindexSlots() {
@@ -509,6 +702,17 @@ class TemuManagedBookkeepingPage {
 			+ Number(Boolean(this.fulfillmentSlot?.file_url || this.fulfillmentSlot?.pending_file))
 			+ this.freightPaymentSlots.filter((slot) => slot.file_url || slot.pending_file).length
 		);
+	}
+
+	freightPaymentTotalHtml(slot) {
+		if (!slot.pending_file && !slot.file_url) return "";
+		let text = slot.pending_file && slot.paidTotals === undefined ? "正在计算缴费金额…" : "暂时无法计算缴费金额";
+		if (slot.paidTotals) {
+			const formatter = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 12 });
+			const totals = Object.entries(slot.paidTotals).map(([currency, amount]) => `${currency} ${formatter.format(amount)}`);
+			text = `店铺已缴费金额合计 ${totals.join(" · ")}`;
+		}
+		return `<span class="tmfb-paid-total" role="status">${frappe.utils.escape_html(text)}</span>`;
 	}
 
 	fulfillmentSlotHtml(slot = this.fulfillmentSlot) {
@@ -537,8 +741,11 @@ class TemuManagedBookkeepingPage {
 			<div class="tmfb-file-slot-body" ${readOnly ? 'aria-disabled="true"' : 'tabindex="0" role="button"'}>
 				<input type="file" class="tmfb-file-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ${isFreightPayment ? "multiple" : ""} ${readOnly ? "disabled" : ""} hidden>
 				<div class="tmfb-file-icon" aria-hidden="true">${pending || stored ? "XLSX" : readOnly ? "—" : "+"}</div>
-				<div class="tmfb-file-copy"><strong title="${frappe.utils.escape_html(displayName)}">${frappe.utils.escape_html(displayName)}</strong><span>${frappe.utils.escape_html(helper)}</span></div>
+				<div class="tmfb-file-copy"><strong title="${frappe.utils.escape_html(displayName)}">${frappe.utils.escape_html(displayName)}</strong><span>${frappe.utils.escape_html(helper)}</span>
+					${this.fileUploadTimeHtml(slot)}
+					${isFreightPayment ? this.freightPaymentTotalHtml(slot) : ""}</div>
 			</div>
+			${this.replacementComparisonHtml(slot)}
 			<div class="tmfb-file-actions">
 				${guideButton}${openLink}${readOnly ? "" : `<button type="button" class="btn btn-xs btn-default tmfb-replace-file">${stored || pending ? "替换文件" : "选择文件"}</button>`}
 				${!readOnly && (stored || pending) ? '<button type="button" class="btn btn-xs btn-link text-danger tmfb-remove-file">删除</button>' : ""}
@@ -576,13 +783,22 @@ class TemuManagedBookkeepingPage {
 				<div class="tmfb-file-slot-body" ${readOnly ? 'aria-disabled="true"' : 'tabindex="0" role="button"'}>
 					<input type="file" class="tmfb-file-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ${readOnly ? "disabled" : ""} hidden>
 					<div class="tmfb-file-icon" aria-hidden="true">${pending || stored ? "XLSX" : readOnly ? "—" : "+"}</div>
-					<div class="tmfb-file-copy"><strong title="${frappe.utils.escape_html(displayName)}">${frappe.utils.escape_html(displayName)}</strong><span>${frappe.utils.escape_html(helper)}</span></div>
+					<div class="tmfb-file-copy"><strong title="${frappe.utils.escape_html(displayName)}">${frappe.utils.escape_html(displayName)}</strong><span>${frappe.utils.escape_html(helper)}</span>
+						${this.fileUploadTimeHtml(slot)}</div>
 				</div>
+				${this.replacementComparisonHtml(slot)}
 				<div class="tmfb-file-actions">
 					${openLink}${guideButton}${readOnly ? "" : `<button type="button" class="btn btn-xs btn-default tmfb-replace-file">${stored || pending ? "替换" : "选择文件"}</button>`}
 					${!readOnly && removeLabel ? `<button type="button" class="btn btn-xs btn-link text-danger tmfb-remove-file">${removeLabel}</button>` : ""}
 				</div>
 			</article>`;
+	}
+
+	fileUploadTimeHtml(slot) {
+		if (!slot.file_url || !slot.uploaded_at) return "";
+		const label = slot.pending_file ? "原文件上传时间" : "上传时间";
+		const timestamp = frappe.datetime.str_to_user(slot.uploaded_at);
+		return `<span class="tmfb-upload-time">${label} ${frappe.utils.escape_html(timestamp)}</span>`;
 	}
 
 	fileSizeText(bytes) {
@@ -642,7 +858,7 @@ class TemuManagedBookkeepingPage {
 		}
 	}
 
-	async applyBatch(batch) {
+	async applyBatch(batch, comparisons = new Map()) {
 		this.isApplyingBatch = true;
 		if (this.currentBatch?.name !== batch.name) this.unlockGrant = null;
 		this.currentBatch = batch;
@@ -681,7 +897,7 @@ class TemuManagedBookkeepingPage {
 			original_file_name: row.original_file_name, file_size: row.file_size,
 			file_hash: row.file_hash, sort_order: Number(row.sort_order || -2),
 			uploaded_at: row.uploaded_at, uploaded_by: row.uploaded_by,
-			notes: row.notes || "", pending_file: null,
+			notes: row.notes || "", pending_file: null, paidTotals: row.paid_totals,
 		}));
 		this.ensureFreightPaymentEmptySlot();
 		const storedFiles = [...(batch.files || [])].filter((row) => ![SHIPMENT_LIST_FILE_TYPE, FULFILLMENT_FILE_TYPE, FREIGHT_PAYMENT_FILE_TYPE].includes(row.file_type))
@@ -699,6 +915,9 @@ class TemuManagedBookkeepingPage {
 				uploaded_by: row.uploaded_by, notes: row.notes || "", pending_file: null,
 			};
 		});
+		for (const slot of [this.shipmentSlot, this.fulfillmentSlot, ...this.freightPaymentSlots, ...this.fileSlots]) {
+			slot.replacementComparison = comparisons.get(slot.row_name);
+		}
 		await Promise.all([
 			this.startDateControl.set_value(batch.start_date || ""),
 			this.endDateControl.set_value(batch.end_date || ""),
@@ -735,6 +954,7 @@ class TemuManagedBookkeepingPage {
 		}));
 		frappe.dom.freeze("正在保存对账批次…");
 		try {
+			await Promise.all(pendingSlots.map(slot => slot.replacementComparison?.pending));
 			const saveResponse = await frappe.call({
 				method: `${TEMU_BOOKKEEPING_METHOD}.save_batch`,
 				args: { name: this.currentBatch?.name || null, start_date: startDate, end_date: endDate, cost_center: costCenter,
@@ -789,7 +1009,9 @@ class TemuManagedBookkeepingPage {
 				args: { batch_name: batchName, unlock_token: unlockToken },
 			});
 			const response = await frappe.call({ method: `${TEMU_BOOKKEEPING_METHOD}.get_batch`, args: { name: batchName } });
-			await this.applyBatch(response.message);
+			const comparisons = new Map(allSlots.filter(slot => slot.row_name && slot.replacementComparison)
+				.map(slot => [slot.row_name, slot.replacementComparison]));
+			await this.applyBatch(response.message, comparisons);
 			await this.loadBatchList();
 			const syncResult = syncResponse.message || {};
 			const message = syncResult.status === "unchanged"

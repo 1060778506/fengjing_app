@@ -1,20 +1,30 @@
 import json
 import re
 from collections import Counter, defaultdict
+from contextlib import closing
 from decimal import Decimal
+from itertools import chain, zip_longest
 from pathlib import Path
 from secrets import token_hex
+from zipfile import ZipFile
 
 import frappe
 from frappe import _
 from frappe.utils import add_months, cint, get_datetime, get_first_day, getdate, now_datetime
+from frappe.utils.file_manager import get_max_file_size
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_importer import (
+	FREIGHT_PAYMENT_FILE_TYPE,
 	FULFILLMENT_FILE_TYPE,
+	SHIPMENT_LIST_FILE_TYPE,
 	SOURCE_ONLY_VALIDATORS,
+	_file_document,
 	_text,
 	fulfillment_keys_from_payload,
+	read_freight_payment_workbook,
 	validate_fulfillment_workbook,
 )
 
@@ -24,6 +34,8 @@ CHILD_FIELD = "files"
 CHILD_DOCTYPE = "Temu Financial Ledger Detail Report"
 SNAPSHOT_DOCTYPE = "Temu Financial Source JSON Snapshot"
 UNLOCK_SECONDS = 30 * 60
+PREVIEW_DETAIL_LIMIT = 300
+PREVIEW_XLSX_EXPANDED_LIMIT = 128 * 1024 * 1024
 
 
 def _as_list(value):
@@ -217,6 +229,175 @@ def preview_fulfillment_upload(batch_name, file_doc_name):
 	return _check_fulfillment_file(doc, frappe.get_doc("File", file_doc_name))
 
 
+def _open_preview_workbook(stream, *, data_only=False):
+	with ZipFile(stream) as archive:
+		if sum(entry.file_size for entry in archive.infolist()) > PREVIEW_XLSX_EXPANDED_LIMIT:
+			raise ValueError("Expanded XLSX is too large for preview")
+	return load_workbook(stream, read_only=True, data_only=data_only, keep_links=False)
+
+
+def _preview_xlsx_upload():
+	upload = frappe.request.files.get("file")
+	if not upload or not (upload.filename or "").lower().endswith(".xlsx"):
+		frappe.throw(_("请选择 XLSX 文件。"))
+	if upload.stream.seek(0, 2) > get_max_file_size():
+		frappe.throw(_("文件超过系统上传大小限制。"))
+	upload.stream.seek(0)
+	return upload
+
+
+@frappe.whitelist(methods=["POST"])
+def preview_freight_payment_totals():
+	frappe.has_permission(BATCH_DOCTYPE, "read", throw=True)
+	upload = _preview_xlsx_upload()
+	try:
+		with closing(_open_preview_workbook(upload.stream, data_only=True)) as workbook:
+			return read_freight_payment_workbook(workbook)
+	except frappe.ValidationError:
+		raise
+	except Exception:
+		return {"error": _("无法读取履约服务缴费记录 XLSX 文件。")}
+
+
+def _saved_freight_payment_totals(batch_name, file_url):
+	try:
+		file_doc = _file_document(batch_name, file_url)
+		if file_doc.has_permission("read"):
+			with open(file_doc.get_full_path(), "rb") as stream:
+				with closing(_open_preview_workbook(stream, data_only=True)) as workbook:
+					return read_freight_payment_workbook(workbook)["totals"]
+	except frappe.ValidationError:
+		frappe.clear_last_message()
+	except Exception:
+		pass
+	return None
+
+
+def _comparison_rows(sheet):
+	sheet.reset_dimensions()
+	for values in sheet.iter_rows(values_only=True):
+		yield tuple(_comparison_cell(value) for value in values)
+
+
+def _comparison_cell(value):
+	if isinstance(value, ArrayFormula):
+		return {**dict(value), "formula": value.text}
+	if isinstance(value, DataTableFormula):
+		return dict(value)
+	return None if value == "" else value
+
+
+def _comparison_row_pairs(old_rows, new_rows, match_shipments):
+	if match_shipments:
+		# Shipment exports can reorder rows when a shipment status changes.
+		old_rows, new_rows = list(old_rows), list(new_rows)
+		old_by_id = {str(row[0]): (number, row) for number, row in old_rows if row and row[0]}
+		new_by_id = {str(row[0]): (number, row) for number, row in new_rows if row and row[0]}
+		if len(old_by_id) == len(old_rows) and len(new_by_id) == len(new_rows):
+			for key in dict.fromkeys([*old_by_id, *new_by_id]):
+				yield old_by_id.get(key), new_by_id.get(key), key
+			return
+	for old_row, new_row in zip_longest(old_rows, new_rows):
+		yield old_row, new_row, None
+
+
+def _comparison_text(value):
+	if value is None:
+		return None
+	value = str(value)
+	return value if len(value) <= 1000 else value[:1000] + "…"
+
+
+def _compare_workbooks(old_book, new_book, file_type):
+	old_sheets = {sheet.title: sheet for sheet in old_book.worksheets}
+	new_sheets = {sheet.title: sheet for sheet in new_book.worksheets}
+	result = {"changed_cells": 0, "added_rows": 0, "removed_rows": 0, "added_sheets": [], "removed_sheets": [],
+		"columns": [], "details": [], "detail_count": 0}
+	details = result["details"]
+	result["added_sheets"] = [name for name in new_sheets if name not in old_sheets]
+	result["removed_sheets"] = [name for name in old_sheets if name not in new_sheets]
+
+	for name, old_sheet in old_sheets.items():
+		if name not in new_sheets:
+			continue
+		old_rows = _comparison_rows(old_sheet)
+		new_rows = _comparison_rows(new_sheets[name])
+		old_header = next(old_rows, ())
+		new_header = next(new_rows, ())
+		headers = tuple(new if new is not None else old for old, new in zip_longest(old_header, new_header))
+		column_changes = Counter()
+		match_shipments = file_type == SHIPMENT_LIST_FILE_TYPE and old_header[:1] == new_header[:1] == ("发货单号",)
+		old_numbered = enumerate(old_rows, 2)
+		new_numbered = enumerate(new_rows, 2)
+		if match_shipments:
+			old_numbered = (entry for entry in old_numbered if any(value is not None for value in entry[1]))
+			new_numbered = (entry for entry in new_numbered if any(value is not None for value in entry[1]))
+		pairs = _comparison_row_pairs(old_numbered, new_numbered, match_shipments)
+		for old_entry, new_entry, key in chain([((1, old_header), (1, new_header), None)], pairs):
+			old_number, old_values = old_entry or (None, ())
+			new_number, new_values = new_entry or (None, ())
+			has_old = any(value is not None for value in old_values)
+			has_new = any(value is not None for value in new_values)
+			if not (has_old or has_new):
+				continue
+			position = {"sheet": name, "old_row": old_number if has_old else None,
+				"new_row": new_number if has_new else None, "key": key}
+			if has_old != has_new:
+				result["added_rows" if has_new else "removed_rows"] += 1
+				if len(details) < PREVIEW_DETAIL_LIMIT:
+					values = new_values if has_new else old_values
+					preview = " · ".join(
+						f"{get_column_letter(i)} {value}" for i, value in enumerate(values, 1) if value is not None
+					)
+					details.append({**position, "kind": "added" if has_new else "removed",
+						"before": None if has_new else _comparison_text(preview),
+						"after": _comparison_text(preview) if has_new else None})
+				continue
+			for index, (before, after) in enumerate(zip_longest(old_values, new_values)):
+				if before == after and isinstance(before, bool) == isinstance(after, bool):
+					continue
+				column_changes[index] += 1
+				if len(details) < PREVIEW_DETAIL_LIMIT:
+					details.append({**position, "kind": "changed", "column": get_column_letter(index + 1),
+						"field": _comparison_text(headers[index]) if index < len(headers) else None,
+						"before": _comparison_text(before), "after": _comparison_text(after)})
+		result["changed_cells"] += sum(column_changes.values())
+		result["columns"].extend(
+			{"sheet": name, "column": get_column_letter(index + 1),
+				"field": _comparison_text(headers[index]) if index < len(headers) else None, "count": count}
+			for index, count in sorted(column_changes.items())
+		)
+
+	result["detail_count"] = result["changed_cells"] + result["added_rows"] + result["removed_rows"]
+	result["same_content"] = not (result["detail_count"] or result["added_sheets"] or result["removed_sheets"])
+	return result
+
+
+@frappe.whitelist(methods=["POST"])
+def preview_file_replacement(batch_name, row_name, file_url):
+	doc = _get_batch_doc(batch_name)
+	row = next((item for item in doc.get(CHILD_FIELD) or [] if item.name == row_name), None)
+	if not row or not row.file or row.file != file_url:
+		frappe.throw(_("原文件已变更，请重新打开批次后再对比。"))
+	file_name = frappe.db.get_value("File", {
+		"attached_to_doctype": BATCH_DOCTYPE, "attached_to_name": doc.name, "file_url": row.file,
+	}, "name")
+	if not file_name:
+		frappe.throw(_("找不到当前批次保存的原文件。"))
+	file_doc = frappe.get_doc("File", file_name)
+	file_doc.check_permission("read")
+	upload = _preview_xlsx_upload()
+
+	try:
+		with open(file_doc.get_full_path(), "rb") as original:
+			with closing(_open_preview_workbook(original)) as old_book:
+				with closing(_open_preview_workbook(upload.stream)) as new_book:
+					result = _compare_workbooks(old_book, new_book, row.file_type)
+	except Exception:
+		return {"error": _("无法读取或完整对比这两份 XLSX 文件。请检查文件格式和大小。")}
+	return {**result, "old_name": row.original_file_name or file_doc.file_name, "new_name": upload.filename}
+
+
 @frappe.whitelist()
 def discard_unregistered_file(batch_name, file_doc_name):
 	doc = _get_batch_doc(batch_name, "write")
@@ -323,7 +504,11 @@ def get_batches():
 
 @frappe.whitelist()
 def get_batch(name):
-	return _batch_payload(_get_batch_doc(name, "read"))
+	batch = _batch_payload(_get_batch_doc(name, "read"))
+	for file in batch["files"]:
+		if file["file_type"] == FREIGHT_PAYMENT_FILE_TYPE and file["file_url"]:
+			file["paid_totals"] = _saved_freight_payment_totals(batch["name"], file["file_url"])
+	return batch
 
 
 @frappe.whitelist(methods=["POST"])

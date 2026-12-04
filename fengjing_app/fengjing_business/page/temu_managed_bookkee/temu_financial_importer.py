@@ -103,7 +103,7 @@ def _text(value):
 	return None if value in {"", "/"} else value
 
 
-def _number(value):
+def _decimal(value):
 	value = _text(value)
 	if value is None or "∞" in value:
 		return None
@@ -111,9 +111,14 @@ def _number(value):
 	if cleaned.startswith("(") and cleaned.endswith(")"):
 		cleaned = f"-{cleaned[1:-1]}"
 	try:
-		return float(Decimal(cleaned))
+		return Decimal(cleaned)
 	except (InvalidOperation, ValueError):
 		frappe.throw(_("无法识别数值：{0}").format(value))
+
+
+def _number(value):
+	value = _decimal(value)
+	return float(value) if value is not None else None
 
 
 def _integer(value):
@@ -705,30 +710,40 @@ def validate_fulfillment_workbook(workbook):
 	return {"row_count": row_count, "keys": keys}
 
 
-def validate_freight_payment_workbook(workbook):
-	"""Validate a payment detail export without assuming a fixed row count."""
+def read_freight_payment_workbook(workbook):
+	"""Validate a payment detail export and total its paid amounts by currency."""
 	if workbook.sheetnames != ["揽收及退回服务费"]:
 		frappe.throw(_("店铺运费缴费详情必须包含一张“揽收及退回服务费”工作表。"))
 	sheet = workbook.worksheets[0]
-	_require_header(sheet, FULFILLMENT_HEADERS[sheet.title])
+	headers = FULFILLMENT_HEADERS[sheet.title]
+	_require_header(sheet, headers)
+	amount_column = headers.index("店铺已缴费金额")
+	currency_column = headers.index("币种")
+	totals = defaultdict(Decimal)
 	row_count = 0
 	for row_number, values in _iter_rows(sheet, 2):
 		period = _text(values[0])
-		amount = _number(values[5])
+		amount = _decimal(values[amount_column])
+		currency = _text(values[currency_column])
 		if (
 			not period or not re.fullmatch(r"\d{6}", period)
 			or not 1 <= int(period[4:]) <= 12
 			or not _text(values[1]) or not _text(values[2])
 			or not _text(values[3]) or not _text(values[4])
-			or amount is None or amount < 0 or not _text(values[6])
+			or amount is None or not amount.is_finite() or amount < 0 or not currency
 		):
 			frappe.throw(_("店铺运费缴费详情第 {0} 行缺少关键数据或金额无效。").format(row_number))
 		_datetime(values[1])
 		_datetime(values[2])
+		totals[currency.upper()] += amount
 		row_count += 1
 	if not row_count:
 		frappe.throw(_("店铺运费缴费详情没有可导入的明细。"))
-	return row_count
+	return {"row_count": row_count, "totals": {currency: format(amount, "f") for currency, amount in sorted(totals.items())}}
+
+
+def validate_freight_payment_workbook(workbook):
+	return read_freight_payment_workbook(workbook)["row_count"]
 
 
 def validate_shipment_list_workbook(workbook):

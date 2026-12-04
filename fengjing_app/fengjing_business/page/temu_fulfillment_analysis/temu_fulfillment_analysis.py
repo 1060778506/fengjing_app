@@ -1,4 +1,4 @@
-"""View imported Temu fulfillment workbooks and track bill review status."""
+"""View imported Temu fulfillment workbooks and track accounting marks."""
 
 import json
 import re
@@ -8,6 +8,7 @@ from hashlib import sha256
 
 import frappe
 from frappe import _
+from frappe.query_builder.functions import Trim, Upper
 from frappe.utils import cint
 
 from fengjing_app.fengjing_business.page.temu_managed_bookkee.temu_financial_importer import (
@@ -23,6 +24,7 @@ BILL_STATUS = "Temu Fulfillment Bill Status"
 BILL_STATUS_FIELDS = ("is_booked", "is_charged")
 WAYBILL_SHEET = "揽收及退回服务费"
 LABEL_SHEET = "第三方揽收入库贴标服务费"
+PICKUP_FEE = "揽收服务费"
 SOURCE_TYPES = {"bill": FULFILLMENT_FILE_TYPE, "payment": FREIGHT_PAYMENT_FILE_TYPE}
 
 
@@ -103,21 +105,35 @@ def _bill_keys(rows):
 		identity = (*_match_identity(row)[:-2], _money(row["amount"]), row["currency"],
 			row["operation_at"] if row["sheet"] == LABEL_SHEET else "")
 		occurrences[identity] += 1
-		row["bill_key"] = sha256(json.dumps([*identity, occurrences[identity]], ensure_ascii=False).encode()).hexdigest()
+		row["status_key"] = row["bill_key"] = sha256(
+			json.dumps([*identity, occurrences[identity]], ensure_ascii=False).encode()
+		).hexdigest()
 	return rows
 
 
-def _load_bill_statuses(detail):
+def _payment_keys(rows):
+	occurrences = Counter()
+	for row in rows:
+		identity = _payment_identity(row)
+		occurrences[identity] += 1
+		amount = identity[-2]
+		# Use the same identity for overlapping exports, including repeated lines.
+		key = ["payment", *identity[:-2], str(amount.normalize()) if amount else "0", identity[-1], occurrences[identity]]
+		row["status_key"] = sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()
+	return rows
+
+
+def _load_statuses(detail, fields):
 	rows = detail["rows"]
 	if not rows:
 		return detail
 	statuses = {row.name: row for row in frappe.get_all(BILL_STATUS,
-		filters={"name": ["in", [row["bill_key"] for row in rows]]}, fields=["name", *BILL_STATUS_FIELDS])}
+		filters={"name": ["in", [row["status_key"] for row in rows]]}, fields=["name", *fields])}
 	permissions = {name: frappe.get_cached_doc(BATCH, name).has_permission("write")
 		for name in {row["source_batch"] for row in rows}}
 	for row in rows:
-		status = statuses.get(row["bill_key"], {})
-		row.update({field: bool(status.get(field)) for field in BILL_STATUS_FIELDS})
+		status = statuses.get(row["status_key"], {})
+		row.update({field: bool(status.get(field)) for field in fields})
 		row["can_mark"] = permissions[row["source_batch"]]
 	return detail
 
@@ -163,7 +179,7 @@ def _sources(cost_center):
 			latest_bill.setdefault(stores_by_batch[row.parent], row)
 	selected = list(latest_bill.values()) + [row for row in valid_files if row.file_type == FREIGHT_PAYMENT_FILE_TYPE]
 	bill_rows, payment_rows, source_files = [], [], []
-	seen_payment = Counter()
+	seen_payment = set()
 	for file_row in selected:
 		snapshot = frappe.get_doc(SNAPSHOT, snapshot_by_file[file_row.name])
 		store = stores_by_batch[file_row.parent]
@@ -182,13 +198,11 @@ def _sources(cost_center):
 		if kind == "bill":
 			bill_rows.extend(_bill_keys(parsed))
 			continue
-		occurrences = Counter()
-		for row in parsed:
-			key = _payment_identity(row)
-			occurrences[key] += 1
-			if occurrences[key] > seen_payment[key]:
+		for row in _payment_keys(parsed):
+			key = row["status_key"]
+			if key not in seen_payment:
 				payment_rows.append(row)
-		seen_payment.update({key: max(seen_payment[key], count) - seen_payment[key] for key, count in occurrences.items()})
+				seen_payment.add(key)
 	for file in source_files:
 		effective_rows = [row for row in (bill_rows if file["kind"] == "bill" else payment_rows)
 			if row["source_file_record"] == file["id"]]
@@ -226,20 +240,81 @@ def _detail_page(rows, page):
 	}
 
 
+def _stock_entries_by_waybill(waybills):
+	if not waybills or not frappe.has_permission("Stock Entry", "read"):
+		return {}
+	logistics_field = frappe.get_meta("Stock Entry").get_field("custom_物流记录")
+	if not logistics_field or not frappe.get_meta(logistics_field.options).has_field("custom_物流单号"):
+		return {}
+
+	logistics = frappe.qb.DocType(logistics_field.options)
+	parent_names = [
+		name for (name,) in (
+			frappe.qb.from_(logistics).select(logistics.parent).distinct()
+			.where(
+				(logistics.parenttype == "Stock Entry")
+				& (logistics.parentfield == logistics_field.fieldname)
+				& Upper(Trim(logistics["custom_物流单号"])).isin(sorted(waybills))
+			)
+		).run()
+	]
+	if not parent_names:
+		return {}
+	entries = frappe.get_list("Stock Entry", filters={"name": ["in", parent_names], "docstatus": ["!=", 2]},
+		fields=["name", "docstatus"], order_by="posting_date desc, name desc", limit_page_length=len(parent_names))
+	if not entries:
+		return {}
+
+	tracking = defaultdict(dict)
+	for row in frappe.get_all(logistics_field.options,
+		filters={"parenttype": "Stock Entry", "parentfield": logistics_field.fieldname,
+			"parent": ["in", [entry.name for entry in entries]]},
+		fields=["parent", "custom_物流单号 as waybill"], order_by="idx asc"):
+		if number := _text(row.waybill):
+			tracking[row.parent][number.upper()] = number
+	by_waybill = defaultdict(list)
+	for entry in entries:
+		numbers = tracking[entry.name]
+		for waybill in waybills.intersection(numbers):
+			by_waybill[waybill].append({**entry, "waybills": list(numbers.values())})
+	return by_waybill
+
+
+def _add_bill_stock_entries(detail, bill_source_rows):
+	waybills = {_text(row["reference"]).upper() for row in detail["rows"] if row["sheet"] == WAYBILL_SHEET}
+	entries = _stock_entries_by_waybill(waybills - {""})
+	if not entries:
+		return detail
+	pickup_counts = Counter(
+		(row["cost_center"], _text(row["reference"]).upper()) for row in bill_source_rows
+		if row["sheet"] == WAYBILL_SHEET and row["fee_type"] == PICKUP_FEE
+	)
+	for row in detail["rows"]:
+		if row["sheet"] == WAYBILL_SHEET:
+			row["stock_entries"] = [
+				{**entry, "pickup_fee_count": sum(pickup_counts[row["cost_center"], number.upper()] for number in entry["waybills"])}
+				for entry in entries.get(_text(row["reference"]).upper(), ())
+			]
+	return detail
+
+
 @frappe.whitelist(methods=["POST"])
 def set_bill_status(source_file_record, bill_key, field, checked):
 	if field not in BILL_STATUS_FIELDS or not re.fullmatch(r"[0-9a-f]{64}", str(bill_key or "")):
 		frappe.throw(_("请选择有效的账单状态。"))
 	file_row = frappe.get_doc(FILE_ROW, source_file_record)
-	if file_row.parenttype != BATCH or file_row.file_type != FULFILLMENT_FILE_TYPE:
-		frappe.throw(_("请选择履约服务账单详情。"), frappe.PermissionError)
+	is_payment = file_row.file_type == FREIGHT_PAYMENT_FILE_TYPE
+	if (file_row.parenttype != BATCH or file_row.file_type not in SOURCE_TYPES.values()
+		or (is_payment and field != "is_booked")):
+		frappe.throw(_("请选择有效的履约服务记录状态。"), frappe.PermissionError)
 	batch = frappe.get_doc(BATCH, file_row.parent)
 	batch.check_permission("write")
 	snapshot = frappe.db.get_value(SNAPSHOT, {"source_file_record": file_row.name, "source_file_hash": file_row.file_hash,
 		"conversion_status": "成功"}, ["workbook_json"], as_dict=True)
-	if not snapshot or not any(row["bill_key"] == bill_key
-		for row in _bill_keys(_rows_from_snapshot(snapshot, batch.cost_center or "", file_row))):
-		frappe.throw(_("账单明细已变更，请刷新后重试。"))
+	key_rows = _payment_keys if is_payment else _bill_keys
+	if not snapshot or not any(row["status_key"] == bill_key
+		for row in key_rows(_rows_from_snapshot(snapshot, batch.cost_center or "", file_row))):
+		frappe.throw(_("明细已变更，请刷新后重试。"))
 	if not frappe.db.exists(BILL_STATUS, bill_key):
 		frappe.get_doc(doctype=BILL_STATUS, bill_key=bill_key, cost_center=batch.cost_center).insert(
 			ignore_permissions=True, ignore_if_duplicate=True)
@@ -253,6 +328,7 @@ def get_analysis(cost_center=None, payment_month=None, fee_type=None, search=Non
 		bill_file=None, payment_file=None, bill_page=1, payment_page=1):
 	search = _text(search)[:100].casefold()
 	bill_all, payment_all, files, stores = _sources(cost_center)
+	bill_source_rows = bill_all
 	month_values = [row["billed_at"][:7] for row in bill_all]
 	month_values.extend(row["payment_initiated_at"][:7] for row in payment_all)
 	months = sorted({value for value in month_values if re.fullmatch(r"\d{4}-\d{2}", value)}, reverse=True)
@@ -296,11 +372,13 @@ def get_analysis(cost_center=None, payment_month=None, fee_type=None, search=Non
 			matched.append(row)
 		else:
 			unmatched.append(row)
+	bill_detail = _load_statuses(_detail_page(bill_rows, bill_page), BILL_STATUS_FIELDS)
 	return {
 		"stores": stores, "months": months, "selected_month": selected_month, "fee_types": fee_types,
 		"bill": {"count": len(bill_rows), "totals": _totals(bill_rows), "by_type": _groups(bill_rows, "fee_type"),
-			"detail": _load_bill_statuses(_detail_page(bill_rows, bill_page))},
-		"payment": {"count": len(payment_rows), "totals": _totals(payment_rows), "by_type": _groups(payment_rows, "fee_type"), "detail": _detail_page(payment_rows, payment_page)},
+			"detail": _add_bill_stock_entries(bill_detail, bill_source_rows)},
+		"payment": {"count": len(payment_rows), "totals": _totals(payment_rows), "by_type": _groups(payment_rows, "fee_type"),
+			"detail": _load_statuses(_detail_page(payment_rows, payment_page), ("is_booked",))},
 		"matched": {"count": len(matched), "totals": _totals(matched)},
 		"unmatched_payment": {"count": len(unmatched), "totals": _totals(unmatched)},
 		"files": files,
