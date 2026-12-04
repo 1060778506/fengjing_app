@@ -72,7 +72,7 @@
 .trc-summary-grid .trc-col-item-name{width:14%}
 .trc-summary-grid.trc-reversal-summary .trc-col-product{width:16%}
 .trc-summary-grid.trc-reversal-summary .trc-col-item-name{width:11%}
-.trc-summary-grid.trc-subsidy-summary .trc-col-product{width:14%}
+.trc-summary-grid.trc-subsidy-summary .trc-col-product{width:12%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-cost-center{width:12%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-item-id{width:11%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-account{width:18%}
@@ -80,10 +80,10 @@
 .trc-summary-grid.trc-subsidy-summary .trc-col-quantity{width:5%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-unit-rate{width:6%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-region{width:9%}
-.trc-summary-grid.trc-subsidy-summary .trc-col-item-name{width:10%}
+.trc-summary-grid.trc-subsidy-summary .trc-col-item-name{width:8%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-type{width:5%}
 .trc-summary-grid.trc-subsidy-summary .trc-col-count{width:3%}
-.trc-summary-grid.trc-after-sale-summary .trc-col-product{width:14%}
+.trc-summary-grid.trc-after-sale-summary .trc-col-product{width:12%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-cost-center{width:12%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-item-id{width:11%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-account{width:18%}
@@ -91,6 +91,11 @@
 .trc-summary-grid.trc-after-sale-summary .trc-col-region{width:9%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-quantity{width:5%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-unit-rate{width:6%}
-.trc-summary-grid.trc-after-sale-summary .trc-col-item-name{width:10%}
+.trc-summary-grid.trc-after-sale-summary .trc-col-item-name{width:8%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-type{width:5%}
 .trc-summary-grid.trc-after-sale-summary .trc-col-count{width:3%}
+.trc-summary-grid .trc-col-actual{width:4%}
+.trc-summary-grid :is(th,td).trc-summary-actual{text-align:center;white-space:nowrap}
+.trc-summary-grid:is(.trc-subsidy-summary,.trc-after-sale-summary) :is(th,td):is(:nth-child(6),:nth-child(8),:nth-child(11)){text-align:right}
+.trc-summary-grid:is(.trc-subsidy-summary,.trc-after-sale-summary) :is(th,td):is(:nth-child(7),:nth-child(9),:nth-child(10)){text-align:left}
+.trc-summary-grid:is(.trc-subsidy-summary,.trc-after-sale-summary) td:nth-child(6){white-space:nowrap}

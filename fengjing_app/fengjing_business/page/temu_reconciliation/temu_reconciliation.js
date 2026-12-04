@@ -310,10 +310,11 @@ class TemuReconciliationPage {
 		const columnOrder = isSalesReversal
 			? ["product", "itemName", "costCenter", "itemId", "reversalFlag", "amount", "region", "type", "count", "quantity", "unitRate"]
 			: isNonSellerSubsidy || isAfterSale
-				? ["product", "costCenter", "itemId", "account", "amount", "region", "quantity", "unitRate", "itemName", "type", "count"]
+				? ["product", "costCenter", "itemId", "actual", "account", "amount", "region", "quantity", "unitRate", "itemName", "type", "count"]
 				: ["product", "costCenter", "itemId", "quantity", "unitRate", "region", "amount", "itemName", "type", "count"];
 		const columnClasses = {
 			product: "trc-col-product", costCenter: "trc-col-cost-center", itemId: "trc-col-item-id", account: "trc-col-account",
+			actual: "trc-col-actual",
 			quantity: "trc-col-quantity", unitRate: "trc-col-unit-rate", region: "trc-col-region",
 			reversalFlag: "trc-col-reversal-flag", amount: "trc-col-amount", itemName: "trc-col-item-name",
 			type: "trc-col-type", count: "trc-col-count",
@@ -322,12 +323,15 @@ class TemuReconciliationPage {
 			product: "<th>商品</th>",
 			costCenter: '<th data-copy-column="cost_center" tabindex="0" title="点击复制成本中心整列">成本中心</th>',
 			itemId: '<th data-copy-column="item_code" tabindex="0" title="点击复制物料 ID 整列">物料 ID</th>',
+			actual: '<th class="trc-summary-actual">实际</th>',
 			account: '<th data-copy-column="account" tabindex="0" title="点击复制科目整列">科目表</th>',
 			quantity: isSalesReversal || isNonSellerSubsidy ? "<th>数量</th>" : '<th data-copy-column="quantity" tabindex="0" title="点击复制数量整列">数量</th>',
 			unitRate: isSalesReversal || isNonSellerSubsidy ? "<th>平均单价</th>" : '<th data-copy-column="unit_rate" tabindex="0" title="点击复制平均单价整列">平均单价</th>',
 			region: isAfterSale ? '<th data-copy-column="region" tabindex="0" title="点击复制摘要整列">摘要</th>' : '<th data-copy-column="region" tabindex="0" title="点击复制区域整列">区域(说明)</th>',
 			reversalFlag: '<th class="trc-summary-reversal-flag" data-copy-column="reversal_flag" tabindex="0" title="点击复制回冲标识整列">回冲标识</th>',
-			amount: isSalesReversal || isAfterSale ? '<th data-copy-column="amount" tabindex="0" title="点击复制不带负号的金额整列">金额</th>' : isNonSellerSubsidy ? '<th data-copy-column="amount" tabindex="0" title="点击复制贷方金额整列">金额(贷方)</th>' : "<th>金额</th>",
+			amount: isSalesReversal ? '<th data-copy-column="amount" tabindex="0" title="点击复制不带负号的金额整列">金额</th>'
+				: isAfterSale ? '<th data-copy-column="amount" tabindex="0" title="点击复制金额整列，保留正负号">金额</th>'
+				: isNonSellerSubsidy ? '<th data-copy-column="amount" tabindex="0" title="点击复制贷方金额整列">金额(贷方)</th>' : "<th>金额</th>",
 			itemName: "<th>物料名称</th>", type: "<th>交易类型</th>", count: "<th>笔数</th>",
 		};
 		const tableRows = displayRows.map((row) => {
@@ -340,6 +344,7 @@ class TemuReconciliationPage {
 				product: `<td><div class="trc-summary-product">${image}<div><b title="${this.esc(title)}">${this.esc(shortTitle)}</b><small title="SKU ${this.esc(row.sku)}">SKU ${this.esc(row.sku)}${row.adjustment ? " · 调整行" : ""}</small></div></div></td>`,
 				costCenter: `<td class="trc-summary-cost-center" title="${this.esc(row.cost_center || "")}">${this.esc(row.cost_center || "—")}</td>`,
 				itemId: `<td class="trc-summary-item-id">${itemId}</td>`,
+				actual: '<td class="trc-summary-actual">实际</td>',
 				account: `<td class="trc-summary-account" title="${this.esc(isAfterSale ? TEMU_AFTER_SALE_ACCOUNT : TEMU_NON_SELLER_SUBSIDY_ACCOUNT)}">${this.esc(isAfterSale ? TEMU_AFTER_SALE_ACCOUNT : TEMU_NON_SELLER_SUBSIDY_ACCOUNT)}</td>`,
 				quantity: `<td class="trc-summary-quantity">${this.num(row.quantity)}</td>`,
 				unitRate: `<td class="trc-summary-unit-rate">${unitRate}</td>`,
@@ -402,6 +407,7 @@ class TemuReconciliationPage {
 		if (column === "reversal_flag" && this.detailType !== "销售冲回") return;
 		if (column === "account" && !["非商责补贴", "售后问题"].includes(this.detailType)) return;
 		if (["quantity", "unit_rate"].includes(column) && ["销售冲回", "非商责补贴"].includes(this.detailType)) return;
+		const omitAmountSign = column === "amount" && this.detailType === "销售冲回";
 		const values = rows.map((row) => {
 			if (column === "cost_center") return String(row.cost_center || "");
 			if (column === "item_code") return row.is_bound ? String(row.item_code || "") : "";
@@ -410,13 +416,16 @@ class TemuReconciliationPage {
 			if (column === "unit_rate") return row.unit_rate === null ? "" : Number(row.unit_rate).toFixed(row.rate_precision);
 			if (column === "region") return `${this.summaryRegionLabel(row)};`;
 			if (column === "reversal_flag") return "-1";
-			if (column === "amount") return (["销售冲回", "售后问题"].includes(this.detailType) ? Math.abs(Number(row.amount || 0)) : Number(row.amount || 0)).toFixed(2);
+			if (column === "amount") {
+				const amount = Number(row.amount || 0);
+				return (omitAmountSign ? Math.abs(amount) : amount).toFixed(2);
+			}
 			return "";
 		});
 		const content = values.map((value) => value.replace(/[\r\n\t]/g, " ")).join("\n");
 		try {
 			await navigator.clipboard.writeText(content);
-			frappe.show_alert({ message: `已复制 ${heading.textContent.trim()} ${values.length} 行${column === "amount" && ["销售冲回", "售后问题"].includes(this.detailType) ? "（已去掉负号）" : ""}`, indicator: "green" });
+			frappe.show_alert({ message: `已复制 ${heading.textContent.trim()} ${values.length} 行${omitAmountSign ? "（已去掉负号）" : ""}`, indicator: "green" });
 		} catch (error) {
 			frappe.show_alert({ message: "复制失败，请检查浏览器剪贴板权限", indicator: "red" });
 		}

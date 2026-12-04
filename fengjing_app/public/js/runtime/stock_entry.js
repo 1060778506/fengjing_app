@@ -128,7 +128,7 @@
                     fieldtype: "HTML",
                     fieldname: "posting_reminder",
                     options: `<p>${__("请确认过账日期和时间与仓库实际收货时间一致。")}</p>
-                        <p><strong>${__("过账日期和时间")} ${dateText}</strong></p>
+                        <p class="text-danger"><strong>${__("过账日期和时间")} ${dateText}</strong></p>
                         ${timeIsSet ? "" : `<p class="text-muted">${__("系统会使用提交时的当前时间。补录时请返回修改。")}</p>`}`
                 }],
                 primary_action_label: __("确认提交"),
