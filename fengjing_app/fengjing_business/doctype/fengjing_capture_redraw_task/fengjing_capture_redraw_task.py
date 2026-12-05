@@ -7,6 +7,7 @@ import frappe
 from frappe.model.document import Document
 from frappe.utils import get_datetime
 
+from ...capture_redraw_queues import B2B_REDRAW_QUEUE, redraw_queue
 from ..fengjing_product_capture import fengjing_product_capture as capture
 from ..fengjing_product_capture import image_redraw as redraw
 
@@ -48,7 +49,7 @@ def _status(name, **fields):
 
 def _enqueue(name):
 	try:
-		frappe.enqueue(run_task, queue="long", timeout=redraw.REDRAW_TIMEOUT * MAX_ATTEMPTS + 60,
+		frappe.enqueue(run_task, queue=redraw_queue(B2B_REDRAW_QUEUE), timeout=redraw.REDRAW_TIMEOUT * MAX_ATTEMPTS + 60,
 			job_id=f"fengjing-capture-redraw-{name}", task=name, on_failure=fail_worker)
 	except Exception:
 		_status(name, status="failed", message="无法加入后台队列，请重试。")
@@ -101,10 +102,11 @@ def queue_workbench_redraw(batch, jobs, store):
 		if not prompt or len(prompt) > 24000:
 			frappe.throw("请填写绘图提示词，最多 24000 字。")
 		kind = redraw._kind(model)
-		width, height = (None, None) if job.get("auto_size") is True else redraw._dimensions(
+		use_source_size = job.get("use_source_size") is True
+		width, height = (None, None) if use_source_size or job.get("auto_size") is True else redraw._dimensions(
 			job.get("width"), job.get("height"), kind)
 		options = {"model": model, "prompt": prompt, "width": width, "height": height, "kind": kind,
-			"store": store, "row_name": redraw._provider_row(model)}
+			"store": store, "row_name": redraw._provider_row(model), "use_source_size": use_source_size}
 		frappe.get_doc(doctype=DOCTYPE, name=name, batch=batch, draft_group=doc.draft_group, capture=doc.name, gallery=gallery,
 			image_index=index, source=source, options_json=json.dumps(options), status="queued").insert(
 				ignore_permissions=True, set_name=name)
@@ -180,7 +182,7 @@ def list_workbench_redraw(batch=None):
 			continue
 		options = json.loads(row.pop("options_json"))
 		row["options"] = {key: options[key] for key in ("model", "width", "height", "prompt")}
-		row["options"]["auto_size"] = options["width"] is None
+		row["options"].update(auto_size=options["width"] is None, use_source_size=options["width"] is None)
 		visible.append(row)
 	return visible
 

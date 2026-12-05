@@ -29,10 +29,11 @@ PREVIOUS_B2B_DRAWING_PROMPT = (
 	"将参考图整理为清晰的 B2B 商品图。保持商品本体的外形、比例、颜色、材质、结构、数量及随货配件与参考图一致。保留商品本体上的品牌和实物标识。整理时可省略单独的赠品促销内容和可编辑的装饰性文字叠层。\n"
 	"把商品说明、规格、尺寸线旁的文字和单位说明完整翻译为自然英文。尺寸和重量标注必须使用英文，包括近似词。将“约12cm”写成“Approx. 12 cm”，将“约1.5公斤”写成“Approx. 1.5 kg”。原数值、单位含义、标注位置和所指部位保持一致。输出的说明和规格中不得残留中文或中英混排。不添加参考图中没有的规格、卖点或配件。"
 )
-DEFAULT_B2B_DRAWING_PROMPT = (
+PRIOR_B2B_DRAWING_PROMPT = (
 	"将参考图整理为清晰的商品图。保持商品本体的外形、比例、颜色、材质、结构、数量及随货配件与参考图一致。保留商品本体上的品牌和实物标识。整理时可省略单独的赠品促销内容和可编辑的装饰性文字叠层。\n"
 	"将原图中清晰可辨的商品说明和规格标注完整翻译成自然英文，包括尺寸、重量、单位和表示近似的词。逐项保留原图数值、单位含义、标注位置和所指部位。参考图是所有规格的唯一来源。原图没有或无法辨认的规格留空，不推测、不补写。输出的说明和规格只使用英文，不保留中文或中英混排。"
 )
+DEFAULT_B2B_DRAWING_PROMPT = "将原图中清晰可辨的商品说明介绍和规格尺寸标注完整翻译成自然英文，去掉赠品促销内容"
 DEFAULT_DRAWING_PRESET = {
 	"preset_name": "商品图英文整理",
 	"width": 1728,
@@ -215,7 +216,7 @@ def seed_product_capture_settings():
 	b2b_preset_keys = {row.preset_key for row in settings.drawing_presets if (row.platform or B2B) == B2B}
 	for row in settings.drawing_prompts:
 		if (row.preset_key in b2b_preset_keys and row.prompt_name == DEFAULT_DRAWING_PROMPT_NAME
-			and (row.instructions or "").strip() in {LEGACY_B2B_DRAWING_PROMPT, PREVIOUS_B2B_DRAWING_PROMPT}):
+			and (row.instructions or "").strip() in {LEGACY_B2B_DRAWING_PROMPT, PREVIOUS_B2B_DRAWING_PROMPT, PRIOR_B2B_DRAWING_PROMPT}):
 			row.instructions = DEFAULT_DRAWING_PRESET["instructions"]
 			updated = True
 	if updated:

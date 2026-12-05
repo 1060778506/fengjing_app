@@ -66,7 +66,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 						<span class="text-muted" data-selected-results aria-live="polite"></span>
 					</div>
 					<section class="ozon-picture-task-panel" aria-label="AI 任务栏">
-						<h4>任务栏</h4>
+						<h4><button type="button" data-toggle-ozon-tasks aria-expanded="false">任务栏</button></h4>
 						<div data-ozon-task-list>正在读取任务…</div>
 					</section>
 				</div>
@@ -497,7 +497,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		const { x, y, width, height } = area;
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
 		ctx.drawImage(original, 0, 0, canvas.width, canvas.height);
-		ctx.fillStyle = "rgb(0 0 0 / 50%)";
+		ctx.fillStyle = "rgb(0 0 0 / 70%)";
 		ctx.fillRect(0, 0, canvas.width, y);
 		ctx.fillRect(0, y + height, canvas.width, canvas.height - y - height);
 		ctx.fillRect(0, y, x, height);

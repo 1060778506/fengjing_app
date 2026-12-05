@@ -1,5 +1,6 @@
 import base64
 import io
+import math
 import re
 import time
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from frappe.utils.file_manager import get_max_file_size
 from PIL import Image, ImageOps
 
 from ...ai_reference_images import ai_temporary_image_filename, ai_temporary_image_label, resize_ai_redraw_reference
+from ...capture_redraw_queues import B2B_REDRAW_QUEUE, redraw_queue
 from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import (
 	CONFIG_DOCTYPE, TeamorouterRequestError, _get_teamorouter_config, _teamorouter_json,
 )
@@ -61,6 +63,18 @@ def _dimensions(width, height, kind):
 	return w, h
 
 
+def _gpt_source_size(width, height):
+	long_edge, short_edge = max(width, height), min(width, height)
+	short_edge = max(short_edge, long_edge / 3)
+	area = long_edge * short_edge
+	scale = min(3840 / long_edge, math.sqrt(max(655360, min(area, 8294400)) / area))
+	long_px = min(3840, math.ceil(long_edge * scale / 16) * 16)
+	min_short = math.ceil(max(long_px / 3, 655360 / long_px) / 16) * 16
+	max_short = math.floor(min(long_px, 8294400 / long_px) / 16) * 16
+	short_px = min(max_short, max(min_short, round(short_edge * scale / 16) * 16))
+	return (long_px, short_px) if width >= height else (short_px, long_px)
+
+
 def _provider_row(model):
 	frappe.has_permission(CONFIG_DOCTYPE, "read", throw=True)
 	rows = [row for row in frappe.get_doc(CONFIG_DOCTYPE).get("丰境_ai配置页面") or []
@@ -96,7 +110,7 @@ def start_redraw(model, prompt, width, height, store, group=None):
 	try:
 		_set(task, "state", state)
 		_set(task, "source", (source, suffix))
-		frappe.enqueue(run_redraw, queue="long", timeout=REDRAW_TIMEOUT, job_id=f"product-redraw-{task}",
+		frappe.enqueue(run_redraw, queue=redraw_queue(B2B_REDRAW_QUEUE), timeout=REDRAW_TIMEOUT, job_id=f"product-redraw-{task}",
 		               task=task, row_name=row_name, model=model, prompt=prompt, width=width, height=height, kind=kind,
 		               store=store)
 	except Exception:
@@ -233,7 +247,15 @@ def _release_group(state, task):
 			frappe.log_error(title="AI 绘图商品组释放失败")
 
 
-def render_redraw(task, content, suffix, row_name, model, prompt, width, height, kind, store):
+def render_redraw(task, content, suffix, row_name, model, prompt, width, height, kind, store, use_source_size=False):
+	if use_source_size:
+		with Image.open(io.BytesIO(content)) as original:
+			width, height = original.size
+			if original.getexif().get(274) in {5, 6, 7, 8}:
+				width, height = height, width
+		prompt += f"\n原图画布尺寸为 {width} × {height} 像素。以此为画布尺寸参考，不要把这组像素数写到图上。"
+		if kind == "gpt":
+			width, height = _gpt_source_size(width, height)
 	content, _ = resize_ai_redraw_reference(content)
 	key, base_url, _ = _get_teamorouter_config(row_name)
 	filename = ai_temporary_image_filename(suffix, identifier=UUID(task))
@@ -254,6 +276,8 @@ def render_redraw(task, content, suffix, row_name, model, prompt, width, height,
 			                         width, height, key, base_url)
 		finally:
 			warning = _delete_redraw_source(client, filename, file_id)
+	if use_source_size:
+		return _output_image(rendered, None, None), warning
 	return _output_image(rendered, width, height), warning
 
 

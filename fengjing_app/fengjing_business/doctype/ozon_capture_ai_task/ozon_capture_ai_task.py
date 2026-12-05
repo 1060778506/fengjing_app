@@ -49,10 +49,10 @@ def start_task(task, message):
 	return True
 
 
-def enqueue_task(task, method, timeout, **kwargs):
+def enqueue_task(task, method, timeout, *, queue="long", **kwargs):
 	def after_commit():
 		try:
-			frappe.enqueue(method, queue="long", timeout=timeout, job_id=f"ozon-capture-ai-{task}",
+			frappe.enqueue(method, queue=queue, timeout=timeout, job_id=f"ozon-capture-ai-{task}",
 				on_failure=fail_queued_job, task=task, **kwargs)
 		except Exception:
 			update_task(task, status="failed", message="无法加入后台队列，请重新提交。")
@@ -75,19 +75,21 @@ def fail_queued_job(job, connection, exc_type, exc_value, traceback):
 
 
 @frappe.whitelist(methods=["GET"])
-def list_ozon_ai_tasks(page=1, capture=None):
+def list_ozon_ai_tasks(page=1, capture=None, expanded=0):
 	frappe.has_permission("Ozon Product Capture", "read", throw=True)
-	page = max(1, cint(page))
+	expanded = bool(cint(expanded))
+	page = 1 if expanded else max(1, cint(page))
 	owner = {"owner": frappe.session.user, "dismissed": 0}
 	rows = frappe.get_all(DOCTYPE, filters={**owner, "status": ["!=", "ready"]},
 		fields=[*TASK_FIELDS, "retry_data"], order_by="creation desc, name desc",
-		limit_start=(page - 1) * PAGE_SIZE, limit_page_length=PAGE_SIZE + 1)
+		limit_start=(page - 1) * PAGE_SIZE, limit_page_length=0 if expanded else PAGE_SIZE + 1)
 	for row in rows:
 		row.can_retry = bool(row.pop("retry_data")) and row.status in FAILED_STATUSES
 	current = frappe.get_all(DOCTYPE, filters={**owner, "capture": capture}, fields=TASK_FIELDS,
 		order_by="creation desc, name desc", limit_page_length=PAGE_SIZE) if capture else []
 	return {
-		"rows": rows[:PAGE_SIZE], "more": len(rows) > PAGE_SIZE, "page": page, "capture_tasks": current,
+		"rows": rows if expanded else rows[:PAGE_SIZE], "more": not expanded and len(rows) > PAGE_SIZE,
+		"page": page, "capture_tasks": current,
 		"active": frappe.db.count(DOCTYPE, {**owner, "status": ["in", ACTIVE_STATUSES]}),
 	}
 

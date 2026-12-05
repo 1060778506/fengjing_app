@@ -50,4 +50,20 @@ def serve_capture(context, port, proxy):
 	app.serve(port=port, site=next(iter(context.sites), None), proxy=proxy)
 
 
-commands = [serve_capture]
+@click.command("configure-fengjing-redraw-queues")
+def configure_redraw_queues():
+	"""Register the dedicated capture redraw queues in the bench configuration."""
+	from frappe.config import get_common_site_config
+	from frappe.installer import update_site_config
+
+	from .fengjing_business.capture_redraw_queues import B2B_REDRAW_QUEUE, OZON_REDRAW_QUEUE
+
+	workers = get_common_site_config().get("workers") or {}
+	configured = dict(workers)
+	for queue in (B2B_REDRAW_QUEUE, OZON_REDRAW_QUEUE):
+		configured.setdefault(queue, {"timeout": 1500})
+	if configured != workers:
+		update_site_config("workers", configured, validate=False, site_config_path="common_site_config.json")
+
+
+commands = [serve_capture, configure_redraw_queues]

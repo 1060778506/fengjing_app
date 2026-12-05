@@ -1,7 +1,6 @@
 const OZON_SKU_IMAGE_DRAG_TYPE = "application/x-fengjing-ozon-sku-image";
-const OZON_SIDEBAR_PREVIEW_SELECTOR = [
-	'[data-gallery="main"]', '[data-gallery="detail"]', ".ozon-capture-sku-gallery", ".ozon-capture-sku-summary",
-].join(", ");
+const OZON_SOURCE_GALLERY_SELECTOR = '[data-gallery="main"], [data-gallery="detail"]';
+const OZON_SKU_PREVIEW_SELECTOR = ".ozon-capture-sku-gallery, .ozon-capture-sku-summary";
 
 frappe.pages.ozon_product_capture_workspace.on_page_load = wrapper => {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: "Ozon 商品采集工作台", single_column: true });
@@ -40,17 +39,23 @@ class OzonProductCaptureWorkspace {
 				<p class="text-muted">请选择一条采集记录。</p>
 			</section>`);
 		void import("/assets/fengjing_app/js/ozon_image_hover_preview.js?v=3").then(({ mountOzonImageHoverPreview }) => {
-			const sidebar = this.root.find(".ozon-capture-list")[0];
 			this.imageHoverPreview = mountOzonImageHoverPreview(this.root[0], {
 				selector: "[data-detail] img[data-ozon-hover]",
 				canPreview: () => !this.root.find(".ozon-capture-dialog[open], .ozon-picture-editor[open]").length,
-				keepOnLeave: image => Boolean(image.closest(OZON_SIDEBAR_PREVIEW_SELECTOR)),
+				keepOnLeave: image => Boolean(image.closest(`${OZON_SOURCE_GALLERY_SELECTOR}, ${OZON_SKU_PREVIEW_SELECTOR}`)),
 				getPlacement(image) {
 					const bounds = image.getBoundingClientRect();
 					const y = bounds.top + bounds.height / 2;
-					if (image.closest(OZON_SIDEBAR_PREVIEW_SELECTOR)) {
-						const menu = sidebar.getBoundingClientRect();
-						return { x: menu.left, y: menu.right <= bounds.left ? y : menu.top + menu.height / 2, maxWidth: menu.width };
+					const gallery = image.closest(OZON_SOURCE_GALLERY_SELECTOR);
+					if (gallery) {
+						const other = gallery.dataset.gallery === "main" ? "detail" : "main";
+						const area = gallery.parentElement.querySelector(`[data-gallery="${other}"]`)?.getBoundingClientRect();
+						if (area) return { x: area.left, y: area.top + area.height / 2, maxWidth: area.width };
+					}
+					if (image.closest(OZON_SKU_PREVIEW_SELECTOR)) {
+						const fields = image.closest("[data-sku-form]")?.querySelector("[data-sku-scroll]");
+						const area = fields?.getBoundingClientRect();
+						if (area) return { x: area.left, y: Math.max(y, area.top), maxWidth: area.width };
 					}
 					return { edge: "left", x: bounds.left, y };
 				},
@@ -71,6 +76,14 @@ class OzonProductCaptureWorkspace {
 		});
 		this.root.on("click", "[data-task-page]", event => {
 			this.taskPage = Number(event.currentTarget.dataset.taskPage);
+			void this.refreshTasks();
+		});
+		this.root.on("click", "[data-toggle-ozon-tasks]", event => {
+			const button = event.currentTarget;
+			const expanded = button.getAttribute("aria-expanded") !== "true";
+			button.setAttribute("aria-expanded", String(expanded));
+			button.closest(".ozon-picture-task-panel").toggleAttribute("data-expanded", expanded);
+			this.taskPage = 1;
 			void this.refreshTasks();
 		});
 		this.root.on("click", "[data-task-retry], [data-task-dismiss]", event => void this.changeTask(event.currentTarget));
@@ -144,6 +157,29 @@ class OzonProductCaptureWorkspace {
 		});
 		this.root.on("click", "[data-open-json]", event => this.openRawJson(event.currentTarget));
 		this.root.on("click", "[data-sync-sku-field]", event => void this.syncSkuField(event.currentTarget.dataset.syncSkuField));
+		this.root.on("focusin click", "[data-sku-package-input]", event => this.showSkuOriginalPreview(event.currentTarget));
+		this.root.on("focusout", "[data-sku-package-input]", event => {
+			const { form } = event.currentTarget;
+			const next = event.relatedTarget;
+			if (next?.form === form && next.matches("[data-sku-package-input]")) return;
+			const preview = form?.querySelector("[data-sku-original-preview]");
+			if (preview) preview.hidden = true;
+		});
+		this.root.on("keydown", "[data-sku-package-input]", event => {
+			if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+			const fields = this.root.find("[data-sku-package-input]:enabled").get()
+				.filter(field => !field.readOnly && field.getClientRects().length);
+			const index = fields.indexOf(event.currentTarget);
+			if (index < 0) return;
+			event.preventDefault();
+			fields[(index + 1) % fields.length].focus();
+		});
+		this.root.on("click", "[data-close-sku-original]", event => {
+			const preview = event.currentTarget.closest("[data-sku-original-preview]");
+			preview.hidden = true;
+			preview.closest("[data-sku-form]").querySelector(".ozon-capture-sku-summary .ozon-capture-sku-photo")
+				?.focus({ preventScroll: true });
+		});
 		this.root.on("click", "[data-preview-sku-media]", event => {
 			const button = event.currentTarget;
 			this.openMediaPreview(button, document.getElementById(button.dataset.previewSkuMedia)?.value, button.dataset.mediaKind);
@@ -300,6 +336,7 @@ class OzonProductCaptureWorkspace {
 					<span class="ozon-capture-row-info">
 						<strong>${this.esc(row.product_title || row.source_title)}</strong>
 						<small>${this.esc(row.source_site)} · ${row.upload_complete ? "上传完成" : "上传未完成"}</small>
+						${row.has_template ? '<small class="ozon-capture-template-status">已上传模版</small>' : ""}
 					</span>
 				</button>`).join("") || '<p class="text-muted">没有符合条件的采集记录。</p>');
 			this.root.find("[data-pages]").html(`
@@ -356,10 +393,11 @@ class OzonProductCaptureWorkspace {
 		this.taskTimer = null;
 		const request = ++this.taskRequest;
 		const capture = this.selected;
+		const expanded = this.root.find('.ozon-picture-editor[open] [data-toggle-ozon-tasks][aria-expanded="true"]').length > 0;
 		let poll = Boolean(this.pictureEditor) || this.captureTasks.some(task => this.taskIsActive(task));
 		try {
 			const result = await frappe.xcall(this.tasksApi + "list_ozon_ai_tasks", {
-				page: this.taskPage, capture,
+				page: this.taskPage, capture, expanded: Number(expanded),
 			}, "GET");
 			if (request !== this.taskRequest || this.selected !== capture) return;
 			poll ||= Boolean(result.active);
@@ -451,7 +489,9 @@ class OzonProductCaptureWorkspace {
 		if (snapshot === this.renderedTaskList) return;
 		this.renderedTaskList = snapshot;
 		const labels = { queued: "排队中", running: "进行中", partial: "部分失败", failed: "失败" };
-		this.root.find(".ozon-picture-editor[open] [data-ozon-task-list]").html(rows.length ? `
+		const panel = this.root.find(".ozon-picture-editor[open] [data-ozon-task-list]");
+		const scrollTop = panel.find(".ozon-picture-task-rows").scrollTop();
+		panel.html(rows.length ? `
 			<div class="ozon-picture-task-rows">${rows.map(task => {
 				const failed = task.status === "failed" || task.status === "partial";
 				const pending = this.pendingTaskActions.has(task.name);
@@ -471,6 +511,7 @@ class OzonProductCaptureWorkspace {
 				${page > 1 ? `<button type="button" class="btn btn-default btn-xs" data-task-page="${page - 1}">上一页</button>` : ""}
 				${more ? `<button type="button" class="btn btn-default btn-xs" data-task-page="${page + 1}">下一页</button>` : ""}
 			</nav>` : '<p class="text-muted">暂无任务。</p>');
+		panel.find(".ozon-picture-task-rows").scrollTop(scrollTop ?? 0);
 	}
 
 	gallery(files = [], group = "") {
@@ -743,6 +784,16 @@ class OzonProductCaptureWorkspace {
 		</section>`;
 	}
 
+	showSkuOriginalPreview(input) {
+		const preview = input.form.querySelector("[data-sku-original-preview]");
+		if (!preview || !preview.hidden) return;
+		this.imageHoverPreview?.hide();
+		const source = input.form.querySelector(".ozon-capture-sku-summary img");
+		const enlarged = preview.querySelector("img");
+		enlarged.src = source.currentSrc || source.src;
+		preview.hidden = false;
+	}
+
 	renderSkuEditor(scroll = 0) {
 		const container = this.root.find("[data-sku-table]");
 		if (container[0]) this.imageHoverPreview?.hideWithin(container[0]);
@@ -772,27 +823,34 @@ class OzonProductCaptureWorkspace {
 					draft?.has(field.key) ? "" : sku.ai_translations?.[field.key], primary, sku.template_videos?.[field.key]);
 			};
 			const sourcePrice = sku.source_price || "—";
-			return `<div class="ozon-capture-sku-scroll" data-sku-scroll tabindex="0" role="region" aria-label="SKU ${index + 1} 明细">
-			<form class="ozon-capture-sku-card" data-sku-form="${this.esc(sku.group)}" aria-label="SKU ${index + 1}">
+			return `<form class="ozon-capture-sku-card" data-sku-form="${this.esc(sku.group)}" aria-label="SKU ${index + 1}">
 				<div class="ozon-capture-sku-summary">
 					${photo ? this.imagePreview(photo, can_edit ? sku.group : "", "ozon-capture-sku-photo") : '<span class="ozon-capture-sku-photo">无图</span>'}
 					<span class="ozon-capture-sku-source-price"><small class="text-muted">原始价格</small><strong>${this.esc(sourcePrice)}</strong></span>
 					<span class="ozon-capture-sku-name">${this.esc(sku.name || `SKU ${index + 1}`)}</span>
 					<small class="text-muted" role="status" data-save-status></small>
 				</div>
-				${this.renderSkuGallery(this.esc(mainGroup), "main", images[mainGroup] || [], can_edit)}
-				${this.renderSkuGallery(this.esc(detailGroup), "detail", images[detailGroup] || [], can_edit)}
-				${fields.length ? `<div class="ozon-capture-sku-fields">
-					${leftBand ? `<div class="ozon-capture-sku-left" style="grid-column:${leftBand.column} / span ${leftBand.span}">
-						<div class="ozon-capture-sku-zone" data-sku-zone-background="left" aria-hidden="true"
-							style="grid-column:1 / -1;grid-row:1 / ${leftBand.rowEnd}"></div>
-						${leftCells.map(renderField).join("")}
-					</div>` : ""}
-					${rightBand ? `<div class="ozon-capture-sku-zone" data-sku-zone-background="right" aria-hidden="true"
-						style="grid-column:${rightBand.column} / span ${rightBand.span};grid-row:1 / ${rightBand.rowEnd}"></div>` : ""}
-					${otherCells.map((cell, index) => renderField(cell, index + leftCells.length)).join("")}
-				</div>` : '<p class="text-muted">上传 Ozon 模板后可填写商品字段。</p>'}
-			</form></div>`;
+				<div class="ozon-capture-sku-media">
+					${photo ? `<figure class="ozon-capture-sku-original-preview" data-sku-original-preview hidden>
+						<div><strong>SKU 原始图</strong><button type="button" class="btn btn-default btn-xs" data-close-sku-original>关闭</button></div>
+						<img alt="SKU 原始图">
+					</figure>` : ""}
+					${this.renderSkuGallery(this.esc(mainGroup), "main", images[mainGroup] || [], can_edit)}
+					${this.renderSkuGallery(this.esc(detailGroup), "detail", images[detailGroup] || [], can_edit)}
+				</div>
+				<div class="ozon-capture-sku-scroll" data-sku-scroll tabindex="0" role="region" aria-label="SKU ${index + 1} 属性">
+					${fields.length ? `<div class="ozon-capture-sku-fields">
+						${leftBand ? `<div class="ozon-capture-sku-left" style="grid-column:${leftBand.column} / span ${leftBand.span}">
+							<div class="ozon-capture-sku-zone" data-sku-zone-background="left" aria-hidden="true"
+								style="grid-column:1 / -1;grid-row:1 / ${leftBand.rowEnd}"></div>
+							${leftCells.map(renderField).join("")}
+						</div>` : ""}
+						${rightBand ? `<div class="ozon-capture-sku-zone" data-sku-zone-background="right" aria-hidden="true"
+							style="grid-column:${rightBand.column} / span ${rightBand.span};grid-row:1 / ${rightBand.rowEnd}"></div>` : ""}
+						${otherCells.map((cell, index) => renderField(cell, index + leftCells.length)).join("")}
+					</div>` : '<p class="text-muted">上传 Ozon 模板后可填写商品字段。</p>'}
+				</div>
+			</form>`;
 		}).join("");
 		container.html(`<div class="ozon-capture-sku-cards" style="--ozon-sku-columns:${widths.map(width => width + "px").join(" ")}">${rows}</div>`);
 		const scrollers = container.find("[data-sku-scroll]").scrollLeft(scroll).get();
@@ -830,9 +888,10 @@ class OzonProductCaptureWorkspace {
 		});
 		const left = [
 			pick([["offer_id", "货号"], ["price", "最高价格"], ["old_price", "划线价"], ["desc_type", "类型"]]),
-			pick([["width", "包装宽度"], ["height", "包装高度"], ["depth", "包装长度"], ["weight", "毛重"]]),
+			pick([["depth", "包装长度"], ["width", "包装宽度"], ["height", "包装高度"], ["weight", "毛重"]]),
 			pick([["attr_9048", "型号名称"], ["attr_10096", "商品颜色"], ["attr_4383", "商品重量"]]),
 		];
+		const packageFields = new Set(left[1]);
 		if (videoFields.length) left.push(videoFields.map(({ field }) => field));
 		const right = [
 			pick([["review_promo", "加速评价收集"], ["attr_85", "品牌"], ["attr_11650", "原厂包装数量"], ["attr_4389", "原产国"]]),
@@ -870,7 +929,8 @@ class OzonProductCaptureWorkspace {
 					const requiredWidth = Math.max(labelWidth, optionWidth, field.kind === "multiline" ? 240 : 0);
 					const currentWidth = widths.slice(column, column + span).reduce((total, width) => total + width, 0);
 					widths[column] += Math.max(0, requiredWidth - currentWidth);
-					cells.push({ field, zone, row: rowIndex + 1, column: column + 1, span, caption, preview: video?.preview });
+					cells.push({ field, zone, row: rowIndex + 1, column: column + 1, span, caption, preview: video?.preview,
+						packagePreview: packageFields.has(field) });
 					offset += span;
 				});
 			});
@@ -878,12 +938,13 @@ class OzonProductCaptureWorkspace {
 		return { cells, widths, bands };
 	}
 
-	templateField({ field, zone, row, column, span, caption, preview }, saved, group, index, editable, translation, primary, video) {
+	templateField({ field, zone, row, column, span, caption, preview, packagePreview }, saved, group, index, editable, translation, primary, video) {
 		const id = `ozon-template-${group}-${index}`;
 		const captionId = `${id}-caption`;
 		const value = saved ?? field.default_value ?? "";
 		const choices = field.options || [];
-		const attrs = `id="${id}" class="form-control" aria-labelledby="${captionId}" data-template-key="${this.esc(field.key)}"`;
+		const attrs = `id="${id}" class="form-control" aria-labelledby="${captionId}" data-template-key="${this.esc(field.key)}"
+			${packagePreview ? "data-sku-package-input" : ""}`;
 		const readonly = editable ? "" : "readonly";
 		const attachedVideoUrl = preview === "video" && video ? new URL(video, window.location.origin).href : "";
 		const expanded = field.kind === "multiline";
@@ -1023,7 +1084,7 @@ class OzonProductCaptureWorkspace {
 		if (!sku || !current.can_edit || this.openingPriceCalculator || this.root.find("[data-ozon-price-dialog][open]").length) return;
 		this.openingPriceCalculator = true;
 		try {
-			const { openOzonSkuPriceCalculator } = await import("/assets/fengjing_app/js/ozon_sku_price_calculator.js?v=5");
+			const { openOzonSkuPriceCalculator } = await import("/assets/fengjing_app/js/ozon_sku_price_calculator.js?v=6");
 			if (this.data !== current || !input.isConnected) return;
 			const fields = current.template?.fields || [];
 			const read = (key, label) => {
@@ -1295,6 +1356,7 @@ class OzonProductCaptureWorkspace {
 			record.modified = data.message.modified;
 			current.template = data.message.template;
 			this.renderRecord();
+			void this.loadList();
 			this.root.find("[data-detail] > article > [data-save-status]").text(`已加载 ${current.template.fields.length} 个模板字段。`);
 		} catch (error) {
 			status.text(this.errorText(error, "读取 Ozon 模板失败。"));
@@ -1317,7 +1379,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=27");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=29");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();

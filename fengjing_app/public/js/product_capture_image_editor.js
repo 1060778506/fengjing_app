@@ -48,7 +48,7 @@ export function openProductImageEditor({
 		<header class="pcap-photo-header">
 			<div class="pcap-photo-tabs" role="group" aria-label="图片工具">
 				<button type="button" class="btn btn-default" data-photo-tab="detail" aria-pressed="false">裁切详情页</button>
-				<button type="button" class="btn btn-default" data-photo-tab="ai" aria-pressed="true">AI绘图</button>
+				<button type="button" class="btn btn-default" data-photo-tab="ai" aria-pressed="true" autofocus>AI绘图</button>
 				<button type="button" class="btn btn-default" data-photo-tab="crop" aria-pressed="false">裁切</button>
 			</div>
 			<div class="pcap-photo-header-actions">
@@ -314,10 +314,11 @@ export function openProductImageEditor({
 			original.className = "pcap-redraw-original";
 			const sizeOption = document.createElement("label");
 			sizeOption.className = "pcap-redraw-auto-size";
-			const autoSize = document.createElement("input");
-			autoSize.type = "checkbox";
-			autoSize.dataset.aiAutoSize = "";
-			sizeOption.append(autoSize, "使用 AI 生成尺寸");
+			const sourceSize = document.createElement("input");
+			sourceSize.type = "checkbox";
+			sourceSize.checked = entry.group === "detail";
+			sourceSize.dataset.aiSourceSize = "";
+			sizeOption.append(sourceSize, "使用图片尺寸");
 			original.append(preview, label, sizeOption, remove);
 			tile.append(result, original);
 			thumb.aiImages.append(tile);
@@ -451,7 +452,7 @@ export function openProductImageEditor({
 			const options = {
 				model: card.querySelector("[data-ai-draw-model]").value,
 				prompt: card.querySelector("[data-ai-draw-prompt]").value.trim(),
-				auto_size: aiSelections.get(entry).querySelector("[data-ai-auto-size]").checked,
+				use_source_size: aiSelections.get(entry).querySelector("[data-ai-source-size]").checked,
 				width: card.querySelector("[data-ai-width]").valueAsNumber,
 				height: card.querySelector("[data-ai-height]").valueAsNumber,
 			};
@@ -463,7 +464,7 @@ export function openProductImageEditor({
 			return redrawAgain || !job || job.status === "failed";
 		});
 		if (newTasks.some(({ options }) => !options.model || !options.prompt ||
-			(!options.auto_size && ![options.width, options.height].every(value => Number.isSafeInteger(value) && value > 0)))) {
+			(!options.use_source_size && ![options.width, options.height].every(value => Number.isSafeInteger(value) && value > 0)))) {
 			redrawStatus.textContent = "请为每个选中商品填写提示词、模型及有效的生成尺寸。";
 			return;
 		}
@@ -1013,8 +1014,9 @@ export function openProductImageEditor({
 			}
 			model.value = job.options.model;
 			controls.querySelector("[data-ai-draw-prompt]").value = job.options.prompt;
-			aiSelections.get(entry).querySelector("[data-ai-auto-size]").checked = job.options.auto_size === true;
-			if (!job.options.auto_size) {
+			const sourceSize = job.options.use_source_size === true;
+			aiSelections.get(entry).querySelector("[data-ai-source-size]").checked = sourceSize;
+			if (!sourceSize) {
 				controls.querySelector("[data-ai-width]").value = job.options.width;
 				controls.querySelector("[data-ai-height]").value = job.options.height;
 			}

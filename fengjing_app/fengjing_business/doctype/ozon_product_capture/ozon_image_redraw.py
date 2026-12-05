@@ -14,6 +14,7 @@ from frappe.utils.file_manager import get_max_file_size
 from PIL import Image, ImageOps
 
 from ...ai_reference_images import resize_ai_redraw_reference
+from ...capture_redraw_queues import OZON_REDRAW_QUEUE, redraw_queue
 from ..fengjing___product_corresponding_platform___configuration.fengjing___product_corresponding_platform___configuration import (
 	CONFIG_DOCTYPE, TeamorouterRequestError, _get_teamorouter_config, _teamorouter_json, get_configured_teamorouter_models,
 )
@@ -33,7 +34,7 @@ from .ozon_product_capture import (
 REDRAW_TTL = 1800
 REDRAW_TIMEOUT = 540
 QUEUE_TIMEOUT = 600
-REDRAW_PARALLEL = 3
+REDRAW_PARALLEL = 5
 MAX_TASK_IMAGES = 300
 IMAGE_MODEL = re.compile(r"gpt-image-(?:1|2)(?:[.-][a-z0-9.-]+)?")
 RESULT_HOST = "download.xmimage2.cc.cd"
@@ -135,7 +136,8 @@ def _enqueue_redraw(method, tasks, **kwargs):
 	for task in tasks:
 		_write(task, "state", {"owner": frappe.session.user, "status": "queued", "at": time.time()})
 	try:
-		frappe.enqueue(method, queue="long", timeout=REDRAW_TIMEOUT, job_id=f"ozon-redraw-{tasks[0]}", **kwargs)
+		frappe.enqueue(method, queue=redraw_queue(OZON_REDRAW_QUEUE), timeout=REDRAW_TIMEOUT,
+			job_id=f"ozon-redraw-{tasks[0]}", **kwargs)
 	except Exception:
 		for task in tasks:
 			frappe.cache.delete_value(_key(task, "state"))
@@ -213,7 +215,8 @@ def _queue_redraw_operations(doc, preset, options, operations):
 	task = create_task(doc, "redraw", "AI 绘图已加入队列。", total=len(operations), preset_name=preset["preset_name"],
 		retry_data=retry_data)
 	timeout = REDRAW_TIMEOUT * ceil(len(operations) / REDRAW_PARALLEL) + 60
-	enqueue_task(task, run_ozon_capture_redraw_task, timeout, name=doc.name, preset=preset, options=options, operations=operations)
+	enqueue_task(task, run_ozon_capture_redraw_task, timeout, queue=redraw_queue(OZON_REDRAW_QUEUE), name=doc.name,
+		preset=preset, options=options, operations=operations)
 	return task
 
 

@@ -205,6 +205,16 @@ export function openOzonSkuPriceCalculator({ root, input, sku, parcel, offerId, 
 		else message.textContent = "当前 SKU 已变更，请重新打开价格计算。";
 	});
 	find("[data-close-price]").addEventListener("click", () => dialog.close());
+	const onBackdrop = event => {
+		if (event.target !== dialog) return false;
+		const { left, right, top, bottom } = dialog.getBoundingClientRect();
+		return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+	};
+	let pressedBackdrop = false;
+	dialog.addEventListener("pointerdown", event => { pressedBackdrop = onBackdrop(event); });
+	dialog.addEventListener("click", event => {
+		if (pressedBackdrop && onBackdrop(event)) dialog.close();
+	});
 	dialog.addEventListener("close", () => {
 		dialog.remove();
 		input.focus({ preventScroll: true });

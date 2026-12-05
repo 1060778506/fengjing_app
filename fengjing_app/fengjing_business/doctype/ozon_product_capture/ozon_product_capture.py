@@ -397,8 +397,9 @@ def list_ozon_captures(search="", page=1):
 	visible = rows[:30]
 	thumbnail_ids = {}
 	for row in visible:
-		groups = _visible_image_slots(frappe.parse_json(row.pop("image_groups") or "{}"),
-			frappe.parse_json(row.pop("workbench_edits") or "{}"))
+		edits = frappe.parse_json(row.pop("workbench_edits") or "{}")
+		groups = _visible_image_slots(frappe.parse_json(row.pop("image_groups") or "{}"), edits)
+		row.has_template = bool((edits.get("template") or {}).get("file"))
 		sku_images = next((images for group, images in groups.items() if group.startswith("sku_") and images), [])
 		images = groups.get("main") or sku_images or groups.get("detail") or groups.get("review") or []
 		if images:
