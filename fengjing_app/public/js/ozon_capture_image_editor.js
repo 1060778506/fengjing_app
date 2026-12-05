@@ -38,8 +38,8 @@ function drawingGroupMarkup(number) {
 	</section>`;
 }
 
-export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, skuLabels, referenceImages, canCropDetails, selectionKey,
-	loadOptions, redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
+export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, skuLabels, galleries, referenceImages,
+	canCropDetails, selectionKey, loadOptions, redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
 	const dialog = document.createElement("dialog");
 	dialog.className = "ozon-picture-editor";
 	dialog.setAttribute("aria-label", "Ozon 图片编辑");
@@ -262,13 +262,18 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		else output.textContent = "暂无重绘结果";
 	};
 	const updateResultControls = () => {
+		const assigned = new Set([...skuTargets.keys()].flatMap(group => (galleries[group] || []).map(file => file.name)));
 		bulkSku.disabled = busy || !skuTargets.size || !selectedResults.size;
 		for (const button of allSkuButtons) button.disabled = bulkSku.disabled;
 		clearResults.disabled = busy || !selectedResults.size;
 		selectedCount.textContent = selectedResults.size ? `已选 ${selectedResults.size} 张` : "";
 		for (const button of output.querySelectorAll("[data-redraw-result-select]")) {
+			const inSku = assigned.has(results.get(button.dataset.redrawResultSelect)?.name);
 			button.disabled = busy;
 			button.setAttribute("aria-pressed", String(selectedResults.has(button.dataset.redrawResultSelect)));
+			button.closest("figure").toggleAttribute("data-added-to-sku", inSku);
+			if (inSku) button.setAttribute("aria-description", "已添加到 SKU");
+			else button.removeAttribute("aria-description");
 		}
 		for (const button of output.querySelectorAll("[data-result-sku]")) button.disabled = busy || !skuTargets.size;
 	};
@@ -279,8 +284,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			const gallery = button.dataset.allSkuGallery;
 			const resultIds = Array.from(selectedResults);
 			void changePictures(active, async () => {
-				const { galleries, added } = await addToAllSkus(gallery, resultIds);
-				refreshSkuSources(galleries);
+				const { added } = await addToAllSkus(gallery, resultIds);
+				for (const id of resultIds) selectedResults.delete(id);
 				const label = gallery === "main" ? "主图" : "详情页";
 				const message = added ? `已添加到全部 SKU 的${label}，共新增 ${added} 张。` :
 					`全部 SKU 的${label}已包含所选图片。`;
@@ -331,7 +336,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			const media = document.createElement("div");
 			media.className = "ozon-sku-picker-media";
 			const main = `sku_main_${sku.slice(4)}`;
-			const url = firstImages.get(sku) || firstImages.get(main);
+			const url = firstImages.get(sku) || galleries[main]?.[0]?.url;
 			if (url) {
 				const photo = new Image();
 				photo.alt = "";
@@ -373,8 +378,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	const addResults = (target, ids) => {
 		const active = activeGroup;
 		void changePictures(active, async () => {
-			const { images, added } = await addToSku(target, ids);
-			refreshSkuSources({ [target]: images });
+			const { added } = await addToSku(target, ids);
+			for (const id of ids) selectedResults.delete(id);
 			const label = skuTargets.get(target);
 			const message = added ? `已向「${label}」添加 ${added} 张图片。` : `所选图片已在「${label}」中。`;
 			if (active) active.status = message;
@@ -448,38 +453,6 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		sourceControls.set(file, checkbox);
 		section.hidden = false;
 		section.querySelector(".ozon-picture-source-grid").append(label);
-	};
-	const updateSkuSources = (group, rows) => {
-		const existing = new Map();
-		for (const file of sourceControls.keys()) {
-			if (file.group !== group) continue;
-			if (!existing.has(file.name)) existing.set(file.name, []);
-			existing.get(file.name).push(file);
-		}
-		for (const row of rows) {
-			const file = existing.get(row.name)?.shift();
-			if (file) {
-				Object.assign(file, row);
-				sourceControls.get(file).setAttribute("aria-label", `选择 ${file.label} ${file.slot + 1}`);
-			} else addSource({ ...row, group, label: skuTargets.get(group) });
-		}
-		for (const files of existing.values()) {
-			for (const file of files) {
-				sourceControls.get(file).closest("label").remove();
-				sourceControls.delete(file);
-				for (const group of groups) {
-					group.selected.delete(file);
-					group.skipped.delete(file);
-				}
-			}
-		}
-	};
-	const refreshSkuSources = galleries => {
-		for (const [group, rows] of Object.entries(galleries)) updateSkuSources(group, rows);
-		for (const group of groups) {
-			saveSelection(group);
-			renderSelection(group);
-		}
 	};
 	for (const file of images) addSource(file);
 	renderResults();
@@ -838,12 +811,11 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		update();
 	});
 	return {
-		updateResults(rows, galleries = {}) {
+		updateResults(rows) {
 			if (!dialog.open) return;
 			results.clear();
 			for (const row of rows) results.set(row.id, row);
 			for (const id of selectedResults) if (!results.has(id)) selectedResults.delete(id);
-			if (Object.keys(galleries).length) refreshSkuSources(galleries);
 			renderResults();
 			update();
 		},

@@ -114,6 +114,7 @@ class ShopifyClient:
 		self.token = token["access_token"]
 		self.can_write_files = bool(scopes & {"write_files", "write_images", "write_themes"})
 		self.can_delete_files = "write_files" in scopes
+		self.can_publish = "write_publications" in scopes
 
 	def _post(self, url, *, step, retry=False, timeout=(6, 25), **kwargs):
 		tries = 3 if retry else 1
@@ -170,6 +171,75 @@ class ShopifyClient:
 			"query($id: ProductIdentifierInput!) { productByIdentifier(identifier: $id) {" + PRODUCT_FIELDS + "} }",
 			{"id": identifier}, "productByIdentifier",
 		)
+
+	def sales_channels(self):
+		if not self.can_publish:
+			raise ShopifyPushError("Shopify 应用需要渠道发布权限 write_publications。")
+		channels = {}
+		cursor = None
+		while True:
+			page = self.graphql(
+				"query($cursor: String) { publications(first: 100, after: $cursor, catalogType: APP) { "
+				"nodes { id catalog { title status } } pageInfo { hasNextPage endCursor } } }",
+				{"cursor": cursor}, "publications",
+			)
+			channels.update({row["id"]: row["catalog"]["title"] for row in page["nodes"]
+				if row.get("catalog") and row["catalog"]["status"] == "ACTIVE"})
+			if not page["pageInfo"]["hasNextPage"]:
+				break
+			cursor = page["pageInfo"]["endCursor"]
+		if not channels:
+			raise ShopifyPushError("选中的 Shopify 店铺没有已启用的销售渠道。")
+		return channels
+
+	def publish_to_channels(self, product_id, channels):
+		product = self.product({"id": product_id})
+		if not product or product["id"] != product_id:
+			raise ShopifyPushError("找不到要上架的 Shopify 商品。")
+		if product["status"] != "ACTIVE":
+			result = self.graphql(
+				"mutation($product: ProductUpdateInput!) { productUpdate(product: $product) { "
+				"product { status } userErrors { message } } }",
+				{"product": {"id": product_id, "status": "ACTIVE"}}, "productUpdate",
+			)
+			if ((result or {}).get("product") or {}).get("status") != "ACTIVE":
+				raise ShopifyPushError("Shopify 未确认商品已上架。")
+
+		published = set()
+		cursor = None
+		while True:
+			product = self.graphql(
+				"query($id: ID!, $cursor: String) { product(id: $id) { resourcePublicationsV2("
+				"first: 100, after: $cursor, catalogType: APP, onlyPublished: true) { "
+				"nodes { publication { id } } pageInfo { hasNextPage endCursor } } } }",
+				{"id": product_id, "cursor": cursor}, "product",
+			)
+			if not product:
+				raise ShopifyPushError("无法确认商品在 Shopify 的销售渠道。")
+			page = product["resourcePublicationsV2"]
+			published.update(row["publication"]["id"] for row in page["nodes"])
+			if not page["pageInfo"]["hasNextPage"]:
+				break
+			cursor = page["pageInfo"]["endCursor"]
+
+		failures = []
+		for channel_id, title in channels.items():
+			if channel_id in published:
+				continue
+			try:
+				result = self.graphql(
+					"mutation($id: ID!, $input: [PublicationInput!]!, $channel: ID!) { "
+					"publishablePublish(id: $id, input: $input) { "
+					"publishable { publishedOnPublication(publicationId: $channel) } userErrors { message } } }",
+					{"id": product_id, "input": [{"publicationId": channel_id}], "channel": channel_id},
+					"publishablePublish",
+				)
+				if not ((result or {}).get("publishable") or {}).get("publishedOnPublication"):
+					raise ShopifyPushError("Shopify 尚未确认该渠道已发布。")
+			except ShopifyPushError as error:
+				failures.append(f"{title}（{error}）")
+		if failures:
+			raise ShopifyPushError("部分销售渠道尚未发布 · " + "，".join(failures))
 
 	def product_variants(self, identifier):
 		return self.graphql(
@@ -607,6 +677,35 @@ def _state(doc, state):
 	frappe.db.commit()
 
 
+@frappe.whitelist(methods=["GET"])
+def get_shopify_storefront_url(name, store):
+	doc = frappe.get_doc(DOCTYPE, name)
+	doc.check_permission("read")
+	link = active_shopify_links(doc).get(store)
+	if not link:
+		return {"error": "这款商品没有有效的 Shopify 关联。"}
+	config = _store(store)
+	if _domain(config.shop_domain) != link.get("domain"):
+		return {"error": "Shopify 店铺配置与绑定的店铺不一致。"}
+	try:
+		with requests.Session() as session:
+			session.trust_env = False
+			client = ShopifyClient(session, config)
+			product = client.graphql("query($id: ID!) { product(id: $id) { id onlineStoreUrl } }",
+				{"id": link["product_id"]}, "product")
+	except ShopifyPushError as error:
+		return {"error": str(error)}
+	if not product or product.get("id") != link["product_id"]:
+		return {"error": "这款 Shopify 商品已找不到，请先核验 Shopify 状态。"}
+	url = product.get("onlineStoreUrl")
+	if not url:
+		return {"error": "这款商品尚未发布到 Shopify 在线商店，暂无前台链接。"}
+	parsed = urlsplit(url)
+	if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+		return {"error": "Shopify 返回的商品前台链接无效。"}
+	return {"url": url}
+
+
 @frappe.whitelist(methods=["POST"])
 def verify_product_links(name):
 	doc = frappe.get_doc(DOCTYPE, name)
@@ -641,6 +740,7 @@ def verify_product_links(name):
 				result["unknown"] += 1
 				continue
 			state[store]["deleted_at"] = str(now_datetime())
+			state[store].pop("pending_publish", None)
 			result["deleted"] += 1
 		if result["deleted"]:
 			_state(doc, state)
@@ -651,6 +751,15 @@ def _previous_product_ids(state, store):
 	link = state.get(store) or {}
 	previous = link.get("previous_product_ids") or []
 	return [*previous, link["product_id"]] if link.get("deleted_at") else previous
+
+
+def _product_link(client, state, store, product_id):
+	link = {"domain": client.domain, "product_id": product_id,
+		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
+		"previous_product_ids": _previous_product_ids(state, store)}
+	if pending := state.get(store, {}).get("pending_publish"):
+		link["pending_publish"] = pending
+	return link
 
 
 def _shopify_variant_price(price):
@@ -777,6 +886,11 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		"id variants(first: 100) { nodes { id sku } }")
 	remote_by_sku = {item["sku"]: item["id"] for item in product["variants"]["nodes"]}
 	product_id = product["id"]
+	stock = linked.get("stock", {})
+	state[store] = {**_product_link(client, state, store, product_id), "category_id": category_id,
+		"variants": {row["id"]: remote_by_sku[row["sku"]] for row in rows if row["sku"] in remote_by_sku},
+		"stock": stock}
+	_state(doc, state)
 	if video_id:
 		client.link_images(product, [video_id])
 	if current:
@@ -786,13 +900,6 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		frappe.db.set_value(DOCTYPE, doc.name, {
 			"shopify_collection_id": collection["id"], "shopify_collection_title": collection["title"],
 		}, update_modified=False)
-	stock = linked.get("stock", {})
-	state[store] = {"domain": client.domain, "product_id": product_id,
-		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
-		"category_id": category_id,
-		"variants": {row["id"]: remote_by_sku[row["sku"]] for row in rows if row["sku"] in remote_by_sku}, "stock": stock,
-		"previous_product_ids": _previous_product_ids(state, store)}
-	_state(doc, state)
 	if any(row["sku"] not in remote_by_sku for row in rows):
 		raise ShopifyPushError("Shopify 已创建商品，但返回的 SKU 不完整，请到 Shopify 后台检查。")
 	gallery = list(dict.fromkeys([*main_images, *(name for images in sku_images.values() for name in images)]))
@@ -831,7 +938,7 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 
 
 @frappe.whitelist(methods=["POST"])
-def queue_push(name, store, image_ids, modified, location=""):
+def queue_push(name, store, image_ids, modified, location="", publish_all=0):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
 	if doc.workbench_draft:
@@ -852,15 +959,46 @@ def queue_push(name, store, image_ids, modified, location=""):
 	available = {row.name for row in _images(name)}
 	if set(ids) - available:
 		frappe.throw("请选择当前商品的图片。")
+	ids = list(dict.fromkeys(ids))
+	state = json.loads(doc.shopify_state or "{}")
+	for link in state.values():
+		link.pop("pending_publish", None)
+	if cint(publish_all):
+		state.setdefault(store, {})["pending_publish"] = {
+			"domain": _domain(shop.shop_domain), "image_ids": ids, "location": location,
+		}
+	return _enqueue_push(doc, shop, store, ids, location, state)
+
+
+@frappe.whitelist(methods=["POST"])
+def retry_shopify_publication(name, store):
+	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+	doc.check_permission("write")
+	state = json.loads(doc.shopify_state or "{}")
+	pending = state.get(store, {}).get("pending_publish")
+	if doc.workbench_draft or not pending or push_active(doc) or set(active_shopify_links(doc)) - {store}:
+		frappe.throw("该商品目前没有可重试的 Shopify 发布任务。")
+	shop = _store(store)
+	if _domain(shop.shop_domain) != pending["domain"]:
+		frappe.throw("Shopify 店铺配置已更改，无法继续这次发布。")
+	ids = pending["image_ids"]
+	if not pending.get("content_ready") and manual_sku_rows(doc) is not None:
+		ids = json.loads(doc.image_groups or "{}").get("main", [])
+		if len(ids) > MAX_IMAGES:
+			frappe.throw(f"每个商品最多推送 {MAX_IMAGES} 张主图。")
+	return _enqueue_push(doc, shop, store, ids, pending["location"], state)
+
+
+def _enqueue_push(doc, shop, store, image_ids, location, state):
 	task = uuid4().hex
-	frappe.db.set_value(DOCTYPE, name, {
+	frappe.db.set_value(DOCTYPE, doc.name, {
 		"push_task": task, "push_status": "排队中", "push_requested_at": now_datetime(), "push_message": None,
-		"push_video_resume": None,
+		"push_video_resume": None, "shopify_state": json.dumps(state),
 	}, update_modified=False)
 	frappe.enqueue(
 		run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT if shopify_video_file(doc) else TIMEOUT,
 		enqueue_after_commit=True, job_id=f"product-capture-{task}",
-		name=name, task=task, store=store, domain=_domain(shop.shop_domain), image_ids=list(dict.fromkeys(ids)), location=location,
+		name=doc.name, task=task, store=store, domain=_domain(shop.shop_domain), image_ids=image_ids, location=location,
 	)
 	return {"status": "排队中"}
 
@@ -894,6 +1032,7 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 	}, update_modified=False)
 	frappe.db.commit()
 	next_resume = None
+	published = False
 	try:
 		doc.check_permission("write")
 		if video_resume and now >= get_datetime(video_resume["deadline"]):
@@ -901,12 +1040,9 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 		shop = _store(store)
 		if _domain(shop.shop_domain) != domain:
 			raise ShopifyPushError("Shopify 店铺配置已更改，请重新选择店铺。")
-		attached = {row.name: row for row in _images(name)}
-		if set(image_ids) - attached.keys():
-			raise ShopifyPushError("选中的图片已变化，请重新选择。")
-		rows = manual_sku_rows(doc)
 		state = json.loads(doc.shopify_state or "{}")
 		prior = state.get(store) or {}
+		pending = prior.get("pending_publish")
 		linked = prior if not prior.get("deleted_at") else {}
 		if linked.get("domain") and linked["domain"] != domain:
 			linked = {}
@@ -917,12 +1053,27 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 		with requests.Session() as session:
 			session.trust_env = False
 			client = ShopifyClient(session, shop)
-			remote_video_id = video_resume.get("video_id")
-			if rows is not None:
-				current = _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location, remote_video_id)
+			channels = client.sales_channels() if pending else None
+			if not pending or not pending.get("content_ready"):
+				attached = {row.name: row for row in _images(name)}
+				if set(image_ids) - attached.keys():
+					raise ShopifyPushError("选中的图片已变化，请重新选择。")
+				rows = manual_sku_rows(doc)
+				remote_video_id = video_resume.get("video_id")
+				if rows is not None:
+					current = _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location, remote_video_id)
+				else:
+					current = _push_single(client, doc, image_ids, attached, state, store, linked, identifier, remote_video_id)
+				if pending:
+					pending["content_ready"] = True
+					_state(doc, state)
+			if channels is not None:
+				client.publish_to_channels(state[store]["product_id"], channels)
+				state[store].pop("pending_publish")
+				published = True
+				message = f"Shopify 商品已上架并发布到全部 {len(channels)} 个销售渠道。"
 			else:
-				current = _push_single(client, doc, image_ids, attached, state, store, linked, identifier, remote_video_id)
-		message = "已创建 Shopify 草稿。" if not current else "Shopify 商品已更新。"
+				message = "Shopify 商品已更新。" if current else "已创建 Shopify 草稿。"
 		category_id = state[store].get("category_id")
 		if category_id and category_id != doc.shopify_category_id:
 			path = category_paths("zh-CN").get(category_id, category_id)
@@ -933,7 +1084,7 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 		next_resume = json.dumps({"user": frappe.session.user, "store": store, "domain": domain, "image_ids": image_ids,
 			"location": location, "video_id": error.video_id,
 			"deadline": video_resume.get("deadline") or str(now_datetime() + VIDEO_WAIT_LIMIT)})
-	except ShopifyPushError as error:
+	except (ShopifyPushError, frappe.ValidationError, frappe.PermissionError) as error:
 		status, message = "失败", str(error)
 	except Exception as error:
 		frappe.logger("product_capture", allow_site=True).error("Shopify push failed: %s", type(error).__name__)
@@ -942,6 +1093,8 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 		updates = {"push_status": status, "push_message": message, "push_video_resume": next_resume}
 		if next_resume:
 			updates["push_requested_at"] = now_datetime()
+		if published:
+			updates["shopify_state"] = json.dumps(state)
 		frappe.db.set_value(DOCTYPE, name, updates, update_modified=False)
 	frappe.db.commit()
 
@@ -981,12 +1134,10 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 		raise ShopifyPushError("Shopify 商品已有多个规格，请到 Shopify 后台维护。")
 	product = client.put_product({"id": current["id"]} if current else identifier, values)
 	product_id = product["id"]
+	state[store] = _product_link(client, state, store, product_id)
+	_state(doc, state)
 	if video_id:
 		client.link_images(product, [video_id])
-	state[store] = {"domain": client.domain, "product_id": product_id,
-		"admin_url": f"https://{client.domain}/admin/products/{product_id.rsplit('/', 1)[-1]}",
-		"previous_product_ids": _previous_product_ids(state, store)}
-	_state(doc, state)
 	if current:
 		for collection_id in collection_ids:
 			client.join_collection(product_id, collection_id)

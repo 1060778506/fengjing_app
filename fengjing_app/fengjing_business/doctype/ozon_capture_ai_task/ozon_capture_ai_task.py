@@ -1,8 +1,14 @@
 import json
+import time
+from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
 from frappe.utils import cint
+from pypika import Order
+from pypika.terms import Case
+
+from ...capture_redraw_queues import OZON_REDRAW_QUEUE, redraw_queue
 
 
 DOCTYPE = "Ozon Capture AI Task"
@@ -11,6 +17,8 @@ FAILED_STATUSES = ("failed", "partial")
 TASK_FIELDS = ("name", "capture", "product_title", "task_type", "preset_name", "status", "message", "total",
 	"succeeded", "failed_count", "creation", "modified")
 PAGE_SIZE = 25
+REDRAW_RETRY_SECONDS = 10
+REDRAW_RETRY_NOTICE = "队列空闲时会自动重试未完成的图片。"
 
 
 class OzonCaptureAITask(Document):
@@ -49,13 +57,14 @@ def start_task(task, message):
 	return True
 
 
-def enqueue_task(task, method, timeout, *, queue="long", **kwargs):
+def enqueue_task(task, method, timeout, *, queue="long", automatic_retry=False, **kwargs):
 	def after_commit():
 		try:
-			frappe.enqueue(method, queue=queue, timeout=timeout, job_id=f"ozon-capture-ai-{task}",
+			job_id = f"ozon-capture-ai-{task}" + (f"-{uuid4().hex}" if automatic_retry else "")
+			frappe.enqueue(method, queue=queue, timeout=timeout, job_id=job_id,
 				on_failure=fail_queued_job, task=task, **kwargs)
 		except Exception:
-			update_task(task, status="failed", message="无法加入后台队列，请重新提交。")
+			mark_task_interrupted(task, "无法加入后台队列。")
 			frappe.log_error(title="Ozon AI 任务入队失败")
 
 	frappe.db.after_commit.add(after_commit)
@@ -66,12 +75,63 @@ def fail_queued_job(job, connection, exc_type, exc_value, traceback):
 	try:
 		frappe.init(site=job.kwargs["site"])
 		frappe.connect()
-		if frappe.db.get_value(DOCTYPE, task, "status", for_update=True) in ACTIVE_STATUSES:
-			succeeded, total = frappe.db.get_value(DOCTYPE, task, ("succeeded", "total"))
-			update_task(task, status="partial" if succeeded else "failed", failed_count=total - succeeded,
-				message="后台任务中断，已完成的结果可在商品中查看。" if succeeded else "后台任务中断，请重新提交。")
+		mark_task_interrupted(task, "后台任务中断。")
 	finally:
 		frappe.destroy()
+
+
+def mark_task_interrupted(task, message):
+	row = frappe.db.get_value(DOCTYPE, task, ("status", "task_type", "succeeded", "total", "retry_data"),
+		as_dict=True, for_update=True)
+	if not row or row.status not in ACTIVE_STATUSES:
+		frappe.db.rollback()
+		return
+	retry = row.task_type == "redraw" and bool(row.retry_data)
+	if row.succeeded:
+		message += "已完成的结果可在商品中查看。"
+	update_task(task, status="partial" if row.succeeded else "failed", failed_count=row.total - row.succeeded,
+		message=message + (REDRAW_RETRY_NOTICE if retry else "请重新提交。"))
+	if retry:
+		schedule_redraw_retry(task)
+
+
+def schedule_redraw_retry(task):
+	try:
+		frappe.enqueue(check_redraw_retry, task=task, not_before=time.time() + REDRAW_RETRY_SECONDS,
+			queue=redraw_queue(OZON_REDRAW_QUEUE), timeout=60)
+	except Exception:
+		frappe.log_error(title="Ozon 绘图自动重试入队失败")
+
+
+def check_redraw_retry(task, not_before):
+	# Frappe's worker disables the RQ scheduler. A short check on the drawing
+	# queue keeps the delay independent of the browser and the scheduler tick.
+	time.sleep(max(0, min(REDRAW_RETRY_SECONDS, not_before - time.time())))
+	row = frappe.db.get_value(DOCTYPE, task, ("status", "dismissed", "retry_data", "owner", "capture"),
+		as_dict=True, for_update=True)
+	if not row or row.dismissed or row.status not in FAILED_STATUSES or not row.retry_data:
+		return
+	if frappe.db.exists(DOCTYPE, {"task_type": "redraw", "status": "queued", "dismissed": 0}):
+		frappe.db.rollback()
+		schedule_redraw_retry(task)
+		return
+
+	from ..ozon_product_capture.ozon_image_redraw import enqueue_redraw_retry
+	from ..ozon_product_capture.ozon_product_capture import _capture
+
+	frappe.set_user(row.owner)
+	try:
+		doc = _capture(row.capture, "write")
+	except (frappe.DoesNotExistError, frappe.PermissionError):
+		update_task(task, message="商品已删除或无权编辑，自动重试已停止。")
+		return
+	try:
+		enqueue_redraw_retry(task, doc, json.loads(row.retry_data))
+	except frappe.PermissionError:
+		update_task(task, message="无权访问 AI 绘图配置，自动重试已停止。")
+	except frappe.ValidationError as error:
+		update_task(task, message=str(error) + " " + REDRAW_RETRY_NOTICE)
+		schedule_redraw_retry(task)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -80,9 +140,14 @@ def list_ozon_ai_tasks(page=1, capture=None, expanded=0):
 	expanded = bool(cint(expanded))
 	page = 1 if expanded else max(1, cint(page))
 	owner = {"owner": frappe.session.user, "dismissed": 0}
-	rows = frappe.get_all(DOCTYPE, filters={**owner, "status": ["!=", "ready"]},
-		fields=[*TASK_FIELDS, "retry_data"], order_by="creation desc, name desc",
-		limit_start=(page - 1) * PAGE_SIZE, limit_page_length=0 if expanded else PAGE_SIZE + 1)
+	task = frappe.qb.DocType(DOCTYPE)
+	failed_redraw = Case().when((task.task_type == "redraw") & task.status.isin(FAILED_STATUSES), 0).else_(1)
+	query = (frappe.qb.from_(task).select(*(task[field] for field in (*TASK_FIELDS, "retry_data")))
+		.where((task.owner == owner["owner"]) & (task.dismissed == 0) & (task.status != "ready"))
+		.orderby(failed_redraw).orderby(task.creation, task.name, order=Order.desc))
+	if not expanded:
+		query = query.limit(PAGE_SIZE + 1).offset((page - 1) * PAGE_SIZE)
+	rows = query.run(as_dict=True)
 	for row in rows:
 		row.can_retry = bool(row.pop("retry_data")) and row.status in FAILED_STATUSES
 	current = frappe.get_all(DOCTYPE, filters={**owner, "capture": capture}, fields=TASK_FIELDS,

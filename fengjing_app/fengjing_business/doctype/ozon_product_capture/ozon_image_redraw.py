@@ -21,7 +21,10 @@ from ..fengjing___product_corresponding_platform___configuration.fengjing___prod
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import (
 	get_ozon_image_settings, validate_ozon_redraw_size,
 )
-from ..ozon_capture_ai_task.ozon_capture_ai_task import create_task, enqueue_task, start_task, update_task
+from ..ozon_capture_ai_task.ozon_capture_ai_task import (
+	DOCTYPE as TASK_DOCTYPE,
+	REDRAW_RETRY_NOTICE, create_task, enqueue_task, schedule_redraw_retry, start_task, update_task,
+)
 from .ozon_ai_temp_assets import (
 	OzonTemporaryImage, ShopifyTemporaryImageError, cleanup_temporary_images, shopify_domain, shopify_temporary_stores,
 )
@@ -214,10 +217,14 @@ def _queue_redraw_operations(doc, preset, options, operations):
 		"operations": operations}
 	task = create_task(doc, "redraw", "AI 绘图已加入队列。", total=len(operations), preset_name=preset["preset_name"],
 		retry_data=retry_data)
+	_enqueue_redraw_job(task, doc, preset, options, operations)
+	return task
+
+
+def _enqueue_redraw_job(task, doc, preset, options, operations, *, resume=False):
 	timeout = REDRAW_TIMEOUT * ceil(len(operations) / REDRAW_PARALLEL) + 60
 	enqueue_task(task, run_ozon_capture_redraw_task, timeout, queue=redraw_queue(OZON_REDRAW_QUEUE), name=doc.name,
-		preset=preset, options=options, operations=operations)
-	return task
+		preset=preset, options=options, operations=operations, automatic_retry=resume, resume=resume)
 
 
 def retry_redraw_operations(doc, retry_data, completed):
@@ -230,7 +237,15 @@ def retry_redraw_operations(doc, retry_data, completed):
 	return _queue_redraw_operations(doc, preset, options, operations)
 
 
-def run_ozon_capture_redraw_task(task, name, preset, options, operations):
+def enqueue_redraw_retry(task, doc, retry_data):
+	preset = _redraw_preset(retry_data["preset"])
+	operations = retry_data["operations"]
+	options = _redraw_options(**retry_data["options"]) if any(not op.get("keep_original") for op in operations) else {}
+	frappe.db.set_value(TASK_DOCTYPE, task, {"status": "queued", "failed_count": 0, "message": "未完成的图片已重新排队。"})
+	_enqueue_redraw_job(task, doc, preset, options, operations, resume=True)
+
+
+def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, resume=False):
 	if not start_task(task, "正在处理图片…"):
 		return
 	site, sites_path, user = frappe.local.site, frappe.local.sites_path, frappe.session.user
@@ -258,11 +273,18 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations):
 			frappe.destroy()
 
 	total = len(operations)
-	succeeded = failed = kept = 0
-	completed = []
+	previous = set()
+	if resume:
+		recorded = frappe.db.get_value(TASK_DOCTYPE, task, "completed_operations")
+		saved = frappe.db.get_value(DOCTYPE, name, "workbench_edits")
+		previous = set(json.loads(recorded or "[]")) | set(json.loads(saved or "{}").get("redraw_results", {}))
+	completed = [op["result_id"] for op in operations if op.get("result_id") in previous]
+	pending = [op for op in operations if op.get("result_id") not in previous]
+	succeeded, failed = len(completed), 0
+	kept = sum(bool(op.get("keep_original")) for op in operations if op.get("result_id") in previous)
 	error = warning = ""
 	with ThreadPoolExecutor(max_workers=REDRAW_PARALLEL) as pool:
-		futures = {pool.submit(process, operation): operation for operation in operations}
+		futures = {pool.submit(process, operation): operation for operation in pending}
 		for future in as_completed(futures):
 			result = future.result()
 			operation = futures[future]
@@ -282,7 +304,12 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations):
 		message += f"失败 {failed} 张。{error}"
 	if warning:
 		message += " " + warning
-	update_task(task, status=("partial" if succeeded else "failed") if failed else "ready", message=message)
+	if failed:
+		message += " " + REDRAW_RETRY_NOTICE
+	update_task(task, status=("partial" if succeeded else "failed") if failed else "ready", message=message,
+		succeeded=succeeded, failed_count=failed, completed_operations=json.dumps(completed))
+	if failed:
+		schedule_redraw_retry(task)
 
 
 def _owned_state(task):

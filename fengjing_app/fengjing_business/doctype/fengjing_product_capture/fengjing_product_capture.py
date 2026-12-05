@@ -1083,7 +1083,8 @@ def _capture_data(doc):
 		for group, group_items in image_groups.items()
 	}, "stores": shopify_stores(), "shopify": {
 		store: {"product_id": value.get("product_id"), "admin_url": value.get("admin_url"),
-			"deleted_at": value.get("deleted_at"), "domain": value.get("domain")}
+			"deleted_at": value.get("deleted_at"), "domain": value.get("domain"),
+			"pending_publish": bool(value.get("pending_publish"))}
 		for store, value in json.loads(doc.shopify_state or "{}").items()
 	}}
 
@@ -1231,9 +1232,12 @@ def active_shopify_links(doc):
 def shopify_push_label(doc):
 	if push_active(doc):
 		return doc.push_status
+	state = json.loads(doc.shopify_state or "{}")
+	if any(link.get("pending_publish") for link in state.values()):
+		return "发布失败"
 	if active_shopify_links(doc):
 		return "已推送"
-	if any(link.get("deleted_at") for link in json.loads(doc.shopify_state or "{}").values()):
+	if any(link.get("deleted_at") for link in state.values()):
 		return "Shopify 已删除"
 	if doc.push_status == "成功":
 		return "已推送"

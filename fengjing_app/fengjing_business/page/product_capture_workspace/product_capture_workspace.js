@@ -304,6 +304,29 @@ class ProductCaptureWorkspace {
 		});
 		this.root.on("click", "[data-push]", () => this.push());
 		this.root.on("click", "[data-verify-shopify]", () => this.verifyShopifyLinks());
+		this.root.on("click", "[data-download-product-images]", event => void this.downloadProductImages(event.currentTarget));
+		this.root.on("click", "[data-copy-image]", event => {
+			if (!this.data?.record.shopify_locked) return;
+			event.preventDefault();
+			void this.copyProductImage(event.currentTarget.querySelector("img"));
+		});
+		this.root.on("click", "[data-copy-text]", event => {
+			event.preventDefault();
+			void this.copyProductText(event.currentTarget);
+		});
+		this.root.on("click", "[data-copy-value-field]", event => {
+			const control = event.currentTarget.querySelector("[data-copy-text]:not([hidden])");
+			if (!control || control.contains(event.target)) return;
+			event.preventDefault();
+			void this.copyProductText(control);
+		});
+		this.root.on("click", "[data-copy-shopify-link]", event => void this.copyShopifyStorefrontLink(event.currentTarget));
+		this.root.on("keydown", "[data-copy-text], [data-copy-shopify-link]", event => {
+			if (event.key !== " " && event.key !== "Enter") return;
+			event.preventDefault();
+			event.currentTarget.click();
+		});
+		this.root.on("click", "[data-retry-shopify-publication]", event => this.retryShopifyPublication(event.currentTarget));
 		this.root.on("click", "[data-delete-product]", () => this.deleteProduct());
 		this.root.on("submit", "form[data-editor]", (event) => {
 			event.preventDefault();
@@ -1132,7 +1155,95 @@ class ProductCaptureWorkspace {
 			<strong data-shopify-lock></strong>
 			<span data-shopify-link></span>
 			<button type="button" class="btn btn-default btn-sm" data-verify-shopify>核验 Shopify 状态</button>
+			<button type="button" class="btn btn-default btn-sm" data-download-product-images disabled>下载全部图片</button>
+			<button type="button" class="btn btn-default btn-sm" data-retry-shopify-publication hidden>重试 Shopify 发布</button>
 		</div>`;
+	}
+
+	copyTextLabel(label, field) {
+		return `<span data-copy-caption>${label}</span><span role="button" tabindex="0" data-copy-text="${field}"
+			aria-label="复制${label}" title="点击复制${label}和 Shopify 前台链接" hidden>${label}</span>`;
+	}
+
+	copyProductText(control) {
+		if (control.hidden) return;
+		const value = control.closest("form").elements.namedItem(control.dataset.copyText)?.value;
+		if (!value?.trim()) return frappe.show_alert({ message: "这个字段没有内容。", indicator: "orange" });
+		const store = this.root.find("[data-copy-shopify-link]").attr("data-copy-shopify-link");
+		return store ? this.copyWithShopifyStorefront(control, store, value) : this.copyProductValue(value, control.textContent);
+	}
+
+	async copyProductValue(value, label) {
+		try {
+			await navigator.clipboard.writeText(value);
+			frappe.show_alert({ message: `已复制${label}`, indicator: "green" });
+		} catch {
+			frappe.show_alert({ message: "复制失败，请检查浏览器剪贴板权限。", indicator: "orange" });
+		}
+	}
+
+	copyShopifyStorefrontLink(control) {
+		return this.copyWithShopifyStorefront(control, control.dataset.copyShopifyLink);
+	}
+
+	async copyWithShopifyStorefront(control, store, value = null) {
+		const record = this.data?.record;
+		if (!store || !record || control.hidden || control.hasAttribute("aria-busy")) return;
+		control.setAttribute("aria-busy", "true");
+		let lookupError;
+		try {
+			if (!navigator.clipboard?.write || !window.ClipboardItem) throw new Error("当前浏览器无法访问剪贴板。");
+			const lookup = frappe.xcall(this.shopifyApi + "get_shopify_storefront_url", { name: record.name, store }, "GET")
+				.catch(error => ({ error: error?.message }));
+			const content = lookup.then(result => {
+				const url = result?.url;
+				if (!url) {
+					lookupError = result?.error || "无法读取 Shopify 商品前台链接。";
+					if (value === null) throw new Error(lookupError);
+				}
+				const text = value === null ? url : url ? `${value.trimEnd()}\n${url}` : value;
+				return new Blob([text], { type: "text/plain" });
+			});
+			await Promise.all([content, navigator.clipboard.write([new ClipboardItem({ "text/plain": content })])]);
+			const label = value === null ? "Shopify 商品前台链接" : control.textContent;
+			frappe.show_alert({
+				message: lookupError ? `已复制${label}。 ${lookupError}` : `已复制${label}${value === null ? "" : "和 Shopify 前台链接"}`,
+				indicator: lookupError ? "orange" : "green",
+			});
+		} catch (error) {
+			frappe.show_alert({ message: error.name === "NotAllowedError" ? "复制失败，请检查浏览器剪贴板权限。" :
+				error.message || "复制失败，请重试。", indicator: "orange" });
+		} finally {
+			control.removeAttribute("aria-busy");
+		}
+	}
+
+	async copyProductImage(image) {
+		try {
+			if (!navigator.clipboard?.write || !window.ClipboardItem) throw new Error("当前浏览器无法写入图片剪贴板。");
+			const png = this.clipboardPng(image);
+			await Promise.all([png, navigator.clipboard.write([new ClipboardItem({ "image/png": png })])]);
+			frappe.show_alert({ message: "已复制图片", indicator: "green" });
+		} catch (error) {
+			const message = error.name === "NotAllowedError" ? "复制失败，请检查浏览器剪贴板权限。" :
+				error.message || "复制图片失败，请重试。";
+			frappe.show_alert({ message, indicator: "orange" });
+		}
+	}
+
+	async clipboardPng(image) {
+		let source = image;
+		if (!image.complete || !image.naturalWidth) {
+			source = new Image();
+			source.src = image.currentSrc || image.src;
+			await source.decode();
+		}
+		const canvas = document.createElement("canvas");
+		canvas.width = source.naturalWidth;
+		canvas.height = source.naturalHeight;
+		canvas.getContext("2d").drawImage(source, 0, 0);
+		return new Promise((resolve, reject) => canvas.toBlob(file => file
+			? resolve(file) : reject(new Error("图片无法复制。")), "image/png"));
 	}
 
 	originalLinkButton(value) {
@@ -1158,17 +1269,17 @@ class ProductCaptureWorkspace {
 			<div class="pcap-body">
 				<section><h4>采集图片 <small>${images.length} 张</small></h4>
 					<div class="pcap-images">${images.map((image, index) => `
-						<figure><a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer">
+							<figure><a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" data-copy-image>
 								<img src="${this.esc(image.file_url)}" alt="采集图片 ${index + 1}" loading="lazy" data-preview></a>
 							<figcaption data-dimensions></figcaption>
-							<label><input type="checkbox" data-image value="${this.esc(image.name)}" ${index < 20 ? "checked" : ""}> 推送</label></figure>
+							<label data-copy-caption><input type="checkbox" data-image value="${this.esc(image.name)}" ${index < 20 ? "checked" : ""}> 推送</label></figure>
 					`).join("") || '<div class="pcap-empty">这款商品暂无已上传图片。</div>'}</div>
 				</section>
 				<form data-editor>
 					<fieldset>
 					<h4>Shopify 商品资料</h4>
-					<label>发布标题<input class="form-control" name="title" data-publish required maxlength="140" value="${this.esc(record.publish_title)}"></label>
-					<label>发布描述<textarea class="form-control" name="description" data-publish rows="5">${this.esc(record.publish_description)}</textarea></label>
+					<label data-copy-value-field>${this.copyTextLabel("发布标题", "title")}<input class="form-control" name="title" data-publish required maxlength="140" value="${this.esc(record.publish_title)}"></label>
+					<label data-copy-value-field>${this.copyTextLabel("发布描述", "description")}<textarea class="form-control" name="description" data-publish rows="5">${this.esc(record.publish_description)}</textarea></label>
 					<div class="pcap-fields">
 						<label>SKU<input class="form-control" name="sku" data-publish maxlength="140" value="${this.esc(record.publish_sku)}"></label>
 						<label>售价（店铺币种）<input class="form-control" name="price" type="number" data-publish min="0" step="0.0001" value="${this.esc(record.publish_price)}"></label>
@@ -1376,23 +1487,7 @@ class ProductCaptureWorkspace {
 			for (const draft of drafts) {
 				if (!draft.record?.b2b_upload) await this.saveWorkbenchDraft(draft);
 			}
-			const response = await fetch("/api/method/" + this.api.replace(/fengjing_product_capture\.$/, "image_archive.")
-				+ "download_draft_images", {
-				method: "POST",
-				headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": frappe.csrf_token },
-				body: JSON.stringify({ names: drafts.map(draft => draft.record.name) }),
-			});
-			if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/zip")) {
-				const data = await response.json().catch(() => ({}));
-				const messages = JSON.parse(data._server_messages || "[]").map(message => JSON.parse(message).message);
-				throw new Error(messages.join("\n") || "图片打包失败，请重试。");
-			}
-			const url = URL.createObjectURL(await response.blob());
-			const link = Object.assign(document.createElement("a"), { href: url, download: "商品图片.zip" });
-			document.body.append(link);
-			link.click();
-			link.remove();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
+			await this.downloadImageArchive("download_draft_images", { names: drafts.map(draft => draft.record.name) });
 		} catch (error) {
 			frappe.msgprint(error.message || "图片下载失败，请重试。");
 		} finally {
@@ -1400,6 +1495,63 @@ class ProductCaptureWorkspace {
 			button.textContent = "下载图片";
 			this.updateButtons();
 		}
+	}
+
+	async downloadProductImages(button) {
+		const current = this.data;
+		if (button.disabled || this.working || !current?.record.name) return;
+		this.working = true;
+		this.updateButtons();
+		button.textContent = "正在打包…";
+		try {
+			const detail = this.root.find("[data-detail]")[0];
+			const groups = current.record.platform === "manual"
+				? Object.fromEntries([...detail.querySelectorAll("[data-image-group]")]
+					.map(({ dataset: { imageGroup } }) => [imageGroup, this.imageGroups[imageGroup] || []]))
+				: { captured: current.images || [] };
+			const body = new FormData();
+			const uploads = new Map();
+			const selection = Object.fromEntries(Object.entries(groups).map(([group, images]) => [
+				group, images.map(image => {
+					const source = aiImageSource(image);
+					if (typeof source === "string") return source;
+					if (!(source instanceof Blob)) throw new Error("有图片无法读取，请重新打开商品后下载。");
+					if (!uploads.has(source)) {
+						uploads.set(source, uploads.size);
+						body.append("images", source);
+					}
+					return uploads.get(source);
+				}),
+			]));
+			body.set("name", current.record.name);
+			body.set("groups", JSON.stringify(selection));
+			await this.downloadImageArchive("download_product_images", body);
+		} catch (error) {
+			frappe.msgprint(error.message || "图片下载失败，请重试。");
+		} finally {
+			this.working = false;
+			button.textContent = "下载全部图片";
+			this.updateButtons();
+		}
+	}
+
+	async downloadImageArchive(method, payload) {
+		const headers = { "X-Frappe-CSRF-Token": frappe.csrf_token };
+		const multipart = payload instanceof FormData;
+		if (!multipart) headers["Content-Type"] = "application/json";
+		const response = await fetch("/api/method/" + this.api.replace(/fengjing_product_capture\.$/, "image_archive.")
+			+ method, { method: "POST", headers, body: multipart ? payload : JSON.stringify(payload) });
+		if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/zip")) {
+			const data = await response.json().catch(() => ({}));
+			const messages = JSON.parse(data._server_messages || "[]").map(message => JSON.parse(message).message);
+			throw new Error(messages.join("\n") || "图片打包失败，请重试。");
+		}
+		const url = URL.createObjectURL(await response.blob());
+		const link = Object.assign(document.createElement("a"), { href: url, download: "商品图片.zip" });
+		document.body.append(link);
+		link.click();
+		link.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
 
 	async autosaveDraft(draft) {
@@ -1601,10 +1753,11 @@ class ProductCaptureWorkspace {
 						<section class="pcap-product-info" aria-label="商品信息">
 							<div class="pcap-column-header">
 								<h4><a href="#" class="pcap-property-title" data-preview-prompts aria-label="商品属性，预览提示词">商品属性</a></h4>
+								${id ? "" : '<span role="button" tabindex="0" data-copy-shopify-link aria-label="复制 Shopify 商品前台链接" title="点击复制 Shopify 商品前台链接" hidden>Shopify 链接</span>'}
 							</div>
 							${imageSection("main", "主图")}
 							<div class="pcap-product-fields">
-								<label class="pcap-title-en">英文标题<input class="form-control" name="title" required maxlength="140" value="${this.esc(record.source_title)}"></label>
+								<label class="pcap-title-en" data-copy-value-field>${this.copyTextLabel("英文标题", "title")}<input class="form-control" name="title" required maxlength="140" value="${this.esc(record.source_title)}"></label>
 								<label class="pcap-title-zh">中文标题<input class="form-control" name="title_zh" maxlength="140" value="${this.esc(record.source_title_zh)}"></label>
 								<label class="pcap-collection-en"><span>英文产品系列 <small class="pcap-default-collection" title="推送时默认加入">${ALL_PRODUCTS_COLLECTION}</small></span>
 									<select data-collection class="form-control"></select>
@@ -1624,7 +1777,7 @@ class ProductCaptureWorkspace {
 									<input type="hidden" name="category_id" value="${this.esc(record.shopify_category_id)}">
 									${record.product_category && !record.shopify_category_id ? `<small data-old-category>原类目 ${this.esc(record.product_category)}，请选择对应的 Shopify 类目。</small>` : ""}
 								</div>
-								<label class="pcap-description-en">英文描述<textarea class="form-control" name="description_en" maxlength="50000" rows="3">${this.esc(record.description_en)}</textarea></label>
+								<label class="pcap-description-en" data-copy-value-field>${this.copyTextLabel("英文描述", "description_en")}<textarea class="form-control" name="description_en" maxlength="50000" rows="3">${this.esc(record.description_en)}</textarea></label>
 								<label class="pcap-description-zh">中文描述<textarea class="form-control" name="description_zh" maxlength="50000" rows="3">${this.esc(record.description_zh)}</textarea></label>
 								<label class="pcap-natural-language">自然语言<textarea class="form-control" name="natural_language" maxlength="50000" rows="3">${this.esc(record.natural_language)}</textarea></label>
 							</div>
@@ -1634,9 +1787,9 @@ class ProductCaptureWorkspace {
 						<section class="pcap-seo">
 							<div class="pcap-column-header"><h4><a class="pcap-property-title" href="#" role="button"
 								data-capture-review aria-label="搜索引擎列表，审查商品信息" title="审查商品信息">搜索引擎列表</a></h4></div>
-							<label>英文页面标题<input class="form-control" name="seo_title" maxlength="70" value="${this.esc(record.seo_title)}"></label>
+							<label data-copy-value-field>${this.copyTextLabel("英文页面标题", "seo_title")}<input class="form-control" name="seo_title" maxlength="70" value="${this.esc(record.seo_title)}"></label>
 							<label>中文页面标题<input class="form-control" name="seo_title_zh" maxlength="70" value="${this.esc(record.seo_title_zh)}"></label>
-							<label>英文元描述<textarea class="form-control" name="seo_description" maxlength="160" rows="3">${this.esc(record.seo_description)}</textarea></label>
+							<label data-copy-value-field>${this.copyTextLabel("英文元描述", "seo_description")}<textarea class="form-control" name="seo_description" maxlength="160" rows="3">${this.esc(record.seo_description)}</textarea></label>
 							<label>中文元描述<textarea class="form-control" name="seo_description_zh" maxlength="160" rows="3">${this.esc(record.seo_description_zh)}</textarea></label>
 							<label>URL 名称<input class="form-control" name="seo_handle" maxlength="140" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value="${this.esc(record.seo_handle)}"></label>
 						</section>
@@ -2428,7 +2581,7 @@ class ProductCaptureWorkspace {
 				title="${sku ? "拖入一张图片替换" : "拖动卡片排序，或拖入本地图片替换"}">
 				${editImage ? `<button type="button" class="pcap-edit-image" data-group="${group}" data-edit-image="${index}"
 					${sku ? "" : "data-sort-image-preview"} aria-label="编辑${label} ${index + 1}">${preview}</button>` :
-					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" draggable="false"
+					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" draggable="false" data-copy-image
 						${sku ? "" : "data-sort-image-preview"}>${preview}</a>`}
 				<figcaption data-dimensions></figcaption>
 				<div class="pcap-image-actions">
@@ -2820,18 +2973,42 @@ class ProductCaptureWorkspace {
 	renderStoreLink() {
 		const store = this.root.find("[data-store]").val();
 		const links = this.data?.shopify || {};
-		const active = Object.values(links).filter(link => link.product_id && !link.deleted_at);
-		const chosen = links[store];
-		const linked = chosen && !chosen.deleted_at ? chosen : active[0];
-		this.root.find("[data-shopify-link]").html(linked?.admin_url && /^https:\/\/[a-z0-9-]+\.myshopify\.com\//i.test(linked.admin_url)
-			? `<a href="${this.esc(linked.admin_url)}" target="_blank" rel="noopener noreferrer">打开 Shopify 商品 ↗</a>` : "");
+		const active = Object.entries(links).filter(([, link]) => link.product_id && !link.deleted_at);
+		const [linkedStore, linked] = active.find(([key]) => key === store) || active[0] || [];
+		const linkUrl = linked?.admin_url || "";
+		const validLink = /^https:\/\/[a-z0-9-]+\.myshopify\.com\//i.test(linkUrl);
+		this.root.find("[data-shopify-link]").prop("hidden", !validLink).html(validLink
+			? `<a href="${this.esc(linkUrl)}" target="_blank" rel="noopener noreferrer">打开 Shopify 商品 ↗</a>` : "");
+		this.root.find("[data-copy-shopify-link]").prop("hidden", !linkedStore).attr("data-copy-shopify-link", linkedStore || "");
 		const deleted = Object.values(links).some(link => link.deleted_at);
-		this.root.find("[data-shopify-connection]").prop("hidden", !active.length && !deleted);
+		const pending = Object.keys(links).find(id => links[id].pending_publish);
+		this.root.find("[data-shopify-connection]").prop("hidden", !this.data?.record.name);
 		this.root.find("[data-verify-shopify]").prop("hidden", !active.length);
-		this.root.find("[data-shopify-lock]").text(active.length
+		this.root.find("[data-retry-shopify-publication]").attr("data-retry-shopify-publication", pending || "")
+			.prop("hidden", !pending || this.data?.record.push_status !== "失败");
+		this.root.find("[data-shopify-lock]").prop("hidden", !pending && !active.length && !deleted)
+			.text(pending ? "待完成上架发布" : active.length
 			? this.data.verificationUnknown ? "已推送 · 状态待核实" : "已推送 · 只读"
 			: deleted ? "Shopify 已删除 · 可编辑" : "");
 		this.updateButtons();
+	}
+
+	retryShopifyPublication(button) {
+		const { record } = this.data;
+		const store = button.dataset.retryShopifyPublication;
+		if (this.working || this.dirty || record.push_status !== "失败" || !store) return;
+		frappe.confirm("继续将该商品上架并发布到原店铺的全部销售渠道？", async () => {
+			if (this.working || this.dirty || this.selected !== record.name) return;
+			this.working = true;
+			this.updateButtons();
+			try {
+				await frappe.xcall(this.shopifyApi + "retry_shopify_publication", { name: record.name, store });
+				await this.loadRecord(record.name, true);
+			} finally {
+				this.working = false;
+				this.updateButtons();
+			}
+		});
 	}
 
 	async verifyShopifyLinks() {
@@ -2863,6 +3040,10 @@ class ProductCaptureWorkspace {
 		const model = this.root.find("[data-ai-model]").val();
 		this.root.find(".pcap-header-actions").prop("inert", Boolean(this.selected));
 		detail.find("form > fieldset").prop("disabled", this.working || readonly);
+		const canCopy = Boolean(this.data?.record.shopify_locked);
+		detail.find("[data-copy-text]").prop("hidden", !canCopy);
+		detail.find("[data-copy-caption]").prop("hidden", canCopy);
+		detail.find("[data-copy-image]").attr("title", canCopy ? "点击复制图片" : null);
 		this.root.find("[data-store], [data-ai-model], [data-ai-prompt]").prop("disabled", this.working);
 		for (const draft of this.drafts.values()) {
 			const unavailable = this.working || this.groupAiRuns.has(draft.group) || draft.removing;
@@ -2874,6 +3055,9 @@ class ProductCaptureWorkspace {
 		detail.find("[data-add-sku]").prop("disabled", this.working || readonly);
 		this.root.find("[data-verify-shopify]").prop("disabled", this.working ||
 			["排队中", "推送中"].includes(this.data?.record.push_status));
+		detail.find("[data-download-product-images]").prop("disabled",
+			this.working || !detail.find(".pcap-images img[data-preview]").length);
+		this.root.find("[data-retry-shopify-publication]").prop("disabled", this.working || this.dirty);
 		detail.find("[data-push]").prop("disabled", this.working || readonly || !store);
 		detail.find("[data-delete-product]").prop({ disabled: this.working, hidden: !this.data?.record.can_delete });
 		const draft = this.drafts.get(this.activeDraft);
@@ -2978,7 +3162,7 @@ class ProductCaptureWorkspace {
 		if (this.working || !store || !forms.length || forms.some(form => !form.reportValidity())) return;
 		const needsLocation = forms.some(form => form.matches("[data-manual]"));
 		const confirm = (location = "", locationName = "") => {
-			const message = `保存这 ${forms.length} 个商品，并在所选 Shopify 店铺依次创建商品草稿？`;
+			const message = `保存这 ${forms.length} 个商品，并依次在所选 Shopify 店铺上架到全部销售渠道？`;
 			frappe.confirm(locationName ? `${message} 库存地点为 ${this.esc(locationName)}。` : message,
 				() => this.saveAndQueueProducts(forms, store, location));
 		};
@@ -3041,7 +3225,7 @@ class ProductCaptureWorkspace {
 			for (const [index, product] of saved.entries()) {
 				button.text(`正在提交推送 ${index + 1}/${saved.length}`);
 				try {
-					await this.queueProductPush(product, store, product.image_ids, location);
+					await this.queueProductPush(product, store, product.image_ids, location, true);
 					queued++;
 				} catch {
 					// Each saved product can be queued independently.
@@ -3134,9 +3318,10 @@ class ProductCaptureWorkspace {
 		}], ({ location }) => onChoice(location, locations.find(row => row.id === location)?.name), "选择库存地点", "继续");
 	}
 
-	queueProductPush(record, store, imageIds, location) {
+	queueProductPush(record, store, imageIds, location, publishAll = false) {
 		return frappe.xcall(this.pushApi, {
 			name: record.name, modified: record.modified, store, image_ids: JSON.stringify(imageIds), location,
+			publish_all: Number(publishAll),
 		});
 	}
 

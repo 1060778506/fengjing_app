@@ -217,7 +217,7 @@
 .pcap-row-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .pcap-row .pcap-push-label { flex: none; padding: 0 4px; border: 1px solid var(--capture-line); border-radius: 4px; }
 .pcap-row .pcap-push-label[data-push-label="已推送"] { color: var(--green-600, #147d50); }
-.pcap-row .pcap-push-label[data-push-label="推送失败"] { color: var(--red-600, #b42318); }
+.pcap-row .pcap-push-label:is([data-push-label="推送失败"], [data-push-label="发布失败"]) { color: var(--red-600, #b42318); }
 .pcap-push-label:empty { display: none; }
 .pcap-detail-head { padding: 15px 17px; border-bottom: 1px solid var(--capture-line); }
 .pcap-drafts .pcap-detail-head { padding: 8px 12px; }
@@ -237,6 +237,13 @@
 .pcap-body h4 { margin: 0 0 10px; font-size: 15px; }
 .pcap-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(97px, 100%), 1fr)); gap: 8px; margin-bottom: 10px; }
 .pcap-images figure { padding: 5px; margin: 0; border: 1px solid var(--capture-line); border-radius: 7px; }
+.pcap :is([data-copy-text], [data-copy-caption], [data-copy-shopify-link])[hidden] { display: none; }
+.pcap [data-copy-image][title] { cursor: copy; }
+.pcap [data-copy-text] { justify-self: start; cursor: copy; }
+.pcap [data-copy-text]:hover { color: var(--capture-accent); }
+.pcap [data-copy-value-field]:has([data-copy-text]:not([hidden])) { cursor: copy; }
+.pcap [data-copy-value-field]:has([data-copy-text]:not([hidden])) .form-control { pointer-events: none; }
+.pcap :is([data-copy-image], [data-copy-text], [data-copy-shopify-link]):focus-visible { outline: 2px solid var(--capture-accent); outline-offset: 2px; }
 .pcap-images img { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--capture-panel); }
 .pcap-images figcaption { min-height: 1.4em; margin-top: 4px; color: var(--capture-muted); text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pcap-video-preview { position: relative; aspect-ratio: 1; overflow: hidden; border-radius: 4px; background: #151515; }
@@ -374,6 +381,8 @@
 	.pcap-editor-columns { grid-template-columns: minmax(0, 1fr); }
 }
 .pcap-column-header { display: flex; align-items: center; justify-content: space-between; min-height: 30px; gap: 8px; }
+.pcap-column-header [data-copy-shopify-link] { margin-inline-end: auto; font-size: 12px; white-space: nowrap; cursor: copy; }
+.pcap-column-header [data-copy-shopify-link]:hover { color: var(--capture-accent); }
 .pcap-property-title { appearance: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: none; }
 .pcap a.pcap-property-title:is(:link, :visited, :hover, :active, :focus) { color: inherit; text-decoration: none; }
 .pcap-review-dialog {

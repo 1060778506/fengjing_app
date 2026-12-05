@@ -464,7 +464,7 @@ class OzonProductCaptureWorkspace {
 			}));
 			Object.assign(current.images, galleries);
 			if (Object.keys(galleries).length) this.renderSkuEditor(this.root.find("[data-sku-scroll]").first().scrollLeft());
-			editor.updateResults(current.redraw_results, galleries);
+			editor.updateResults(current.redraw_results);
 		} catch {
 			if (this.pictureEditor === editor) this.editorResultsNeedReload = true;
 		} finally {
@@ -1386,25 +1386,22 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=30");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=32");
 			if (this.working || this.data !== current || !button.isConnected) return;
+			const active = current.images[group]?.find(file => file.slot === slot);
+			if (!active) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();
 			for (const [index, sku] of current.skus.entries()) {
-				const suffix = sku.group.slice(4);
 				const title = sku.name || `SKU ${index + 1}`;
 				skuLabels.set(sku.group, title);
 				labels.set(sku.group, `${title} · 原图`);
-				labels.set(`sku_main_${suffix}`, `${title} · 主图`);
-				labels.set(`sku_detail_${suffix}`, `${title} · 详情图`);
 			}
 			const images = [...labels].flatMap(([group, label]) => (current.images[group] || []).map(file => ({ ...file, group, label })));
-			const active = images.find(file => file.group === group && file.slot === slot);
-			if (!active) return;
 			const details = file => ({ name: current.record.name, modified: current.record.modified,
 				group: file.group, slot: file.slot, source: file.name });
 			this.pictureEditor = openOzonImageEditor({
-				root: this.root[0], image: active, images, skuLabels,
+				root: this.root[0], image: { ...active, group }, images, skuLabels, galleries: current.images,
 				selectionKey: `fengjing-ozon-redraw:${frappe.session.user}:${current.record.name}`,
 				detailImages: current.images.detail || [],
 				results: current.redraw_results || [],
