@@ -2051,7 +2051,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=36"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=37"), this.optionsRequest,
 			]);
 			if (this.working) return;
 			const products = this.photoProducts(group);
@@ -2123,10 +2123,11 @@ class ProductCaptureWorkspace {
 					this.drafts.get(preferred.id)?.editor
 						.find(`[data-group="${preferred.group}"][data-edit-image="${preferred.index}"]`)[0]?.focus({ preventScroll: true });
 				},
-				onClose: () => {
+				onClose: ({ saved }) => {
 					this.imageEditors.delete(task.id);
 					if (this.activeImageTask === task) this.activeImageTask = null;
 					this.updateImageTaskNavigation();
+					if (saved) frappe.show_alert({ message: "已将重绘图片保存到商品草稿。", indicator: "green" });
 				},
 			});
 			this.imageEditors.set(task.id, task);

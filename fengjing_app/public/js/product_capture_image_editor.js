@@ -513,25 +513,19 @@ export function openProductImageEditor({
 		updateControls();
 		try {
 			const changes = [...aiSelections.keys()].map(entry => ({ entry, task: jobsByEntry.get(entry).name }));
-			const saved = await saveRedraws(changes);
-			for (const [index, { entry }] of changes.entries()) {
-				const image = saved[index];
-				entry.image = image;
-				thumbs.get(entry).image.src = image.file_url;
-				aiSelections.get(entry).querySelector("[data-redraw-source]").src = image.file_url;
-				clearRedrawResult(entry);
-				if (entry === active) area = undefined;
-			}
+			await saveRedraws(changes);
 			await forgetResults(changes.map(({ entry }) => entry));
 			awaitingRedrawSave = false;
-			hideHoverImage();
 			releaseRedraw();
-			redrawStatus.textContent = "已将重绘图片保存到商品草稿。";
 		} catch (error) {
 			redrawStatus.textContent = error.message || "重绘结果保存失败，请重试。";
 		} finally {
 			savingRedraws = false;
-			updateControls();
+			if (awaitingRedrawSave) updateControls();
+			else {
+				dispose({ saved: true });
+				focusBack();
+			}
 		}
 	}
 
@@ -969,7 +963,7 @@ export function openProductImageEditor({
 		focusBack();
 	}
 
-	function dispose() {
+	function dispose({ saved = false } = {}) {
 		if (busy || savingRedraws || awaitingRedrawSave) return;
 		if (dialog.open) dialog.close();
 		hideHoverImage();
@@ -980,7 +974,7 @@ export function openProductImageEditor({
 		for (const entry of redrawResults.keys()) clearRedrawResult(entry);
 		URL.revokeObjectURL(originalUrl || "");
 		dialog.remove();
-		onClose();
+		onClose({ saved });
 	}
 	const isNewProductDrop = event => {
 		if (!awaitingRedrawSave || event.target !== dialog) return false;

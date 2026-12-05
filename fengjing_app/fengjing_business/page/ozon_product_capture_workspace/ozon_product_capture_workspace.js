@@ -42,7 +42,6 @@ class OzonProductCaptureWorkspace {
 			this.imageHoverPreview = mountOzonImageHoverPreview(this.root[0], {
 				selector: "[data-detail] img[data-ozon-hover]",
 				canPreview: () => !this.root.find(".ozon-capture-dialog[open], .ozon-picture-editor[open]").length,
-				keepOnLeave: image => Boolean(image.closest(`${OZON_SOURCE_GALLERY_SELECTOR}, ${OZON_SKU_PREVIEW_SELECTOR}`)),
 				getPlacement(image) {
 					const bounds = image.getBoundingClientRect();
 					const y = bounds.top + bounds.height / 2;
