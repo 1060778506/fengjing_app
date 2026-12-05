@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -196,17 +197,34 @@ def queue_ozon_redraw(name, preset, jobs, model=None, shop=None, prompt=None, wi
 			_redraw_sources(doc, preset, group, slot, source)
 			if count != 1:
 				frappe.throw("每张原图只保留一次。")
-			operations.append({"group": group, "slot": slot, "source": source, "keep_original": True})
+			operations.append({"group": group, "slot": slot, "source": source, "keep_original": True, "result_id": uuid4().hex})
 			continue
 		sources = _redraw_sources(doc, preset, group, slot, source, job.get("references"))
 		instructions = _redraw_prompt(job.get("prompt", options["prompt"]))
 		prompt_name = str(job.get("prompt_name") or "").strip()[:160]
 		for _ in range(count):
-			operations.append({**sources, "prompt": instructions, "prompt_name": prompt_name})
-	task = create_task(doc, "redraw", "AI 绘图已加入队列。", total=len(operations), preset_name=preset["preset_name"])
+			operations.append({**sources, "prompt": instructions, "prompt_name": prompt_name, "result_id": uuid4().hex})
+	return {"task": _queue_redraw_operations(doc, preset, options, operations)}
+
+
+def _queue_redraw_operations(doc, preset, options, operations):
+	retry_data = {"preset": preset["id"], "options": {key: value for key, value in options.items() if key != "row"},
+		"operations": operations}
+	task = create_task(doc, "redraw", "AI 绘图已加入队列。", total=len(operations), preset_name=preset["preset_name"],
+		retry_data=retry_data)
 	timeout = REDRAW_TIMEOUT * ceil(len(operations) / REDRAW_PARALLEL) + 60
-	enqueue_task(task, run_ozon_capture_redraw_task, timeout, name=name, preset=preset, options=options, operations=operations)
-	return {"task": task}
+	enqueue_task(task, run_ozon_capture_redraw_task, timeout, name=doc.name, preset=preset, options=options, operations=operations)
+	return task
+
+
+def retry_redraw_operations(doc, retry_data, completed):
+	completed = set(completed) | set(frappe.parse_json(doc.workbench_edits or "{}").get("redraw_results", {}))
+	operations = [op for op in retry_data["operations"] if op["result_id"] not in completed]
+	if not operations:
+		return None
+	preset = _redraw_preset(retry_data["preset"])
+	options = _redraw_options(**retry_data["options"]) if any(not op.get("keep_original") for op in operations) else {}
+	return _queue_redraw_operations(doc, preset, options, operations)
 
 
 def run_ozon_capture_redraw_task(task, name, preset, options, operations):
@@ -215,15 +233,16 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations):
 	site, sites_path, user = frappe.local.site, frappe.local.sites_path, frappe.session.user
 
 	def process(operation):
+		operation = dict(operation)
+		image_task = operation.pop("result_id", None) or uuid4().hex
 		try:
 			frappe.init(site=site, sites_path=sites_path)
 			frappe.connect()
 			frappe.set_user(user)
 			if operation.get("keep_original"):
-				save_ozon_task_original(name, preset, operation["group"], operation["slot"], operation["source"])
+				save_ozon_task_original(name, preset, operation["group"], operation["slot"], operation["source"], result_id=image_task)
 				frappe.db.commit()
 				return {"status": "ready"}
-			image_task = uuid4().hex
 			return run_ozon_redraw(task=image_task, name=name, preset=preset, managed=True, **{**options, **operation})
 		except (frappe.ValidationError, frappe.PermissionError) as error:
 			frappe.db.rollback()
@@ -237,19 +256,24 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations):
 
 	total = len(operations)
 	succeeded = failed = kept = 0
+	completed = []
 	error = warning = ""
 	with ThreadPoolExecutor(max_workers=REDRAW_PARALLEL) as pool:
 		futures = {pool.submit(process, operation): operation for operation in operations}
 		for future in as_completed(futures):
 			result = future.result()
+			operation = futures[future]
 			if result["status"] == "ready":
 				succeeded += 1
-				kept += bool(futures[future].get("keep_original"))
+				kept += bool(operation.get("keep_original"))
+				if operation.get("result_id"):
+					completed.append(operation["result_id"])
 			else:
 				failed += 1
 				error = error or result.get("error") or "图片处理失败。"
 			warning = warning or result.get("warning") or ""
-			update_task(task, succeeded=succeeded, failed_count=failed, message=f"已处理 {succeeded + failed}/{total} 张。")
+			update_task(task, succeeded=succeeded, failed_count=failed, completed_operations=json.dumps(completed),
+				message=f"已处理 {succeeded + failed}/{total} 张。")
 	message = f"重绘 {succeeded - kept} 张，保留原图 {kept} 张。"
 	if failed:
 		message += f"失败 {failed} 张。{error}"

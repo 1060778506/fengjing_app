@@ -387,12 +387,16 @@ class ProductCaptureWorkspace {
 
 	skuAiInputs(editor) {
 		const groups = this.imagesFor(editor);
-		return editor.find("[data-sku-row]").get().map(row => ({
-			row,
-			sku: row.querySelector("code").textContent,
-			image: groups[`sku_${row.dataset.skuRow}`]?.[0],
-			natural_language: row.querySelector('[data-sku-field="natural_language"]').value.trim(),
-		}));
+		return editor.find("[data-sku-row]").get().map(row => {
+			const image = groups[`sku_${row.dataset.skuRow}`]?.[0];
+			const original = image?.redraw_original_name || image?.original_name;
+			return {
+				row,
+				sku: row.querySelector("code").textContent,
+				image: original ? { name: original } : image,
+				natural_language: row.querySelector('[data-sku-field="natural_language"]').value.trim(),
+			};
+		});
 	}
 
 	hasAiData(editor) {
@@ -584,11 +588,14 @@ class ProductCaptureWorkspace {
 						}
 					}
 					if (!form.isConnected) throw new Error("商品已关闭，请重新打开后再试。");
-					this.applyAiResult(editor, result, product, store, category);
+					const dimensions = this.applyAiResult(editor, result, product, store, category);
 					if (draft) await this.saveWorkbenchDraft(draft);
 					const saved = draft ? "已写入草稿" : "待保存";
 					run.status = category ? `AI 已填写，${saved}。` :
 						`AI 已填写，类目待确认，${saved}。`;
+					if (product.skus.length) run.status += dimensions
+						? `本次识别到 ${dimensions} 项 SKU 尺寸或重量。`
+						: "本次没有可填写的 SKU 尺寸或重量。";
 					status.text(run.status);
 					succeeded++;
 				} catch (error) {
@@ -661,6 +668,10 @@ class ProductCaptureWorkspace {
 		const assign = (field, value) => {
 			if (typeof value === "string" && value.trim()) field.value = value.trim().slice(0, field.maxLength);
 		};
+		const measurement = raw => {
+			const value = typeof raw === "string" && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw.trim()) ? Number(raw) : raw;
+			return typeof value === "number" && Number.isFinite(value) && value > 0 && value < 1e12 ? value : null;
+		};
 		assign(fields.title, result.title_en);
 		assign(fields.title_zh, result.title_zh);
 		assign(fields.description_en, result.description_en);
@@ -697,20 +708,26 @@ class ProductCaptureWorkspace {
 		for (const row of Array.isArray(result.skus) ? result.skus : []) {
 			if (row && requestedSkus.has(row.sku) && !skuResults.has(row.sku)) skuResults.set(row.sku, row);
 		}
+		let dimensions = 0;
 		editor.find("[data-sku-row]").each((_, card) => {
 			const row = skuResults.get(card.querySelector("code").textContent);
 			if (!row) return;
 			assign(card.querySelector('[data-sku-field="name"]'), row.sku_name_en);
 			assign(card.querySelector('[data-sku-field="name_zh"]'), row.sku_name_zh);
+			const evidence = Array.isArray(row.dimension_evidence) ? row.dimension_evidence : [];
 			for (const [field, key] of [["length", "length_cm"], ["width", "width_cm"], ["height", "height_cm"], ["weight", "weight_kg"]]) {
-				const value = row[key];
-				if (typeof value === "number" && Number.isFinite(value) && value > 0 && value < 1e12) {
+				const matching = new Set(evidence.filter(item => item?.field === key && typeof item.marking === "string" && item.marking.trim())
+					.map(item => measurement(item.value)).filter(value => value !== null));
+				const value = measurement(row[key]) ?? (matching.size === 1 ? [...matching][0] : null);
+				if (value !== null) {
 					card.querySelector(`[data-sku-field="${field}"]`).value = value;
+					dimensions++;
 				}
 			}
 			card.removeAttribute("data-initial-sku");
 		});
 		this.markDirty(editor);
+		return dimensions;
 	}
 
 	async aiCollections(store) {
@@ -746,6 +763,7 @@ class ProductCaptureWorkspace {
 			skus: [{
 				sku: "", sku_name_en: null, sku_name_zh: null,
 				length_cm: null, width_cm: null, height_cm: null, weight_kg: null,
+				dimension_evidence: [],
 			}],
 		};
 		return [
@@ -773,6 +791,9 @@ class ProductCaptureWorkspace {
 				"- 仅返回一个 JSON 对象，使用下列字段。输出时省略代码围栏。",
 				"- skus 与输入逐条对应，原样返回 SKU 编号。根据该 SKU 自己的 natural_language 或 image_url 生成中英文名称。有描述也有图片时，以用户明确填写的描述为准。",
 				"- 只有文字的 SKU 也要生成名称。只填写在该 SKU 描述或图片中明确给出的规格，缺失的规格写 null。输入无 SKU 时，skus 返回空数组。",
+				"- 分别核对每个 SKU 的长、宽、高、净重。有哪一项能确认就填哪一项，其余逐项填 null。根据标注线的两端判断是否表示商品该方向的整体外缘；只要是明确的整体尺寸，即使标注‘约’，也填写图示数值并换算单位。齿距、零件尺寸和包装尺寸不写入商品整体尺寸，也不要按像素比例或其他 SKU 推算。",
+				"- 先读出 SKU 图中的数字与标注线，再判断长度、宽度、高度或净重。横跨实际出售商品左右最外缘的标线可对应 width_cm，即使图上只标了数字、商品是单独出售的工具头或长高没有标注。遇到同方向的内外两条线，取能确认对应最外缘的那条。",
+				"- 在每个 SKU 的 dimension_evidence 中也返回能确认对应整体尺寸或净重的标注。每项用 {\"field\":\"width_cm\",\"marking\":\"图片中的原始标注文字\",\"value\":null} 这样的结构。field 只用 length_cm、width_cm、height_cm 或 weight_kg，value 填换算后的数字。看不清、只有局部尺寸或方向不明时不添加该标注。",
 				"",
 				"```json",
 				JSON.stringify(result, null, 2),
@@ -923,7 +944,7 @@ class ProductCaptureWorkspace {
 
 			this.aiModels = message.models.filter(row => row.provider === "Teamorouter");
 			const modelSelect = this.root.find("[data-ai-model]")[0];
-			const configuredModel = String(this.workbenchSettings.ai_model || "gemini-4").trim().toLowerCase().replaceAll(" ", "-");
+			const configuredModel = String(this.workbenchSettings.ai_model || "gpt-6.2-sol").trim().toLowerCase().replaceAll(" ", "-");
 			const available = this.aiModels.map(row => ({ id: row.id, name: row.model.toLowerCase().replaceAll(" ", "-") }));
 			const defaultModel = available.find(row => row.name === configuredModel) ||
 				available.find(row => row.name.startsWith(configuredModel + "-") || row.name.startsWith(configuredModel + "."));
@@ -1986,6 +2007,7 @@ class ProductCaptureWorkspace {
 		const draft = [...this.drafts.values()].find(draft => draft.group === task.group);
 		if (draft && task.group !== this.activeDraftGroup) this.showDrafts(draft.editor);
 		task.editor.show(preferred);
+		this.updateImageTaskNavigation();
 	}
 
 	openImageGroupTask(group) {
@@ -2013,7 +2035,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=30"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=34"), this.optionsRequest,
 			]);
 			if (this.working) return;
 			const products = this.photoProducts(group);
@@ -2072,14 +2094,7 @@ class ProductCaptureWorkspace {
 				queueRedraw: entries => this.queueImageRedraw(task, entries, store),
 				waitRedraw: (job, onState) => this.waitForImageRedraw(task.batch, job, onState),
 				forgetRedraw: names => frappe.xcall(this.workbenchRedrawApi + "clear_workbench_redraw", { tasks: JSON.stringify(names) }),
-				saveRedraws: changes => this.saveDraftImageChanges(changes.map(({ entry, file }) => ({
-					entry,
-					image: { file,
-						copied_from: entry.image.copied_from,
-						redraw_original_name: entry.image.redraw_original_name || entry.image.original_name || entry.image.name,
-						redrawOriginalFile: entry.image.redrawOriginalFile || entry.image.originalFile || entry.image.file,
-					},
-				})), canEdit),
+				saveRedraws: changes => this.applyImageRedraws(task.batch, changes, canEdit),
 				reserveRedraw: entries => {
 					if (!entries.every(canEdit)) return false;
 					task.reserved = new Set(entries);
@@ -2204,6 +2219,39 @@ class ProductCaptureWorkspace {
 			await new Promise(resolve => setTimeout(resolve, 2500));
 		}
 		throw new Error("后台仍在处理，可稍后继续查看。");
+	}
+
+	async applyImageRedraws(batch, changes, canEdit) {
+		const drafts = [...new Set(changes.map(({ entry }) => this.drafts.get(entry.id)))];
+		if (drafts.some(draft => !draft?.record)) throw new Error("商品草稿已移除。");
+		const save = Promise.all(drafts.map(draft => draft.pendingSave)).then(async () => {
+			if (!changes.every(({ entry }) => canEdit(entry))) throw new Error("图片正在其他任务中处理或已更新。");
+			const revisions = Object.fromEntries(drafts.map(draft => [draft.record.name, draft.record.modified]));
+			const result = await frappe.xcall(this.workbenchRedrawApi + "apply_workbench_redraw", {
+				batch, tasks: JSON.stringify(changes.map(({ task }) => task)), revisions: JSON.stringify(revisions),
+			});
+			const galleries = new Map();
+			for (const [index, { entry }] of changes.entries()) {
+				const draft = this.drafts.get(entry.id);
+				draft.images[entry.group][entry.index] = result.images[index];
+				if (entry.image.file_url?.startsWith("blob:")) URL.revokeObjectURL(entry.image.file_url);
+				if (!galleries.has(draft)) galleries.set(draft, new Set());
+				galleries.get(draft).add(entry.group);
+			}
+			for (const [draft, groups] of galleries) {
+				draft.record.modified = result.revisions[draft.record.name];
+				for (const group of groups) this.renderImages(group, draft.editor);
+			}
+			return result.images;
+		});
+		for (const draft of drafts) draft.pendingSave = save;
+		try {
+			return await save;
+		} finally {
+			for (const draft of drafts) {
+				if (draft.pendingSave === save) draft.pendingSave = null;
+			}
+		}
 	}
 
 	async cropDraftStorage(method, value) {

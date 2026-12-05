@@ -7,18 +7,21 @@ from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import cint, get_datetime, nowdate
+from frappe.utils import cint, get_datetime, get_url, nowdate
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
 from ...capture_search import json_object, search_pattern, search_text, variant_search_values
-from ...capture_videos import VIDEO_FIELD, save_capture_video, stored_capture_video_groups, video_upload_progress
+from ...capture_videos import (
+	VIDEO_FIELD, _stored_video_files, save_capture_video, store_video_upload, stored_capture_video_groups,
+	video_upload_limit, video_upload_progress,
+)
 from ..fengjing_product_capture_settings.fengjing_product_capture_settings import OZON, get_drawing_presets
 from .ozon_template import (
 	OFFER_LABELS, combine_ozon_rich_content, export_ozon_template, read_ozon_template, update_ozon_old_price,
 	with_ozon_field_defaults,
 )
-from .ozon_template_images import ozon_export_image_urls, ozon_sku_template_images
+from .ozon_template_images import ozon_additional_image_links, ozon_export_image_urls, ozon_sku_template_images
 
 
 DOCTYPE = "Ozon Product Capture"
@@ -30,6 +33,7 @@ CAPTURE_JSON_LIMIT = 5 * 1024 * 1024
 MAX_SKUS = 100
 PRODUCT_GALLERIES = ("main", "detail", "review")
 PASTED_IMAGE_LIMIT = 50 * 1024 * 1024
+SKU_VIDEO_LIMIT = 89_000_000
 # Keep pasted slots stable even if the browser plugin is still uploading its original images.
 FIRST_PASTED_IMAGE_SLOT = 1_000_000
 IMAGE_SUFFIXES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
@@ -290,9 +294,77 @@ def upload_ozon_capture_image(name, group, index):
 
 
 @frappe.whitelist(methods=["POST"])
-def upload_ozon_capture_video(name, group, index):
+def upload_ozon_capture_video(name, group, index=None, template_key=None, modified=None, remove=0):
 	doc = _capture(name, "write", for_update=True)
+	if template_key is not None:
+		# Use the same disk-backed upload route for plugin and SKU videos.
+		_check_modified(doc, modified)
+		return _save_sku_video(doc, group, template_key, cint(remove))
 	return save_capture_video(doc, frappe.parse_json(doc.raw_json), group, index)
+
+
+def _sku_video_context(doc, group, template_key):
+	raw = frappe.parse_json(doc.raw_json)
+	sku_groups = {_sku_group(doc.name, index) for index in range(len(raw.get("skus", [])))}
+	if group not in sku_groups:
+		frappe.throw("SKU 已变更，请刷新后再试。")
+	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	fields = with_ozon_field_defaults((edits.get("template") or {}).get("fields", []))
+	if not any(field["key"] == template_key and field.get("video_kind") == "video" for field in fields):
+		frappe.throw("视频链接字段已变更，请刷新后再试。")
+	return sku_groups, edits
+
+
+def _save_sku_video(doc, group, template_key, remove):
+	_sku_video_context(doc, group, template_key)
+	groups = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	slot = f"template_{group}"
+	videos = groups.setdefault(slot, {})
+	file_url = None
+	if remove:
+		videos.pop(template_key, None)
+		if not videos:
+			groups.pop(slot)
+	else:
+		hashes = {row.name: row.content_hash for row in _stored_video_files(doc, public=True)}
+		attachment = store_video_upload(doc, f"ozon-sku-video-{uuid4().hex}", hashes,
+			public=True, exclusive_limit=SKU_VIDEO_LIMIT)
+		videos[template_key] = attachment
+		file_url = frappe.db.get_value("File", attachment, "file_url")
+	doc.set(VIDEO_FIELD, json.dumps(groups))
+	doc.flags.capture_upload = True
+	doc.save()
+	return {"modified": doc.modified, "url": file_url}
+
+
+@frappe.whitelist(methods=["POST"])
+def sync_ozon_sku_video(name, modified, group, template_key):
+	doc = _capture(name, "write", for_update=True)
+	_check_modified(doc, modified)
+	sku_groups, edits = _sku_video_context(doc, group, template_key)
+	videos = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	attachment = videos.get(f"template_{group}", {}).get(template_key)
+	file_url = _sku_video_files(doc).get(attachment) if attachment else None
+	if not file_url:
+		frappe.throw("当前 SKU 的视频附件已变更，请刷新后重试。")
+
+	skus = edits.setdefault("skus", {})
+	link = skus.get(group, {}).get("template_values", {}).get(template_key, "")
+	targets = sorted(sku_groups - {group})
+	if targets:
+		for target in targets:
+			videos.setdefault(f"template_{target}", {})[template_key] = attachment
+			if link.strip():
+				_merge_sku_template_values(skus.setdefault(target, {}), {template_key: link})
+		doc.set(VIDEO_FIELD, json.dumps(videos))
+		doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+		doc.flags.capture_upload = True
+		doc.save()
+	return {"modified": doc.modified, "url": file_url, "link": link, "groups": targets}
+
+
+def _sku_video_files(doc):
+	return {row.name: row.file_url for public in (False, True) for row in _stored_video_files(doc, public=public)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -353,6 +425,10 @@ def get_ozon_capture(name):
 	data = frappe.parse_json(doc.raw_json)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	sku_edits = edits.get("skus", {})
+	video_slots = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	sku_video_files = _sku_video_files(doc) if any(
+		key.startswith("template_sku_") for key in video_slots
+	) else {}
 	skus = []
 	for index, row in enumerate(data.get("skus", [])):
 		group = _sku_group(name, index)
@@ -367,6 +443,8 @@ def get_ozon_capture(name):
 			"source_price_currency": "USD" if data.get("siteKey") == "amazon" else
 				"CNY" if data.get("siteKey") in {"1688", "taobao", "tmall", "pdd", "pddPifa"} else "",
 			"group": group,
+			"template_videos": {key: sku_video_files[file] for key, file in video_slots.get(f"template_{group}", {}).items()
+				if file in sku_video_files},
 		})
 	return {
 		"record": {key: doc.get(key) for key in (
@@ -380,6 +458,8 @@ def get_ozon_capture(name):
 		"images": {group: [{**files[file], "slot": slot} for slot, file in slots if file in files]
 			for group, slots in _visible_image_slots(groups, edits).items()},
 		"videos": stored_capture_video_groups(doc),
+		"max_video_file_size": min(video_upload_limit(frappe.request), SKU_VIDEO_LIMIT - 1),
+		"sku_video_size_limit": SKU_VIDEO_LIMIT,
 		"max_pasted_image_size": PASTED_IMAGE_LIMIT,
 		"redraw_results": [{**row, **files[row["name"]], "id": key,
 			"sku_groups": row.get("sku_groups") or _redraw_sku_groups([row.get("group")])}
@@ -636,20 +716,20 @@ def _save_redraw_result(name, task, preset, group, slot, source, content, *, com
 	return {"result": row, "modified": str(doc.modified)}
 
 
-def _keep_redraw_original(doc, edits, preset, source_group, slot, source):
+def _keep_redraw_original(doc, edits, preset, source_group, slot, source, *, result_id=None):
 	_editable_image(doc, source_group, slot, source)
 	if source_group.startswith("redraw_ref_") and source_group != "redraw_ref_" + preset["id"]:
 		frappe.throw("这张参考图不属于当前绘图预设。")
 	file = next(iter(_image_files({"attached_to_name": doc.name, "name": source})), None)
 	if not file:
 		frappe.throw("原图附件已不存在，请重新打开。")
-	return _add_redraw_result(edits, uuid4().hex, preset, source_group, slot, source, file, original=True)
+	return _add_redraw_result(edits, result_id or uuid4().hex, preset, source_group, slot, source, file, original=True)
 
 
-def save_ozon_task_original(name, preset, group, slot, source):
+def save_ozon_task_original(name, preset, group, slot, source, *, result_id=None):
 	doc = _capture(name, "write", for_update=True)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
-	_keep_redraw_original(doc, edits, preset, group, slot, source)
+	_keep_redraw_original(doc, edits, preset, group, slot, source, result_id=result_id)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 
@@ -857,15 +937,23 @@ def download_filled_ozon_template(name):
 		frappe.throw("当前商品没有可导出的 SKU。")
 	sku_edits = edits.get("skus", {})
 	media_fields = [field for field in template["fields"] if field.get("media_role")]
+	video_keys = {field["key"] for field in template["fields"] if field.get("video_kind") == "video"}
+	video_slots = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+	public_videos = {file.name: get_url(file.file_url) for file in _stored_video_files(doc, public=True)} if video_keys and any(
+		slot.startswith("template_sku_") for slot in video_slots
+	) else {}
 	has_primary = any(field["media_role"] == "primary" for field in media_fields)
+	has_additional = any(field["media_role"] == "additional" for field in media_fields)
 	has_rich = any(field["media_role"] == "rich" for field in media_fields)
 	visible = _visible_image_slots(frappe.parse_json(doc.image_groups or "{}"), edits)
 	groups = [_sku_group(name, index) for index in range(len(skus))]
 	sku_media = [ozon_sku_template_images(visible, group) for group in groups]
 	required = set()
-	for primary, detail in sku_media:
-		if has_primary and primary:
-			required.add(primary)
+	for main, detail in sku_media:
+		if has_additional:
+			required.update(main)
+		elif has_primary:
+			required.update(main[:1])
 		if has_rich:
 			required.update(detail)
 	images = _image_files({"attached_to_name": name, "name": ["in", sorted(required)]}) if required else []
@@ -874,6 +962,9 @@ def download_filled_ozon_template(name):
 	values = []
 	for group in groups:
 		row = dict(sku_edits.get(group, {}).get("template_values", {}))
+		for key, file in video_slots.get(f"template_{group}", {}).items():
+			if key in video_keys and file in public_videos and not (row.get(key) or "").strip():
+				row[key] = public_videos[file]
 		row.setdefault("name", doc.product_title or doc.source_title)
 		values.append(row)
 	# Validate the saved rich text before publishing any JPEG copies.
@@ -885,11 +976,15 @@ def download_filled_ozon_template(name):
 	urls = ozon_export_image_urls(doc, images, publish=publish)
 	if required - urls.keys():
 		frappe.throw("请从工作台按下「下载 Ozon 模板」，生成主图和详情图链接。")
-	for index, (row, (primary, detail)) in enumerate(zip(values, sku_media, strict=True), 1):
+	for index, (row, (main, detail)) in enumerate(zip(values, sku_media, strict=True), 1):
+		primary_url = urls.get(main[0], "") if has_primary and main else ""
 		for field in media_fields:
 			key = field["key"]
 			if field["media_role"] == "primary":
-				row[key] = urls.get(primary, "")
+				row[key] = primary_url
+			elif field["media_role"] == "additional":
+				row[key] = ozon_additional_image_links(field, [urls[file] for file in main[int(has_primary):]],
+					row.get(key) or "", primary_url, index)
 			elif detail:
 				row[key] = combine_ozon_rich_content(row[key], [urls[file] for file in detail], index, field["label"])
 	file = frappe.get_doc("File", template["file"])

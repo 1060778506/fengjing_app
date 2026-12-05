@@ -117,7 +117,7 @@ def start_ozon_product_ai(name, model, modified):
 		store = temporary_site_config()
 	except OzonProductAiError as exc:
 		frappe.throw(str(exc))
-	task = create_task(doc, "product_ai", "商品 AI 已加入队列。")
+	task = create_task(doc, "product_ai", "商品 AI 已加入队列。", retry_data={"model": model})
 	enqueue_task(task, run_ozon_product_ai, JOB_TIMEOUT, name=name, modified=str(doc.modified),
 		model=model, row=row, shop=store.name, revision=_product_ai_revision(doc))
 	return {"task": task}
@@ -155,7 +155,7 @@ def _writable_fields(fields):
 	for field in fields:
 		key = field["key"]
 		options = field.get("options") or []
-		if (field.get("sheet") or field.get("source_key") or field.get("media_role") == "primary"
+		if (field.get("sheet") or field.get("source_key") or field.get("media_role") in {"primary", "additional"}
 			or key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"])):
 			continue
 		if has_separate_dimensions and (key == "attr_4382" or COMBINED_DIMENSION.search(field["label"])):

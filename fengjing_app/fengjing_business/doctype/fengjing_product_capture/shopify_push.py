@@ -5,6 +5,7 @@ import json
 import mimetypes
 import re
 import time
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from unicodedata import normalize
@@ -28,6 +29,9 @@ CONFIGURATION = "Fengjing - Product Corresponding Platform - Configuration"
 API_VERSION = "2026-10"
 TIMEOUT = 480
 VIDEO_PUSH_TIMEOUT = 900
+VIDEO_WAIT_LIMIT = timedelta(minutes=30)
+VIDEO_RECHECK_AFTER = timedelta(minutes=1)
+RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 PRODUCT_FIELDS = "id handle status variants(first: 2) { nodes { id } }"
 LOCATION_ID = re.compile(r"gid://shopify/Location/[0-9]+")
 VARIANT_OPTION = "Pack"
@@ -36,6 +40,12 @@ AI_IMAGE_MANIFEST_TTL = 24 * 60 * 60
 
 class ShopifyPushError(Exception):
 	pass
+
+
+class ShopifyVideoProcessing(ShopifyPushError):
+	def __init__(self, video_id):
+		self.video_id = video_id
+		super().__init__("Shopify 正在处理视频，就绪后会自动继续推送。")
 
 
 ALL_PRODUCTS_COLLECTION = "All Products"
@@ -83,6 +93,7 @@ class _ShopifyVideoUpload:
 		return self.size
 
 	def __iter__(self):
+		self.stream.seek(0)
 		yield self.header
 		yield from iter(lambda: self.stream.read(1024 * 1024), b"")
 		yield self.footer
@@ -94,7 +105,7 @@ class ShopifyClient:
 		self.domain = _domain(store.shop_domain)
 		self.base = f"https://{self.domain}"
 		token = self._response(self._post(
-			self.base + "/admin/oauth/access_token",
+			self.base + "/admin/oauth/access_token", step="认证", retry=True,
 			data={"grant_type": "client_credentials", "client_id": store.client_id.strip(), "client_secret": store.client_secret.strip()},
 		), "认证")
 		scopes = {value.strip() for value in str(token.get("scope", "")).split(",")}
@@ -104,11 +115,29 @@ class ShopifyClient:
 		self.can_write_files = bool(scopes & {"write_files", "write_images", "write_themes"})
 		self.can_delete_files = "write_files" in scopes
 
-	def _post(self, url, *, timeout=(6, 25), **kwargs):
-		try:
-			return self.session.post(url, timeout=timeout, allow_redirects=False, **kwargs)
-		except requests.RequestException:
-			raise ShopifyPushError("连接 Shopify 超时或失败，可以重新推送。") from None
+	def _post(self, url, *, step, retry=False, timeout=(6, 25), **kwargs):
+		tries = 3 if retry else 1
+		for attempt in range(tries):
+			try:
+				response = self.session.post(url, timeout=timeout, allow_redirects=False, **kwargs)
+			except (requests.Timeout, requests.ConnectionError) as error:
+				reason = "连接超时" if isinstance(error, requests.Timeout) else "连接中断"
+				if isinstance(error, requests.exceptions.SSLError):
+					raise ShopifyPushError(f"Shopify {step}失败（TLS 连接失败）。") from None
+				if attempt + 1 == tries:
+					raise ShopifyPushError(f"Shopify {step}失败（{reason}）。") from None
+				time.sleep(attempt + 1)
+			except requests.RequestException:
+				raise ShopifyPushError(f"Shopify {step}失败（网络请求异常）。") from None
+			else:
+				if attempt + 1 == tries or response.status_code not in RETRYABLE_HTTP:
+					return response
+				delay = response.headers.get("Retry-After")
+				delay = cint(delay) if delay else attempt + 1
+				if delay > 15:
+					return response
+				response.close()
+				time.sleep(max(1, delay))
 
 	def _response(self, response, step):
 		try:
@@ -123,10 +152,11 @@ class ShopifyClient:
 
 	def graphql(self, query, variables, field):
 		data = self._response(self._post(
-			f"{self.base}/admin/api/{API_VERSION}/graphql.json",
+			f"{self.base}/admin/api/{API_VERSION}/graphql.json", step=field,
+			retry=query.startswith("query") or field == "stagedUploadsCreate",
 			headers={"X-Shopify-Access-Token": self.token},
 			json={"query": query, "variables": variables},
-		), "请求")
+		), field)
 		if data.get("errors") or not isinstance(data.get("data"), dict) or field not in data["data"]:
 			raise ShopifyPushError(f"Shopify 拒绝了 {field} 请求，请核对应用权限和店铺配置。")
 		result = data["data"][field]
@@ -262,9 +292,11 @@ class ShopifyClient:
 		body = {item["name"]: item["value"] for item in target["parameters"]}
 		if video_size is not None:
 			multipart = _ShopifyVideoUpload(content, video_size, body, filename, mime)
-			response = self._post(target["url"], data=multipart, headers={"Content-Type": multipart.content_type}, timeout=(45, 120))
+			response = self._post(target["url"], step="视频传输", retry=True, timeout=(45, 120),
+				data=multipart, headers={"Content-Type": multipart.content_type})
 		else:
-			response = self._post(target["url"], data=body, files={"file": (filename, content, mime)})
+			response = self._post(target["url"], step="图片传输", retry=True, timeout=(30, 60),
+				data=body, files={"file": (filename, content, mime)})
 		if not response.ok:
 			raise ShopifyPushError(f"Shopify {label}上传失败（HTTP {response.status_code}）。")
 		files = self.graphql(
@@ -278,15 +310,15 @@ class ShopifyClient:
 			raise ShopifyPushError(f"Shopify 没有返回{label}记录。")
 		return uploaded
 
-	def upload_product_video(self, doc, video):
+	def upload_product_video(self, doc, video, remote_id=None):
 		if not self.can_write_files:
 			raise ShopifyPushError("Shopify 应用需要视频上传权限 write_files。")
 		suffix = Path(video.file_name).suffix.lower()
 		if not video.content_hash or suffix not in {".mp4", ".mov", ".webm"}:
 			raise ShopifyPushError("独立站视频无效，请重新上传。")
 		filename = f"fj-{doc.name[:12]}-video-{video.content_hash}{suffix}"
-		remote = self._file(filename)
-		if not remote:
+		remote = self._video_file(remote_id) if remote_id else self._file(filename)
+		if not remote and not remote_id:
 			file = frappe.get_doc("File", video.name)
 			try:
 				path = Path(file.get_full_path())
@@ -297,19 +329,19 @@ class ShopifyClient:
 					remote = self._upload_file(stream, filename, doc.publish_title, video_size=size)
 			except OSError:
 				raise ShopifyPushError("无法读取独立站视频，请重新上传。") from None
-		for attempt in range(19):
-			if not remote or not remote["id"].startswith("gid://shopify/Video/") or remote["fileStatus"] == "FAILED":
+		checks = 1 if remote_id else 19
+		for attempt in range(checks):
+			if not remote or not remote.get("id", "").startswith("gid://shopify/Video/") or remote["fileStatus"] == "FAILED":
 				raise ShopifyPushError("Shopify 视频处理失败，请检查视频格式后重新上传。")
 			if remote["fileStatus"] == "READY":
 				return remote["id"]
-			if attempt == 18:
-				break
+			if attempt + 1 == checks:
+				raise ShopifyVideoProcessing(remote["id"])
 			time.sleep(5)
-			remote = self.graphql(
-				"query($id: ID!) { node(id: $id) { ... on Video { id fileStatus } } }",
-				{"id": remote["id"]}, "node",
-			)
-		raise ShopifyPushError("Shopify 仍在处理视频，稍后可以重试推送。")
+			remote = self._video_file(remote["id"])
+
+	def _video_file(self, file_id):
+		return self.graphql("query($id: ID!) { node(id: $id) { ... on Video { id fileStatus } } }", {"id": file_id}, "node")
 
 	def upload_images(self, doc, images):
 		files_by_filename = {}
@@ -700,7 +732,7 @@ def _detail_image_html(names, files):
 	return "".join(f'<p><img src="{html.escape(files[name]["image"]["url"], quote=True)}" alt=""></p>' for name in names)
 
 
-def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location):
+def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location, remote_video_id=None):
 	_validate_skus(rows, location)
 	if doc.product_category and not doc.shopify_category_id:
 		raise ShopifyPushError("请在商品采集工作台选择 Shopify 官方类目后再推送。")
@@ -713,7 +745,6 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 		existing = client.product({"handle": handle})
 		if existing and (not current or existing["id"] != current["id"]):
 			raise ShopifyPushError("这个 URL 名称已被其他 Shopify 商品使用，请更换名称后再推送。")
-	collection_ids, collection = _push_collections(client, doc, store)
 	variants = _variant_inputs(rows, current, linked)
 	groups = json.loads(doc.image_groups or "{}")
 	main_images = image_ids
@@ -725,7 +756,8 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	if image_names and not client.can_write_files:
 		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
 	video = shopify_video_file(doc)
-	video_id = client.upload_product_video(doc, video) if video else None
+	video_id = client.upload_product_video(doc, video, remote_id=remote_video_id) if video else None
+	collection_ids, collection = _push_collections(client, doc, store)
 	remote_files = client.upload_images(doc, [attached[name] for name in image_names])
 	description = html.escape(doc.description_en or doc.description_zh or "").replace("\n", "<br>")
 	detail_html = _detail_image_html(detail_images, remote_files)
@@ -823,6 +855,7 @@ def queue_push(name, store, image_ids, modified, location=""):
 	task = uuid4().hex
 	frappe.db.set_value(DOCTYPE, name, {
 		"push_task": task, "push_status": "排队中", "push_requested_at": now_datetime(), "push_message": None,
+		"push_video_resume": None,
 	}, update_modified=False)
 	frappe.enqueue(
 		run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT if shopify_video_file(doc) else TIMEOUT,
@@ -832,15 +865,39 @@ def queue_push(name, store, image_ids, modified, location=""):
 	return {"status": "排队中"}
 
 
-def run_push(name, task, store, domain, image_ids, location=""):
+def resume_waiting_shopify_pushes():
+	waiting = frappe.get_all(DOCTYPE, filters={
+		"push_status": "推送中", "push_video_resume": ["is", "set"],
+		"push_requested_at": ["<=", now_datetime() - VIDEO_RECHECK_AFTER],
+	}, fields=["name", "push_task"], order_by="push_requested_at asc", limit_page_length=20)
+	for row in waiting:
+		frappe.enqueue(run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT, job_id=f"product-capture-{row.push_task}",
+			deduplicate=True, name=row.name, task=row.push_task, resume_video=True)
+
+
+def run_push(name, task, store=None, domain=None, image_ids=None, location="", *, resume_video=False):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
-	if doc.push_task != task or doc.push_status != "排队中":
+	if doc.push_task != task:
+		return
+	video_resume = {}
+	now = now_datetime()
+	if resume_video:
+		if doc.push_status != "推送中" or not doc.push_video_resume or get_datetime(doc.push_requested_at) > now - VIDEO_RECHECK_AFTER:
+			return
+		video_resume = json.loads(doc.push_video_resume)
+		frappe.set_user(video_resume["user"])
+		store, domain, image_ids, location = (video_resume[key] for key in ("store", "domain", "image_ids", "location"))
+	elif doc.push_status != "排队中":
 		return
 	frappe.db.set_value(DOCTYPE, name, {
-		"push_status": "推送中", "push_requested_at": now_datetime(),
+		"push_status": "推送中", "push_requested_at": now,
 	}, update_modified=False)
 	frappe.db.commit()
+	next_resume = None
 	try:
+		doc.check_permission("write")
+		if video_resume and now >= get_datetime(video_resume["deadline"]):
+			raise ShopifyPushError("Shopify 视频超过 30 分钟仍未处理完成，请在 Shopify 文件中检查后重试。")
 		shop = _store(store)
 		if _domain(shop.shop_domain) != domain:
 			raise ShopifyPushError("Shopify 店铺配置已更改，请重新选择店铺。")
@@ -860,27 +917,36 @@ def run_push(name, task, store, domain, image_ids, location=""):
 		with requests.Session() as session:
 			session.trust_env = False
 			client = ShopifyClient(session, shop)
+			remote_video_id = video_resume.get("video_id")
 			if rows is not None:
-				current = _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location)
+				current = _push_manual(client, doc, rows, image_ids, attached, state, store, linked, identifier, location, remote_video_id)
 			else:
-				current = _push_single(client, doc, image_ids, attached, state, store, linked, identifier)
+				current = _push_single(client, doc, image_ids, attached, state, store, linked, identifier, remote_video_id)
 		message = "已创建 Shopify 草稿。" if not current else "Shopify 商品已更新。"
 		category_id = state[store].get("category_id")
 		if category_id and category_id != doc.shopify_category_id:
 			path = category_paths("zh-CN").get(category_id, category_id)
 			message += f" 原类目暂不可用，已采用上级类目「{path.rsplit(' > ', 1)[-1]}」。"
 		status = "成功"
+	except ShopifyVideoProcessing as error:
+		status, message = "推送中", str(error)
+		next_resume = json.dumps({"user": frappe.session.user, "store": store, "domain": domain, "image_ids": image_ids,
+			"location": location, "video_id": error.video_id,
+			"deadline": video_resume.get("deadline") or str(now_datetime() + VIDEO_WAIT_LIMIT)})
 	except ShopifyPushError as error:
 		status, message = "失败", str(error)
 	except Exception as error:
 		frappe.logger("product_capture", allow_site=True).error("Shopify push failed: %s", type(error).__name__)
 		status, message = "失败", "推送失败，请重试。"
 	if frappe.db.get_value(DOCTYPE, name, "push_task", for_update=True) == task:
-		frappe.db.set_value(DOCTYPE, name, {"push_status": status, "push_message": message}, update_modified=False)
+		updates = {"push_status": status, "push_message": message, "push_video_resume": next_resume}
+		if next_resume:
+			updates["push_requested_at"] = now_datetime()
+		frappe.db.set_value(DOCTYPE, name, updates, update_modified=False)
 	frappe.db.commit()
 
 
-def _push_single(client, doc, image_ids, attached, state, store, linked, identifier):
+def _push_single(client, doc, image_ids, attached, state, store, linked, identifier, remote_video_id=None):
 	draft_price = _amount(doc.publish_price, "Shopify 售价")
 	if draft_price is None:
 		raise ShopifyPushError("请先保存 Shopify 售价。")
@@ -896,9 +962,9 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 	current = client.product(identifier)
 	if linked.get("product_id") and not current:
 		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
-	collection_ids, collection = _push_collections(client, doc, store)
 	video = shopify_video_file(doc)
-	video_id = client.upload_product_video(doc, video) if video else None
+	video_id = client.upload_product_video(doc, video, remote_id=remote_video_id) if video else None
+	collection_ids, collection = _push_collections(client, doc, store)
 	values = {"title": doc.publish_title, "descriptionHtml": html.escape(doc.publish_description or "").replace("\n", "<br>")}
 	if detail_images:
 		remote_files = client.upload_images(doc, [attached[name] for name in dict.fromkeys(detail_images)])

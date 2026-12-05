@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
+from frappe.utils import get_datetime
 
 from ..fengjing_product_capture import fengjing_product_capture as capture
 from ..fengjing_product_capture import image_redraw as redraw
@@ -100,7 +101,8 @@ def queue_workbench_redraw(batch, jobs, store):
 		if not prompt or len(prompt) > 24000:
 			frappe.throw("请填写绘图提示词，最多 24000 字。")
 		kind = redraw._kind(model)
-		width, height = redraw._dimensions(job.get("width"), job.get("height"), kind)
+		width, height = (None, None) if job.get("auto_size") is True else redraw._dimensions(
+			job.get("width"), job.get("height"), kind)
 		options = {"model": model, "prompt": prompt, "width": width, "height": height, "kind": kind,
 			"store": store, "row_name": redraw._provider_row(model)}
 		frappe.get_doc(doctype=DOCTYPE, name=name, batch=batch, draft_group=doc.draft_group, capture=doc.name, gallery=gallery,
@@ -178,6 +180,7 @@ def list_workbench_redraw(batch=None):
 			continue
 		options = json.loads(row.pop("options_json"))
 		row["options"] = {key: options[key] for key in ("model", "width", "height", "prompt")}
+		row["options"]["auto_size"] = options["width"] is None
 		visible.append(row)
 	return visible
 
@@ -192,6 +195,78 @@ def download_workbench_redraw(task):
 	file = frappe.get_doc("File", row.result_file)
 	file_type = {value: key for key, value in RESULT_SUFFIX.items()}[file.file_name.rsplit(".", 1)[-1]]
 	frappe.response.update(type="download", filecontent=file.get_content(), content_type=file_type, filename=file.file_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_workbench_redraw(batch, tasks, revisions):
+	names = frappe.parse_json(tasks)
+	revisions = frappe.parse_json(revisions)
+	if (not capture.DRAFT_KEY.fullmatch(str(batch or "")) or not isinstance(names, list) or not 1 <= len(names) <= 100
+		or any(not isinstance(name, str) or not capture.DRAFT_KEY.fullmatch(name) for name in names)
+		or len(set(names)) != len(names) or not isinstance(revisions, dict)):
+		frappe.throw("绘图结果标识有误。")
+
+	owner = frappe.session.user
+	filters = {"name": ("in", names), "owner": owner, "batch": batch}
+	rows = frappe.get_all(DOCTYPE, filters=filters, fields=["name", "capture"])
+	if len(rows) != len(names):
+		frappe.throw("找不到该批次的绘图结果。", frappe.PermissionError)
+	drafts = {name: _draft(name, for_update=True) for name in sorted({row.capture for row in rows})}
+	jobs = {name: frappe.get_doc(DOCTYPE, name, for_update=True) for name in sorted(names)}
+	groups = {name: frappe.parse_json(doc.image_groups or "{}") for name, doc in drafts.items()}
+	edits = {name: frappe.parse_json(doc.draft_image_edits or "{}") for name, doc in drafts.items()}
+	changed = set()
+	seen = set()
+	for name in names:
+		job = jobs[name]
+		if job.owner != owner or job.batch != batch or job.status != "ready" or not job.result_file:
+			frappe.throw("请等选中的绘图结果全部生成后再保存。")
+		doc = drafts[job.capture]
+		slot = (doc.name, job.gallery, job.image_index)
+		if job.draft_group != doc.draft_group or slot in seen:
+			frappe.throw("绘图结果与当前草稿位置不一致。")
+		seen.add(slot)
+		gallery = groups[doc.name].get(job.gallery, [])
+		result = frappe.get_doc("File", job.result_file, for_update=True)
+		if result.is_private != 1 or not (result.file_url or "").startswith("/private/files/") or result.is_folder:
+			frappe.throw("绘图结果文件有误。")
+		attachment = (result.attached_to_doctype, result.attached_to_name)
+		if (attachment == (doc.doctype, doc.name) and job.image_index < len(gallery)
+			and gallery[job.image_index] == result.name):
+			continue  # The previous save may have succeeded before the response reached the browser.
+		if attachment != (DOCTYPE, job.name):
+			frappe.throw("绘图结果不属于此任务。", frappe.PermissionError)
+		if not revisions.get(doc.name) or get_datetime(revisions[doc.name]) != get_datetime(doc.modified):
+			frappe.throw("商品已更新，请重新打开后再编辑。", frappe.TimestampMismatchError)
+		_source(doc, job.gallery, job.image_index, job.source)
+		states = edits[doc.name].setdefault(job.gallery, {})
+		previous = states.get(job.source, {})
+		state = {key: previous[key] for key in ("copied_from", "publish_with_detail") if key in previous}
+		original = previous.get("redraw_original_name") or previous.get("original_name") or job.source
+		state["redraw_original_name"] = original
+		originals = groups[doc.name].setdefault(capture.REDRAW_ORIGINALS, [])
+		if original not in originals:
+			originals.append(original)
+		gallery[job.image_index] = result.name
+		if job.source not in gallery:
+			states.pop(job.source, None)
+		states[result.name] = state
+		result.update({"attached_to_doctype": doc.doctype, "attached_to_name": doc.name, "folder": doc.image_folder})
+		result.save(ignore_permissions=True)
+		changed.add(doc.name)
+
+	for name in sorted(changed):
+		doc = drafts[name]
+		previous = frappe.parse_json(doc.image_groups or "{}")
+		capture._preserve_removed_images(groups[name], previous, set(groups[name][capture.REDRAW_ORIGINALS]))
+		doc.image_groups = json.dumps(groups[name])
+		doc.draft_image_edits = json.dumps(edits[name])
+		doc.save()
+	images = {name: capture._manual_image_groups(doc) for name, doc in drafts.items()}
+	return {
+		"revisions": {name: doc.modified for name, doc in drafts.items()},
+		"images": [images[job.capture][job.gallery][job.image_index] for job in (jobs[name] for name in names)],
+	}
 
 
 @frappe.whitelist(methods=["POST"])

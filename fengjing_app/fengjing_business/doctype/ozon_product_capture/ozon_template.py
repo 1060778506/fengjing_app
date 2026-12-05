@@ -3,6 +3,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zipfile import BadZipFile, ZipFile
 
@@ -21,7 +22,7 @@ REPORT_COLUMNS = {
 }
 OFFER_LABELS = {"货号", "商品货号", "卖家货号", "артикул", "артикул продавца", "offer id", "offer_id", "seller sku", "sku number"}
 OZON_FIELD_DEFAULTS = (
-	("attr_85", "品牌", ("无", "无品牌", "No brand", "Без бренда")),
+	("attr_85", "品牌", ("无品牌", "No brand", "Без бренда", "无")),
 	("attr_4389", "原产国", ("中国", "China", "Китай")),
 	("attr_11650", "原厂包装数量", ("1",)),
 	("review_promo", "加速评价收集", ("否", "No", "Нет")),
@@ -46,6 +47,8 @@ def ozon_template_media_role(field):
 	label = field["label"].casefold()
 	if key == "picture" or label.startswith(("主图链接", "ссылка на главное фото", "main image link")):
 		return "primary"
+	if key == "pictures" or label.startswith(("附加图片链接", "ссылки на дополнительные фото", "additional image links")):
+		return "additional"
 	if key == "attr_11254" or any(text in label for text in ("富内容", "rich-контент", "rich content")):
 		return "rich"
 	return ""
@@ -57,6 +60,11 @@ def with_ozon_field_defaults(fields):
 	old_price = _standard_field(main_fields, "old_price", "划线价")
 	result = []
 	for field in fields:
+		context = f"{field.get('sheet') or ''} {field['label']}"
+		if not field.get("source_key") and re.search(r"视频|видео|video", context, re.I) and re.search(
+			r"链接|ссылк|\b(?:link|url)\b", field["label"], re.I,
+		):
+			field = {**field, "video_kind": "cover" if re.search(r"封面|обложк|cover", context, re.I) else "video"}
 		if field.get("sheet"):
 			result.append(field)
 			continue

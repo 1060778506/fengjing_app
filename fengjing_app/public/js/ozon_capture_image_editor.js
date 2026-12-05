@@ -65,6 +65,10 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 						<button type="button" class="btn btn-default btn-sm" data-clear-results disabled>清除选择</button>
 						<span class="text-muted" data-selected-results aria-live="polite"></span>
 					</div>
+					<section class="ozon-picture-task-panel" aria-label="AI 任务栏">
+						<h4>任务栏</h4>
+						<div data-ozon-task-list>正在读取任务…</div>
+					</section>
 				</div>
 				<div class="ozon-picture-results" data-draw-results role="group" aria-label="重绘结果"></div>
 			</div>
@@ -782,7 +786,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 				group.status = "正在提交任务…";
 				update();
 				await redraw(requests, values);
-				group.status = `已提交 ${total} 张图片。可关闭弹窗，在任务栏查看进度。`;
+				group.status = `已提交 ${total} 张图片，可在左侧任务栏查看进度。`;
 			});
 		});
 		renderSelection(group);
@@ -833,4 +837,14 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		loadingOptions = false;
 		update();
 	});
+	return {
+		updateResults(rows) {
+			if (!dialog.open) return;
+			results.clear();
+			for (const row of rows) results.set(row.id, row);
+			for (const id of selectedResults) if (!results.has(id)) selectedResults.delete(id);
+			renderResults();
+			updateResultControls();
+		},
+	};
 }

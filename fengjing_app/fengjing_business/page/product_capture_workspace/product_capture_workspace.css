@@ -65,6 +65,8 @@
 .pcap-redraw-result:has(img) + .pcap-redraw-original { background: #fff; color: #222; }
 .pcap-redraw-result:has(img) + .pcap-redraw-original [data-redraw-source] { opacity: .3; background: #fff; }
 .pcap-ai-images figcaption { overflow: hidden; margin-top: 3px; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.pcap-ai-images .pcap-redraw-auto-size { display: flex; align-items: flex-start; gap: 4px; margin: 4px 0 0; font-size: 11px; line-height: 1.3; cursor: pointer; }
+.pcap-redraw-auto-size input { flex: none; margin: 1px 0 0; }
 .pcap-ai-images button { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--capture-line); border-radius: 4px; background: var(--capture-surface, #fff); color: var(--capture-ink); font-size: 16px; line-height: 16px; cursor: pointer; }
 .pcap-ai-images .pcap-redraw-retry { display: block; position: static; width: auto; height: auto; margin-top: 6px; padding: 2px 6px; font-size: 12px; }
 .pcap-redraw-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; }
@@ -92,6 +94,7 @@
 .pcap-photo-library::-webkit-scrollbar, .pcap-ai-products::-webkit-scrollbar { display: none; }
 .pcap-photo-library section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--capture-line); }
 .pcap-photo-library h4 { margin: 0 0 7px; overflow-wrap: anywhere; font-size: 13px; }
+.pcap-photo-dialog[data-photo-mode="ai"] [data-current-product] > h4 { color: var(--primary, #2563eb); }
 .pcap-photo-thumbnails { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--pcap-thumb-size, 112px), 100%), 1fr)); gap: 7px; }
 .pcap-photo-dialog[data-photo-mode="ai"] .pcap-photo-thumbnails { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pcap-photo-thumbnails button { min-width: 0; padding: 3px; border: 1px solid transparent; border-radius: 5px; background: var(--capture-panel, #f5f6f7); color: inherit; cursor: pointer; }

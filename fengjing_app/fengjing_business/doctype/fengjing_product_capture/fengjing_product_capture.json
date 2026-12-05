@@ -310,6 +310,14 @@
    "no_copy": 1
   },
   {
+   "fieldname": "push_video_resume",
+   "label": "视频推送续传参数",
+   "fieldtype": "Long Text",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "capture_search_text",
    "label": "商品搜索内容",
    "fieldtype": "Long Text",
@@ -375,6 +383,7 @@
   "push_task",
   "push_requested_at",
   "push_message",
+  "push_video_resume",
   "capture_search_text",
   "raw_section",
   "raw_json"

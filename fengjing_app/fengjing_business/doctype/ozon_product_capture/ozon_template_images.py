@@ -1,5 +1,6 @@
 import hashlib
 import io
+import re
 from uuid import uuid4
 
 import frappe
@@ -53,4 +54,14 @@ def ozon_sku_template_images(visible, group):
 	suffix = group.removeprefix("sku_")
 	main = visible.get(f"sku_main_{suffix}") or visible.get("main") or visible.get(group) or []
 	detail = visible.get(f"sku_detail_{suffix}") or visible.get("detail") or []
-	return (main[0][1] if main else None), list(dict.fromkeys(file for _, file in detail))
+	return list(dict.fromkeys(file for _, file in main)), list(dict.fromkeys(file for _, file in detail))
+
+
+def ozon_additional_image_links(field, generated, saved, primary_url, sku_index):
+	links = dict.fromkeys([*generated, *(value.strip() for value in re.split(r"[,\r\n]+", saved) if value.strip())])
+	links.pop(primary_url, None)
+	match = re.search(r"数量限制为\s*(\d+)\s*张", field.get("hint") or "")
+	limit = min(29, int(match[1])) if match else 29
+	if len(links) > limit:
+		frappe.throw(f"第 {sku_index} 个 SKU 的附加图片有 {len(links)} 张，当前模板最多支持 {limit} 张。")
+	return "\n".join(links)

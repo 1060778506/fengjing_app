@@ -165,6 +165,7 @@ export function openProductImageEditor({
 	let hoveredImage = null;
 	let navigationKey;
 	let taskState;
+	let currentAiProduct;
 	groupSelect.addEventListener("change", () => onGroupSelect(groupSelect.value));
 	newTaskButton.addEventListener("click", onNewTask);
 	taskList.addEventListener("click", event => {
@@ -174,7 +175,10 @@ export function openProductImageEditor({
 
 	function renderNavigation(group, groups, tasks) {
 		const key = JSON.stringify([group, groups, tasks]);
-		if (key === navigationKey) return;
+		if (key === navigationKey) {
+			groupSelect.value = group;
+			return;
+		}
 		navigationKey = key;
 		groupSelect.replaceChildren(...groups.map(item => {
 			const option = new Option(item.label, item.key);
@@ -257,12 +261,12 @@ export function openProductImageEditor({
 			const action = tile.querySelector("[data-redraw-again], [data-retry-redraw]");
 			if (action) action.disabled = busy || savingRedraws || activeRedraws.has(entry) || !canEdit(entry);
 		}
-		redrawButton.disabled = working || ![...aiSelections.keys()].some(entry => !redrawResults.get(entry)?.file && canEdit(entry));
-		saveButton.disabled = working || !awaitingRedrawSave || !aiSelections.size ||
-			![...aiSelections.keys()].every(entry => redrawResults.get(entry)?.file);
+		const missing = selectedWithoutResults();
+		redrawButton.disabled = working || !missing.some(canEdit);
+		saveButton.disabled = working || !awaitingRedrawSave || !aiSelections.size || missing.length > 0;
 		detailCrop.refreshAvailability();
 		const state = savingRedraws || busy ? "保存中" : activeRedraws.size ? "重绘中" : awaitingRedrawSave
-			? (aiProducts.querySelector("[data-retry-redraw]") ? "待重试" : "待保存") : "编辑中";
+			? (aiProducts.querySelector("[data-retry-redraw]") ? "待重试" : missing.length ? "待补齐" : "待保存") : "编辑中";
 		if (taskState !== state) {
 			taskState = state;
 			onTaskState(state);
@@ -283,7 +287,7 @@ export function openProductImageEditor({
 			clearRedrawResult(entry);
 			image.remove();
 			aiSelections.delete(entry);
-			void forgetResult(entry);
+			void forgetResults([entry]);
 			releaseRedraw(entry);
 		} else {
 			if (!canEdit(entry)) return;
@@ -308,7 +312,13 @@ export function openProductImageEditor({
 			});
 			const original = document.createElement("div");
 			original.className = "pcap-redraw-original";
-			original.append(preview, label, remove);
+			const sizeOption = document.createElement("label");
+			sizeOption.className = "pcap-redraw-auto-size";
+			const autoSize = document.createElement("input");
+			autoSize.type = "checkbox";
+			autoSize.dataset.aiAutoSize = "";
+			sizeOption.append(autoSize, "使用 AI 生成尺寸");
+			original.append(preview, label, sizeOption, remove);
 			tile.append(result, original);
 			thumb.aiImages.append(tile);
 			aiSelections.set(entry, tile);
@@ -318,6 +328,8 @@ export function openProductImageEditor({
 		if (awaitingRedrawSave && !aiSelections.size) {
 			awaitingRedrawSave = false;
 			redrawStatus.textContent = "";
+		} else if (awaitingRedrawSave) {
+			updateRedrawProgress();
 		}
 		updateThumbs();
 		updateControls();
@@ -376,31 +388,38 @@ export function openProductImageEditor({
 		remove.setAttribute("aria-label", `删除${entry.label}的重绘结果`);
 		remove.addEventListener("click", () => {
 			clearRedrawResult(entry);
-			void forgetResult(entry);
-			redrawStatus.textContent = "可重新绘制这张图片，或取消选中后保存其他结果。";
+			void forgetResults([entry]);
+			updateRedrawProgress();
 			updateControls();
 		});
 		panel.append(preview, actions, remove);
 	}
 
-	async function forgetResult(entry) {
-		const job = jobsByEntry.get(entry);
-		if (!job) return;
+	async function forgetResults(entries) {
+		const names = entries.flatMap(entry => jobsByEntry.get(entry)?.names || []);
+		for (const entry of entries) jobsByEntry.delete(entry);
+		if (!names.length) return;
 		try {
-			await forgetRedraw(job.names);
-			if (jobsByEntry.get(entry) === job) jobsByEntry.delete(entry);
+			await forgetRedraw(names);
 		} catch {
 			redrawStatus.textContent = "未能清理后台结果，请稍后再试。";
 		}
 	}
 
+	function selectedWithoutResults() {
+		return [...aiSelections.keys()].filter(entry => !redrawResults.get(entry)?.file);
+	}
+
 	function updateRedrawProgress() {
 		if (activeRedraws.size) {
-			redrawStatus.textContent = `${activeRedraws.size} 张图片正在排队或重绘…`;
+			redrawStatus.textContent = `${activeRedraws.size} 张图片正在排队、重绘或读取结果…`;
 			return;
 		}
-		const failures = aiProducts.querySelectorAll("[data-retry-redraw], [data-redraw-submit-error]").length;
-		redrawStatus.textContent = failures ? `${failures} 张重绘失败，可在对应图片上重试。` : "重绘完成，请检查图片后保存。";
+		const missing = selectedWithoutResults();
+		const failures = missing.filter(entry => aiSelections.get(entry).querySelector("[data-retry-redraw]")).length;
+		redrawStatus.textContent = missing.length
+			? `${missing.length} 张选中图片缺少结果${failures ? `（${failures} 张可重试）` : ""}。请继续重绘，或取消选中这些图片后保存。`
+			: "重绘结果已齐，请检查图片后保存。";
 	}
 
 	async function trackRedraws(jobs) {
@@ -409,7 +428,7 @@ export function openProductImageEditor({
 				showRedrawResult(entry, { message: "等待后台绘图…" });
 				const file = await waitRedraw(job, state => {
 					job.status = state.status;
-					const message = state.status === "queued" ? "正在排队…" : state.attempt > 1
+					const message = state.status === "ready" ? "正在读取重绘结果…" : state.status === "queued" ? "正在排队…" : state.attempt > 1
 						? `正在重试 ${state.attempt - 1} / 3…` : "正在重绘…";
 					showRedrawResult(entry, { message });
 				});
@@ -432,6 +451,7 @@ export function openProductImageEditor({
 			const options = {
 				model: card.querySelector("[data-ai-draw-model]").value,
 				prompt: card.querySelector("[data-ai-draw-prompt]").value.trim(),
+				auto_size: aiSelections.get(entry).querySelector("[data-ai-auto-size]").checked,
 				width: card.querySelector("[data-ai-width]").valueAsNumber,
 				height: card.querySelector("[data-ai-height]").valueAsNumber,
 			};
@@ -443,7 +463,7 @@ export function openProductImageEditor({
 			return redrawAgain || !job || job.status === "failed";
 		});
 		if (newTasks.some(({ options }) => !options.model || !options.prompt ||
-			![options.width, options.height].every(value => Number.isSafeInteger(value) && value > 0))) {
+			(!options.auto_size && ![options.width, options.height].every(value => Number.isSafeInteger(value) && value > 0)))) {
 			redrawStatus.textContent = "请为每个选中商品填写提示词、模型及有效的生成尺寸。";
 			return;
 		}
@@ -491,7 +511,7 @@ export function openProductImageEditor({
 		redrawStatus.textContent = "正在保存重绘图片…";
 		updateControls();
 		try {
-			const changes = [...aiSelections.keys()].map(entry => ({ entry, file: redrawResults.get(entry).file }));
+			const changes = [...aiSelections.keys()].map(entry => ({ entry, task: jobsByEntry.get(entry).name }));
 			const saved = await saveRedraws(changes);
 			for (const [index, { entry }] of changes.entries()) {
 				const image = saved[index];
@@ -501,7 +521,7 @@ export function openProductImageEditor({
 				clearRedrawResult(entry);
 				if (entry === active) area = undefined;
 			}
-			await Promise.all(changes.map(({ entry }) => forgetResult(entry)));
+			await forgetResults(changes.map(({ entry }) => entry));
 			awaitingRedrawSave = false;
 			hideHoverImage();
 			releaseRedraw();
@@ -619,7 +639,20 @@ export function openProductImageEditor({
 		if (thumbnail.bottom > bounds.bottom) library.scrollTop += thumbnail.bottom - bounds.bottom;
 	}
 
-	function appendThumbnail(entry, { grid, aiProduct, aiImages }) {
+	function revealAiProduct() {
+		if (!currentAiProduct || dialog.dataset.photoMode !== "ai") return;
+		const padding = parseFloat(getComputedStyle(library).paddingTop);
+		library.scrollTop += currentAiProduct.getBoundingClientRect().top - library.getBoundingClientRect().top - padding;
+	}
+
+	function locateAiProduct(entry) {
+		currentAiProduct?.removeAttribute("data-current-product");
+		currentAiProduct = thumbs.get(entry)?.section;
+		currentAiProduct?.setAttribute("data-current-product", "");
+		revealAiProduct();
+	}
+
+	function appendThumbnail(entry, { section, grid, aiProduct, aiImages }) {
 		const button = document.createElement("button");
 		button.type = "button";
 		button.setAttribute("aria-pressed", "false");
@@ -636,7 +669,7 @@ export function openProductImageEditor({
 			else void select(entry);
 		});
 		grid.append(button);
-		thumbs.set(entry, { button, image, aiProduct, aiImages });
+		thumbs.set(entry, { button, image, section, aiProduct, aiImages });
 	}
 
 	const detailCrop = mountDetailCrop({
@@ -732,7 +765,7 @@ export function openProductImageEditor({
 		section.append(title);
 		const grid = document.createElement("div");
 		grid.className = "pcap-photo-thumbnails";
-		const thumbnailGroup = { grid, aiProduct, aiImages };
+		const thumbnailGroup = { section, grid, aiProduct, aiImages };
 		thumbnailGroups.set(group, thumbnailGroup);
 		for (const entry of group.entries) appendThumbnail(entry, thumbnailGroup);
 		section.append(grid);
@@ -751,6 +784,7 @@ export function openProductImageEditor({
 			updateThumbs();
 			updateControls();
 			library.style.setProperty("--pcap-thumb-size", tab === "ai" ? "112px" : "84px");
+			if (tab === "ai") revealAiProduct();
 			if (tab === "detail") detailCrop.show();
 			if (tab === "crop") {
 				revealThumbnail(active);
@@ -967,6 +1001,7 @@ export function openProductImageEditor({
 	closeButton.addEventListener("click", closeDialog);
 	dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 	dialog.showModal();
+	locateAiProduct(selected);
 	if (initialRedraw.length) {
 		for (const { entry, job } of initialRedraw) {
 			if (!aiSelections.has(entry)) toggleAiImage(entry);
@@ -978,8 +1013,11 @@ export function openProductImageEditor({
 			}
 			model.value = job.options.model;
 			controls.querySelector("[data-ai-draw-prompt]").value = job.options.prompt;
-			controls.querySelector("[data-ai-width]").value = job.options.width;
-			controls.querySelector("[data-ai-height]").value = job.options.height;
+			aiSelections.get(entry).querySelector("[data-ai-auto-size]").checked = job.options.auto_size === true;
+			if (!job.options.auto_size) {
+				controls.querySelector("[data-ai-width]").value = job.options.width;
+				controls.querySelector("[data-ai-height]").value = job.options.height;
+			}
 		}
 		awaitingRedrawSave = true;
 		for (const { entry } of initialRedraw) activeRedraws.add(entry);
@@ -987,7 +1025,7 @@ export function openProductImageEditor({
 		updateControls();
 		void trackRedraws(initialRedraw);
 	}
-	void select(selected);
+	updateControls();
 	return {
 		dispose,
 		renderNavigation,
@@ -1010,11 +1048,18 @@ export function openProductImageEditor({
 		},
 		show(preferred) {
 			if (!dialog.open) dialog.showModal();
-			updateControls();
 			const entry = preferred && groups.find(group => group.id === preferred.id)?.entries
 				.find(item => item.group === preferred.group && item.index === preferred.index);
-			if (entry) void select(entry);
-			else if (dialog.dataset.photoMode === "crop" && !area && !loadingImage) void select(active);
+			if (entry) locateAiProduct(entry);
+			if (dialog.dataset.photoMode === "crop") {
+				if (entry || (!area && !loadingImage)) void select(entry || active);
+			} else if (entry && entry !== active) {
+				++version;
+				active = entry;
+				area = undefined;
+				loadingImage = false;
+			}
+			updateControls();
 		},
 	};
 }

@@ -8,7 +8,7 @@
  "sort_field": "creation",
  "sort_order": "DESC",
  "permissions": [],
- "field_order": ["capture", "product_title", "task_type", "preset_name", "status", "message", "total", "succeeded", "failed_count"],
+ "field_order": ["capture", "product_title", "task_type", "preset_name", "status", "message", "total", "succeeded", "failed_count", "retry_data", "completed_operations", "dismissed"],
  "fields": [
   {"fieldname": "capture", "label": "商品采集编号", "fieldtype": "Data", "reqd": 1, "search_index": 1},
   {"fieldname": "product_title", "label": "商品标题", "fieldtype": "Data"},
@@ -18,6 +18,9 @@
   {"fieldname": "message", "label": "任务进度", "fieldtype": "Small Text"},
   {"fieldname": "total", "label": "总数", "fieldtype": "Int"},
   {"fieldname": "succeeded", "label": "处理成功", "fieldtype": "Int"},
-  {"fieldname": "failed_count", "label": "处理失败", "fieldtype": "Int"}
+  {"fieldname": "failed_count", "label": "处理失败", "fieldtype": "Int"},
+  {"fieldname": "retry_data", "label": "重试参数", "fieldtype": "Long Text", "hidden": 1},
+  {"fieldname": "completed_operations", "label": "已完成图片任务", "fieldtype": "Long Text", "hidden": 1},
+  {"fieldname": "dismissed", "label": "已关闭", "fieldtype": "Check", "default": "0"}
  ]
 }

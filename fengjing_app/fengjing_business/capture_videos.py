@@ -47,10 +47,10 @@ def _video_plan(data):
 	}
 
 
-def _stored_video_files(doc):
+def _stored_video_files(doc, *, public=False):
 	return frappe.get_all("File", filters={
 		"attached_to_doctype": doc.doctype, "attached_to_name": doc.name, "attached_to_field": VIDEO_FIELD,
-		"is_folder": 0, "is_private": 1, "file_url": ["like", "/private/files/%"],
+		"is_folder": 0, "is_private": int(not public), "file_url": ["like", "/files/%" if public else "/private/files/%"],
 	}, fields=["name", "content_hash", "file_url"])
 
 
@@ -101,13 +101,15 @@ def save_capture_video(doc, data, group, index):
 	return {"name": file_name}
 
 
-def store_video_upload(doc, filename_prefix, existing_hashes, *, shopify=False):
+def store_video_upload(doc, filename_prefix, existing_hashes, *, shopify=False, public=False, exclusive_limit=None):
 	uploads = frappe.request.files.getlist("video") if frappe.request else []
 	if len(uploads) != 1:
 		frappe.throw("每次请选择一个视频文件。")
 	limit = video_upload_limit(frappe.request, shopify=shopify)
 	stream = uploads[0].stream
 	size = stream.seek(0, SEEK_END)
+	if exclusive_limit is not None and size >= exclusive_limit:
+		frappe.throw(f"视频文件必须小于 {exclusive_limit / 1_000_000:g} MB。")
 	if size > limit:
 		maximum = "1 GB" if limit == SHOPIFY_VIDEO_UPLOAD_LIMIT else f"{limit / 1048576:g} MiB"
 		frappe.throw(f"视频超过 {maximum} 的上传限制。")
@@ -123,7 +125,7 @@ def store_video_upload(doc, filename_prefix, existing_hashes, *, shopify=False):
 			return existing
 		return frappe.get_doc(
 			doctype="File", file_name=f"{filename_prefix}-{digest[:12]}.{extension}",
-			content=content, is_private=1, attached_to_doctype=doc.doctype, attached_to_name=doc.name,
+			content=content, is_private=int(not public), attached_to_doctype=doc.doctype, attached_to_name=doc.name,
 			attached_to_field=VIDEO_FIELD, folder=doc.image_folder,
 		).insert(ignore_permissions=True).name
 

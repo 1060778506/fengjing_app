@@ -343,6 +343,7 @@ doctype_js = {
 # 各平台后台调度入口
 scheduler_events = {
     "all": [
+        "fengjing_app.fengjing_business.doctype.fengjing_product_capture.shopify_push.resume_waiting_shopify_pushes",
         "fengjing_app.hooks.run_tiktok_sync",
         "fengjing_app.hooks.run_amazon_rankings",
         "fengjing_app.hooks.run_amazon_orders",

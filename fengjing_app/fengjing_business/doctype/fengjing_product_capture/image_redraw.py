@@ -160,7 +160,7 @@ def _provider_edit(kind, model, prompt, source_url, mime, width, height, key, ba
 	if kind == "gpt":
 		data = _teamorouter_json("POST", f"{base_url}/images/edits", key, request_timeout=(10, 300),
 			json={"model": model, "prompt": prompt, "images": [{"image_url": source_url}],
-				"size": f"{width}x{height}", "output_format": "webp"})
+				"size": "auto" if width is None else f"{width}x{height}", "output_format": "webp"})
 		for item in data.get("data") or []:
 			if item.get("b64_json"):
 				return base64.b64decode(item["b64_json"], validate=True)
@@ -168,13 +168,16 @@ def _provider_edit(kind, model, prompt, source_url, mime, width, height, key, ba
 				return _download_result(item["url"])
 		return None
 
-	ratio = min(GEMINI_RATIOS, key=lambda pair: abs(width / height - int(pair.split(":")[0]) / int(pair.split(":")[1])))
+	config = {"responseModalities": ["IMAGE"]}
+	if width is not None:
+		ratio = min(GEMINI_RATIOS, key=lambda pair: abs(width / height - int(pair.split(":")[0]) / int(pair.split(":")[1])))
+		config["imageConfig"] = {
+			"aspectRatio": ratio, "imageSize": "1K" if max(width, height) <= 1024 else "2K" if max(width, height) <= 2048 else "4K",
+		}
 	data = _teamorouter_json("POST", f"{base_url.removesuffix('/v1')}/v1beta/models/{model}:generateContent",
 		key, request_timeout=(10, 300), json={
 			"contents": [{"parts": [{"text": prompt}, {"fileData": {"mimeType": mime, "fileUri": source_url}}]}],
-			"generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {
-				"aspectRatio": ratio, "imageSize": "1K" if max(width, height) <= 1024 else "2K" if max(width, height) <= 2048 else "4K"
-			}},
+			"generationConfig": config,
 		})
 	for candidate in data.get("candidates") or []:
 		for part in (candidate.get("content") or {}).get("parts") or []:
@@ -188,6 +191,13 @@ def _output_image(content, width, height):
 	if not content:
 		raise TeamorouterRequestError("模型没有返回图片，请检查模型和提示词后重试。")
 	with Image.open(io.BytesIO(content)) as image:
+		if width is None:
+			if image.format not in {"PNG", "JPEG", "WEBP"}:
+				raise TeamorouterRequestError("模型返回的图片格式不受支持。")
+			if len(content) > get_max_file_size():
+				raise TeamorouterRequestError("AI 生成的原尺寸图片超过上传大小限制。")
+			image.verify()
+			return content, MIME_TYPES[image.format]
 		if image.size == (width, height) and image.format in {"PNG", "JPEG", "WEBP"} and len(content) <= get_max_file_size():
 			image.verify()
 			return content, MIME_TYPES[image.format]
