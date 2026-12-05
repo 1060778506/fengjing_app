@@ -1,7 +1,18 @@
 import { mountDetailCrop } from "./product_capture_detail_crop.js?v=5";
 
 const DEFAULT_SIZE = 1728;
+const DEFAULT_DRAWING_MODEL = "gpt-image-2.6-sunburst";
+const DRAWING_MODELS = {
+	"gpt-image-2.6-flare": "GPT Image 2.6 Flare（快速）",
+	"gpt-image-2.6-sunburst": "GPT Image 2.6 Sunburst（高品质）",
+	"gpt-image-2.5-flare": "GPT Image 2.5 Flare（快速）",
+	"gpt-image-2.5-sunburst": "GPT Image 2.5 Sunburst（高品质）",
+};
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+function drawingModel(value) {
+	return Object.hasOwn(DRAWING_MODELS, value) ? value : DEFAULT_DRAWING_MODEL;
+}
 
 function fitCrop(width, height, outputW, outputH) {
 	const scale = Math.max(width / outputW, height / outputH);
@@ -28,18 +39,12 @@ export function openProductImageEditor({
 	root, products, selected, save, saveDetail, queueRedraw, waitRedraw, forgetRedraw, saveRedraws, reserveRedraw, releaseRedraw, canEdit,
 	initialRedraw = [],
 	loadSource, dropProducts, onTaskState, onTaskSelect, onGroupSelect, onNewTask,
-	focusBack, onClose, settings, models = [], detailProductToken, rememberDetailProduct,
+	focusBack, onClose, settings, detailProductToken, rememberDetailProduct,
 }) {
 	const groups = products.filter(product => product.entries.length);
 	const defaultWidth = settings?.crop_width || DEFAULT_SIZE;
 	const defaultHeight = settings?.crop_height || DEFAULT_SIZE;
 	const drawingPresets = settings?.drawing_presets || [];
-	const drawingModels = [...new Set([
-		...drawingPresets.map(preset => preset.model),
-		...models.map(row => row.model).filter(model =>
-			/(?:^gpt-image-2(?:[.-]|$)|^gemini.*(?:image|nano-banana))/i.test(model)
-			&& !/upscale/i.test(model)),
-	])];
 	const dialog = document.createElement("dialog");
 	dialog.className = "pcap-photo-dialog";
 	dialog.dataset.photoMode = "ai";
@@ -256,7 +261,9 @@ export function openProductImageEditor({
 		for (const tab of dialog.querySelectorAll("[data-photo-tab]")) {
 			tab.disabled = working || (awaitingRedrawSave && tab.dataset.photoTab !== "ai");
 		}
-		for (const control of aiProducts.querySelectorAll("input, select, textarea, button")) control.disabled = working;
+		for (const control of aiProducts.querySelectorAll("input, select, textarea, button")) {
+			control.disabled = working || control.hasAttribute("data-prompt-unchanged");
+		}
 		for (const [entry, tile] of aiSelections) {
 			const action = tile.querySelector("[data-redraw-again], [data-retry-redraw]");
 			if (action) action.disabled = busy || savingRedraws || activeRedraws.has(entry) || !canEdit(entry);
@@ -717,39 +724,62 @@ export function openProductImageEditor({
 				</div>
 					<label>提示词方案<select class="form-control" data-ai-draw-prompt-choice></select></label>
 					<label>提示词<textarea class="form-control" rows="5" data-ai-draw-prompt maxlength="24000"></textarea></label>
+					<div><button type="button" class="btn btn-default btn-xs" data-ai-restore-prompt disabled>恢复</button></div>
 				</div>
 			</div>`;
 		aiProduct.querySelector("h4").textContent = group.title;
 		const aiImages = aiProduct.querySelector(".pcap-ai-images");
 		const aiPrompt = aiProduct.querySelector("[data-ai-draw-prompt]");
 		const promptChoice = aiProduct.querySelector("[data-ai-draw-prompt-choice]");
+		const restorePrompt = aiProduct.querySelector("[data-ai-restore-prompt]");
 		const aiPreset = aiProduct.querySelector("[data-ai-draw-preset]");
 		const aiModel = aiProduct.querySelector("[data-ai-draw-model]");
 		const aiWidth = aiProduct.querySelector("[data-ai-width]");
 		const aiHeight = aiProduct.querySelector("[data-ai-height]");
 		aiPreset.replaceChildren(new Option("自定义", ""),
 			...drawingPresets.map((preset, index) => new Option(preset.preset_name, String(index))));
-		aiModel.replaceChildren(new Option("选择模型", ""), ...drawingModels.map(model => new Option(model, model)));
+		aiModel.replaceChildren(...Object.entries(DRAWING_MODELS).map(([model, label]) => new Option(label, model)));
+		aiModel.value = DEFAULT_DRAWING_MODEL;
 		aiWidth.value = defaultWidth;
 		aiHeight.value = defaultHeight;
+		let originalPrompt = "";
+		let originalChoice = "";
+		const updatePromptChoice = () => {
+			const changed = aiPrompt.value !== originalPrompt;
+			promptChoice.value = changed ? "" : originalChoice;
+			restorePrompt.toggleAttribute("data-prompt-unchanged", !changed);
+			restorePrompt.disabled = !changed;
+		};
+		const loadPrompt = (text, choice = "") => {
+			aiPrompt.value = text;
+			originalPrompt = aiPrompt.value;
+			originalChoice = choice;
+			updatePromptChoice();
+		};
 		const applyPreset = () => {
 			const preset = drawingPresets[aiPreset.value];
 			const prompts = preset?.prompts || [];
 			promptChoice.replaceChildren(new Option("自定义", ""),
 				...prompts.map((prompt, index) => new Option(prompt.prompt_name, String(index))));
-			if (!preset) return;
-			if (prompts.length) promptChoice.value = "0";
-			aiPrompt.value = prompts[0]?.instructions ?? preset.instructions ?? "";
+			if (!preset) {
+				loadPrompt(aiPrompt.value);
+				return;
+			}
+			loadPrompt(prompts[0]?.instructions ?? preset.instructions ?? "", prompts.length ? "0" : "");
 			aiWidth.value = preset.width;
 			aiHeight.value = preset.height;
-			aiModel.value = preset.model;
+			aiModel.value = drawingModel(preset.model);
 		};
 		aiPreset.addEventListener("change", applyPreset);
 		promptChoice.addEventListener("change", () => {
 			const prompt = drawingPresets[aiPreset.value]?.prompts?.[promptChoice.value];
-			if (prompt) aiPrompt.value = prompt.instructions;
+			if (prompt) loadPrompt(prompt.instructions, promptChoice.value);
 		});
-		aiPrompt.addEventListener("input", () => { promptChoice.value = ""; });
+		aiPrompt.addEventListener("input", updatePromptChoice);
+		restorePrompt.addEventListener("click", () => {
+			aiPrompt.value = originalPrompt;
+			updatePromptChoice();
+		});
 		if (drawingPresets.length) aiPreset.value = "0";
 		applyPreset();
 		aiProducts.append(aiProduct);
@@ -1002,12 +1032,10 @@ export function openProductImageEditor({
 			if (!aiSelections.has(entry)) toggleAiImage(entry);
 			jobsByEntry.set(entry, job);
 			const controls = thumbs.get(entry).aiProduct;
-			const model = controls.querySelector("[data-ai-draw-model]");
-			if (![...model.options].some(option => option.value === job.options.model)) {
-				model.add(new Option(job.options.model, job.options.model));
-			}
-			model.value = job.options.model;
-			controls.querySelector("[data-ai-draw-prompt]").value = job.options.prompt;
+			controls.querySelector("[data-ai-draw-model]").value = drawingModel(job.options.model);
+			const prompt = controls.querySelector("[data-ai-draw-prompt]");
+			prompt.value = job.options.prompt;
+			prompt.dispatchEvent(new Event("input"));
 			const sourceSize = job.options.use_source_size === true;
 			aiSelections.get(entry).querySelector("[data-ai-source-size]").checked = sourceSize;
 			if (!sourceSize) {

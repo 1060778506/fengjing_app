@@ -838,13 +838,14 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		update();
 	});
 	return {
-		updateResults(rows) {
+		updateResults(rows, galleries = {}) {
 			if (!dialog.open) return;
 			results.clear();
 			for (const row of rows) results.set(row.id, row);
 			for (const id of selectedResults) if (!results.has(id)) selectedResults.delete(id);
+			if (Object.keys(galleries).length) refreshSkuSources(galleries);
 			renderResults();
-			updateResultControls();
+			update();
 		},
 	};
 }

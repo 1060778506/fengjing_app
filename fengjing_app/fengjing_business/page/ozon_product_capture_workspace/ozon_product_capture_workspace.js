@@ -456,7 +456,15 @@ class OzonProductCaptureWorkspace {
 			}
 			current.record.modified = data.record.modified;
 			current.redraw_results = data.redraw_results || [];
-			editor.updateResults(current.redraw_results);
+			const galleries = Object.fromEntries(Object.entries(data.images).filter(([group, rows]) => {
+				if (!/^sku_(main|detail)_/.test(group)) return false;
+				const previous = current.images[group] || [];
+				return rows.length !== previous.length ||
+					rows.some((row, index) => row.name !== previous[index].name || row.slot !== previous[index].slot);
+			}));
+			Object.assign(current.images, galleries);
+			if (Object.keys(galleries).length) this.renderSkuEditor(this.root.find("[data-sku-scroll]").first().scrollLeft());
+			editor.updateResults(current.redraw_results, galleries);
 		} catch {
 			if (this.pictureEditor === editor) this.editorResultsNeedReload = true;
 		} finally {
@@ -1378,7 +1386,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=29");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=30");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const labels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();

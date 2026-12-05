@@ -709,11 +709,26 @@ def _save_redraw_result(name, task, preset, group, slot, source, content, *, com
 	prompt_name=None):
 	doc = _capture(name, "write", for_update=True)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	existing = edits.get("redraw_results", {}).get(task)
+	if existing:
+		files = _image_files({"attached_to_name": name, "name": existing["name"]})
+		if files:
+			return {"result": {**existing, "url": files[0].file_url, "id": task}, "modified": str(doc.modified)}
 	file = _store_image(doc, content, get_content_hash(content), "webp")
 	row = _add_redraw_result(edits, task, preset, group, slot, source, file, combined=combined,
 		reference_groups=reference_groups, prompt_name=prompt_name)
-	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
-	doc.save()
+	if sku := row.get("source_sku"):
+		sources = reference_groups or [group]
+		gallery = "detail" if all(source_group.startswith("sku_detail_") for source_group in sources) else "main"
+		destination = f"sku_{gallery}_{sku[4:]}"
+		slots = _visible_image_slots(frappe.parse_json(doc.image_groups or "{}"), edits)
+		names = [file_name for _, file_name in slots.get(destination, [])]
+		if file.name not in names:
+			names.append(file.name)
+		_save_sku_galleries(doc, edits, {destination: names})
+	else:
+		doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
+		doc.save()
 	return {"result": row, "modified": str(doc.modified)}
 
 

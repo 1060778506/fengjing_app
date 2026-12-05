@@ -2051,7 +2051,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=37"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=39"), this.optionsRequest,
 			]);
 			if (this.working) return;
 			const products = this.photoProducts(group);
@@ -2085,7 +2085,7 @@ class ProductCaptureWorkspace {
 				detailProductToken = localStorage.getItem(detailSelectionKey);
 			} catch { /* The picker still opens when browser storage is unavailable. */ }
 			task.editor = openProductImageEditor({
-				root: this.root[0], products, selected, settings: this.workbenchSettings, models: this.aiModels,
+				root: this.root[0], products, selected, settings: this.workbenchSettings,
 				detailProductToken, canEdit, initialRedraw,
 				onTaskState: state => {
 					task.state = state;
