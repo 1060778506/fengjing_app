@@ -459,7 +459,7 @@ def get_ozon_capture(name):
 		"images": {group: [{**files[file], "slot": slot} for slot, file in slots if file in files]
 			for group, slots in _visible_image_slots(groups, edits).items()},
 		"videos": stored_capture_video_groups(doc),
-		"max_video_file_size": min(video_upload_limit(frappe.request), SKU_VIDEO_LIMIT - 1),
+		"max_video_file_size": min(video_upload_limit(getattr(frappe.local, "request", None)), SKU_VIDEO_LIMIT - 1),
 		"sku_video_size_limit": SKU_VIDEO_LIMIT,
 		"max_pasted_image_size": PASTED_IMAGE_LIMIT,
 		"redraw_results": [{**row, **files[row["name"]], "id": key,
