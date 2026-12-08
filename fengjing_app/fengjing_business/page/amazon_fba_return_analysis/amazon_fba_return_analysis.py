@@ -314,6 +314,84 @@ def _in_date_range(day, start_day, end_day):
     return (not start_day or day >= start_day) and (not end_day or day <= end_day)
 
 
+@frappe.whitelist()
+def get_finance_return_summary(date_from=None, date_to=None, search=None, store=None,
+                               country=None, marketplace_id=None):
+    """Count the stock ledger movements once, independently of return order matching."""
+    start = getdate(date_from) if date_from else None
+    end = getdate(date_to) if date_to else None
+    if start and end and start > end:
+        frappe.throw("退货开始日期不能晚于结束日期")
+
+    filters = [["event_type", "in", ["CustomerReturns", "VendorReturns"]]]
+    if start:
+        filters.append(["event_at", ">=", start])
+    if end:
+        filters.append(["event_at", "<", end + timedelta(days=1)])
+    for field, value in (("cost_center", store), ("country", country), ("marketplace_id", marketplace_id)):
+        if value:
+            filters.append([field, "=", value])
+    events = frappe.get_all(INVENTORY_LEDGER_DETAIL_DOCTYPE, filters=filters, fields=[
+        "name", "amazon_store", "cost_center", "country", "marketplace_id", "seller_sku",
+        "asin", "fnsku", "product_name", "corresponding_item", "corresponding_item_name",
+        "event_at", "event_type", "disposition", "quantity", "reference_id",
+    ], order_by="event_at desc, name", limit_page_length=MAX_ROWS + 1)
+    truncated = len(events) > MAX_ROWS
+    events = [event for event in events[:MAX_ROWS]
+              if (event.event_type == "CustomerReturns" and event.quantity > 0)
+              or (event.event_type == "VendorReturns" and event.quantity < 0)]
+    if not events:
+        return {"rows": [], "truncated": truncated}
+
+    skus = {event.seller_sku for event in events}
+    all_returns, returns_truncated = _unique_returns()
+    returns = [row for row in all_returns if row.seller_sku in skus and row.report_day]
+    matches = _inventory_events_for_returns(returns, all_returns)
+    event_names = {event.name for event in events}
+    matched_months, searched_events = {}, set()
+    query = str(search or "").strip().lower()
+    for row in returns:
+        for event in matches.get(row.name, ()):
+            if event["name"] not in event_names:
+                continue
+            if event["match"] in {"reference", "conditions"}:
+                matched_months[event["name"]] = row.report_month
+            if query and query in str(row.order_id or "").lower():
+                searched_events.add(event["name"])
+
+    _item_info(events)
+    groups = {}
+    for event in events:
+        item_id = event.corresponding_item or event.item_id
+        item_name = event.corresponding_item_name or event.item_name or event.product_name
+        if query and event.name not in searched_events and query not in " ".join(str(value or "") for value in (
+            event.seller_sku, event.asin, event.fnsku, event.product_name, event.reference_id, item_id, item_name,
+        )).lower():
+            continue
+        month = getdate(event.event_at).isoformat()[:7]
+        key = (month, event.amazon_store, event.marketplace_id, event.seller_sku, item_id)
+        row = groups.setdefault(key, {
+            "month": month, "store": event.cost_center or event.amazon_store,
+            "country": event.country, "sku": event.seller_sku, "item_id": item_id, "item_name": item_name,
+            "received": 0, "sellable": 0, "unsellable": 0, "unknown": 0,
+            "removed": 0, "cross_month_removed": 0, "unmatched_removed": 0,
+        })
+        if event.event_type == "CustomerReturns":
+            row["received"] += event.quantity
+            condition = ("unknown" if not event.disposition else
+                         "sellable" if event.disposition == "SELLABLE" else "unsellable")
+            row[condition] += event.quantity
+        else:
+            row["removed"] -= event.quantity
+            return_month = matched_months.get(event.name)
+            if not return_month:
+                row["unmatched_removed"] -= event.quantity
+            elif return_month < month:
+                row["cross_month_removed"] -= event.quantity
+
+    return {"rows": list(groups.values()), "truncated": truncated or returns_truncated}
+
+
 def _returns_by_inventory_month(returns, inventory_events, start_day, end_day):
     matched_results = {"reference", "conditions"}
     rows = []

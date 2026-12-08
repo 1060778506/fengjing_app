@@ -43,8 +43,12 @@ class AmazonFinancePage {
           <div class="af-loading"><i></i>正在分析财务交易…</div><main class="af-content"><section class="af-kpis"></section>
           <section class="af-card af-table-card"><header><div><h2>完整交易明细</h2><span class="af-table-count"></span></div><div class="af-table-actions"><a class="af-profit-link" href="https://sellercentral.amazon.com/manage/profit-analytics?" target="_blank" rel="noopener noreferrer">费用分配</a><a class="af-profit-link" href="https://sellercentral.amazon.com/manage/shipments" target="_blank" rel="noopener noreferrer">管理货件</a><a class="af-profit-link" href="https://sellercentral.amazon.com/awd/reports/fee?reportType=AwdOutboundTransportationFee" target="_blank" rel="noopener noreferrer">AWD费用</a><a class="af-profit-link af-return-links" href="https://sellercentral.amazon.com/reportcentral/CUSTOMER_RETURNS/0" target="_blank" rel="noopener noreferrer">退货管理</a><button class="af-summary-toggle" type="button">汇总明细</button><div class="af-pages"></div><button class="af-table-expand" type="button" title="放大交易明细" aria-label="放大交易明细"><svg class="af-expand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><svg class="af-compress-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg></button></div></header><div class="af-detail-tabs"></div><div class="af-table-wrap"><table><thead></thead><tbody></tbody></table></div><div class="af-summary-overlay" hidden><div class="af-summary-backdrop" data-summary-close></div><aside class="af-summary-drawer" role="dialog" aria-label="汇总明细"><header><div><h3>汇总明细</h3><span class="af-summary-count"></span></div><button type="button" data-summary-close aria-label="关闭汇总明细">×</button></header><p>按交易类型、交易内容和币种汇总当前筛选范围，包含所有分页。</p><div class="af-summary-body"></div></aside></div></section>
           <section class="af-card af-returns-card">
-            <header><div><h2>后-FBA客户退货</h2><span class="af-return-count"></span></div></header>
+            <header><div><h2>后-FBA客户退货</h2><span class="af-return-count"></span></div><button class="af-return-summary-toggle" type="button" aria-expanded="false" aria-controls="af-return-summary">汇总明细</button></header>
             <p class="af-returns-note">按美西退货时间筛选。入库和移除日期见库存流水。</p><div class="af-return-metrics"></div>
+            <section class="af-return-summary" id="af-return-summary" aria-label="FBA客户退货汇总明细" hidden>
+              <p>按库存分类账日期汇总。移除出库包含跨月和待核对数量。待核对的出库已有流水，具体退货订单待确认。</p>
+              <div class="af-return-summary-body" aria-live="polite"></div>
+            </section>
             <div class="af-returns-table-wrap"><table><thead><tr><th>退货时间（美西）</th><th>订单</th><th>商品 / SKU</th><th>商品状态</th><th>处理状态</th><th>数量</th><th>原记录</th></tr></thead><tbody><tr><td colspan="7" class="af-empty">正在加载退货记录…</td></tr></tbody></table></div><footer class="af-return-pages"></footer>
           </section>
           <section class="af-currencies"></section>
@@ -121,6 +125,8 @@ class AmazonFinancePage {
         let timer;this.$.on('change','[data-filter]:not([data-filter=search])',e=>{if(['date_from','date_to'].includes(e.currentTarget.dataset.filter)){this.selectedMonths.clear();this.monthSelectionStarted=false;this.renderMonthButtons()}this.pageNo=1;this.returnPage=1;this.load()}).on('input','[data-filter=search]',()=>{clearTimeout(timer);timer=setTimeout(()=>{this.pageNo=1;this.returnPage=1;this.load()},400)});
         this.$.on('click','[data-page]',e=>{this.pageNo=+e.currentTarget.dataset.page;this.load()}).on('click','.af-bind',e=>this.bindItem($(e.currentTarget).data())).on('click','[data-copy]',e=>{frappe.utils.copy_to_clipboard(String($(e.currentTarget).data('copy')||''));frappe.show_alert({message:'已复制',indicator:'green'})});
         this.$.on('click','[data-return-page]',e=>{this.returnPage=+e.currentTarget.dataset.returnPage;this.loadReturnCard()});
+        this.$.on('click','.af-return-summary-toggle',()=>this.toggleReturnSummary());
+        this.$.on('click','[data-return-summary-retry]',()=>this.loadReturnSummary());
         this.$.on('click','[data-detail-group]',e=>{
             const group=e.currentTarget.dataset.detailGroup;
             if(!group||group===this.detailGroup)return;
@@ -140,11 +146,6 @@ class AmazonFinancePage {
         this.$.on('click','[data-journal-summary-copy]',e=>{
             const {journalSummaryCopy,journalSummaryGroup}=e.currentTarget.dataset;
             this.copyPlatformJournalColumn(journalSummaryCopy,Number(journalSummaryGroup));
-        });
-        this.$.on('change','[data-receivable-row]',e=>{
-            const select=e.currentTarget;
-            const row=this.data?.journal_summary?.[select.dataset.receivableGroup]?.rows?.[select.dataset.receivableRow];
-            if(row?.receivable_account)row.account=select.value===row.receivable_account?select.value:'';
         });
         this.$.on('click','[data-funds-summary-copy]',e=>this.copyFundsSummaryColumn(e.currentTarget.dataset.fundsSummaryCopy));
         this.$.on('click','[data-order-sku-copy]',e=>this.copyOrderSkuColumn(e.currentTarget.dataset.orderSkuCopy));
@@ -173,7 +174,7 @@ class AmazonFinancePage {
     }
     toggleTableExpand(force){const card=this.$.find('.af-table-card'),expand=typeof force==='boolean'?force:!card.hasClass('is-expanded');card.toggleClass('is-expanded',expand);$('body').toggleClass('af-table-expanded',expand);card.find('.af-table-expand').attr({'title':expand?'还原交易明细':'放大交易明细','aria-label':expand?'还原交易明细':'放大交易明细'})}
     toggleSummary(force){const open=typeof force==='boolean'?force:!this.summaryOpen;if(open&&!this.detailGroup)return;this.summaryOpen=open;const card=this.$.find('.af-table-card');card.toggleClass('af-summary-visible',this.summaryOpen);card.find('.af-summary-overlay').prop('hidden',!this.summaryOpen);card.find('.af-summary-toggle').toggleClass('active',this.summaryOpen);if(this.summaryOpen)this.renderSummary()}
-    summaryCostCenterKey(row){return JSON.stringify([row.store,row.marketplace_id,row.currency,row.transaction_type,row.description,row.sku,row.item_id,row.shipment_id||'',Number(row.net)>0])}
+    summaryCostCenterKey(row){return JSON.stringify([row.store,row.marketplace_id,row.currency,row.transaction_type,row.description,row.sku,row.item_id,row.shipment_id||'',row.account,Number(row.net)>0])}
     logisticsSummaryAmount(row,column){
         const net=Number(row.net||0);
         return Math.max(column==='debit'?-net:net,0);
@@ -243,16 +244,9 @@ class AmazonFinancePage {
                 const heading=removal&&key==='item'?'SKU / 物料':label;
                 return `<th scope="col"><button type="button" class="af-journal-copy" data-journal-summary-copy="${key}" data-journal-summary-group="${index}" title="点击复制${label}整列">${heading}${removal?'':' ⧉'}</button></th>`;
             }).join('');
-            const rows=group.rows.map((row,rowIndex)=>`<tr>${AMAZON_JOURNAL_COLUMNS.map(([key])=>{
+            const rows=group.rows.map(row=>`<tr>${AMAZON_JOURNAL_COLUMNS.map(([key])=>{
                 if(AMAZON_JOURNAL_AMOUNT_COLUMNS.has(key))return `<td class="num">${row[key]?this.esc(this.money(row[key],group.currency)):'—'}</td>`;
                 if(removal&&key==='item'&&(row.item||row.sku))return `<td>${this.summarySkuItem({...row,item_id:row.item})}</td>`;
-                if(key==='account'&&row.receivable_account){
-                    const account=this.esc(row.receivable_account);
-                    return `<td><select class="af-summary-cost-center" data-receivable-group="${index}" data-receivable-row="${rowIndex}" aria-label="入库缺失赔偿科目">
-                        <option value="">待确认科目</option>
-                        <option value="${account}" ${row.account?'selected':''}>${account}</option>
-                    </select></td>`;
-                }
                 const value=this.esc(row[key]||'');
                 const cellClass=removal?{cost_center:'af-order-sku-cost-center',account:'af-order-sku-fee-account'}[key]:null;
                 return `<td${cellClass?` class="${cellClass}"`:''} title="${value}">${value||'—'}</td>`;
@@ -263,8 +257,7 @@ class AmazonFinancePage {
             const tableClass=removal?'af-order-table af-order-sku-grid af-removal-journal-grid':'af-summary-table-wrap';
             return `<section class="${removal?'af-removal-journal-summary':'af-journal-summary'}">
                 ${heading}
-                ${group.rows.some(row=>!row.account&&!row.receivable_account)?'<p class="af-summary-balance is-mismatched">部分交易的科目需在粘贴后补齐。</p>':''}
-                ${group.rows.some(row=>row.receivable_account)?'<p class="af-summary-balance">已确认应收赔偿的行可选「其他应收款」冲销。填凭证时使用原应收记录的往来单位。</p>':''}
+                ${group.rows.some(row=>!row.account)?'<p class="af-summary-balance is-mismatched">部分交易的科目需在粘贴后补齐。</p>':''}
                 <div class="${tableClass}"><table aria-label="${AMAZON_JOURNAL_SUMMARY_TITLES[this.detailGroup]}汇总明细"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>
             </section>`;
         }).join('');
@@ -360,7 +353,10 @@ class AmazonFinancePage {
         this.renderMonthButtons();this.renderCountryButtons();this.fillOptions();this.renderKpis();this.renderCurrencies();this.renderCharts();this.renderProducts();this.renderSettlements();this.renderTable();
         this.$.find('.af-returns-card').prop('hidden',pending);
         if(pending)this.returnRequestId=(this.returnRequestId||0)+1;
-        else this.loadReturnCard();
+        else {
+            this.loadReturnCard();
+            if(!this.$.find('.af-return-summary').prop('hidden'))this.loadReturnSummary();
+        }
         if(this.summaryOpen)this.renderSummary();
     }
     fillOptions(){['store','marketplace_id','currency_code','transaction_type','transaction_status'].forEach(k=>{const e=this.$.find(`[data-filter=${k}]`),v=e.val(),values=[...(this.data.options?.[k]||[])];if(v&&!values.includes(v))values.unshift(v);const o=values.map(x=>`<option value="${this.esc(x)}">${this.esc(this.translate(x))}</option>`).join('');e.html(`<option value="">全部</option>${o}`).val(v||'')})}
@@ -568,6 +564,45 @@ class AmazonFinancePage {
             ${row.adjustment?`<span class="af-order-sku-adjustment">${this.esc(adjustmentLabel)}</span>`:''}
             ${name}</div>
         </div>`;
+    }
+    toggleReturnSummary(){
+        const panel=this.$.find('.af-return-summary'),open=panel.prop('hidden');
+        panel.prop('hidden',!open);
+        this.$.find('.af-return-summary-toggle').attr('aria-expanded',String(open));
+        if(open)this.loadReturnSummary();
+    }
+    async loadReturnSummary(){
+        const requestId=this.returnSummaryRequestId=(this.returnSummaryRequestId||0)+1;
+        const {date_from,date_to,search,store,country,marketplace_id}=this.filters();
+        const body=this.$.find('.af-return-summary-body');
+        body.html('<p class="af-empty">正在汇总库存流水…</p>');
+        try{
+            const response=await frappe.call({
+                method:'fengjing_app.fengjing_business.page.amazon_fba_return_analysis.amazon_fba_return_analysis.get_finance_return_summary',
+                args:{date_from,date_to,search,store,country,marketplace_id},
+            });
+            if(requestId!==this.returnSummaryRequestId)return;
+            this.renderReturnSummary(body,response.message||{});
+        }catch(error){
+            if(requestId!==this.returnSummaryRequestId)return;
+            console.error(error);
+            body.html('<p class="af-empty">汇总加载失败。 <button type="button" data-return-summary-retry>重试</button></p>');
+        }
+    }
+    renderReturnSummary(body,data){
+        const rows=(data.rows||[]).map(row=>`<tr>
+            <td>${this.esc(row.month)}</td><td>${this.esc(row.store||'—')}<small>${this.esc(this.translate(row.country||''))}</small></td>
+            <td>${this.esc(row.item_name||row.sku||'—')}<small>${this.esc([row.sku,row.item_id].filter(Boolean).join(' · '))}</small></td>
+            <td class="num">${this.num(row.received)}</td><td class="num">${this.num(row.sellable)}</td>
+            <td class="num">${this.num(row.unsellable)}</td><td class="num">${this.num(row.unknown)}</td>
+            <td class="num">${this.num(row.removed)}</td><td class="num">${this.num(row.cross_month_removed)}</td>
+            <td class="num">${this.num(row.unmatched_removed)}</td>
+        </tr>`).join('');
+        const warning=data.truncated?'<p class="af-warning">数据超过处理上限，请缩小日期范围核对完整汇总。</p>':'';
+        body.html(warning+(rows?`<div class="af-returns-table-wrap"><table aria-label="FBA客户退货库存汇总"><thead><tr>
+            <th>库存月份</th><th>店铺 / 站点</th><th>商品 / SKU</th><th>退货入库</th><th>可售</th><th>不可售</th>
+            <th>未判定</th><th>移除出库</th><th>其中跨月</th><th>其中待核对</th>
+        </tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="af-empty">当前筛选范围内没有退货入库或移除流水。</p>'));
     }
     async loadReturnCard(){
         const requestId=this.returnRequestId=(this.returnRequestId||0)+1;

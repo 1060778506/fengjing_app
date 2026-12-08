@@ -60,11 +60,16 @@ ORDER_ADJUSTMENT_LABELS = {
     "unallocated_net_difference": "净额差额（待核对）",
 }
 ORDER_MARKETPLACE_TAX_PAIRS = (
-    ("OurPriceTax", "MarketplaceFacilitatorTax-Principal"),
-    ("ShippingTax", "MarketplaceFacilitatorTax-Shipping"),
+    ("OurPriceTax", "MarketplaceFacilitatorTax-Principal", "marketplace_collected"),
+    ("ShippingTax", "MarketplaceFacilitatorTax-Shipping", "marketplace_collected"),
+    ("OurPriceTax", "MarketplaceFacilitatorVAT-Principal", "marketplace_collected_vat"),
+    ("ShippingTax", "MarketplaceFacilitatorVAT-Shipping", "marketplace_collected_vat"),
 )
-ORDER_MARKETPLACE_TAX_CODES = {
-    code: f"marketplace_collected:{code}" for pair in ORDER_MARKETPLACE_TAX_PAIRS for code in pair
+# Keep the paired tax types distinct through the SKU price split and rounding.
+ORDER_MARKETPLACE_TAX_LABELS = {
+    f"{prefix}:{code}": ORDER_ADJUSTMENT_LABELS[code]
+    for tax_code, withheld_code, prefix in ORDER_MARKETPLACE_TAX_PAIRS
+    for code in (tax_code, withheld_code)
 }
 ORDER_TOTAL_FIELDS = ("net", "sales", "shipping")
 ORDER_FEE_ACCOUNTS = {
@@ -76,7 +81,7 @@ ORDER_FEE_ACCOUNTS = {
     "adjustments:GiftwrapPrincipal": "5001_fj",
     "adjustments:OurPriceDiscount": "5001_fj",
     "adjustments:ShippingDiscount": "5001_fj",
-    **{f"adjustments:{code}": "222105_fj" for code in ORDER_MARKETPLACE_TAX_CODES.values()},
+    **{f"adjustments:{code}": "222105_fj" for code in ORDER_MARKETPLACE_TAX_LABELS},
 }
 REFUND_FEE_LABELS = {
     **ORDER_FEE_LABELS,
@@ -109,12 +114,13 @@ DETAIL_GROUPS = (
 )
 LOGISTICS_ACCOUNT = "540103_fj - 海运费用【主营业务成本】 - 丰境"
 STORAGE_ACCOUNT = "560105_fj - 平台仓储费【销售费用】 - 丰境"
+AFTER_SALES_ACCOUNT = "560108_fj - 平台售后费【销售费用】 - 丰境"
+OTHER_PLATFORM_FEE_ACCOUNT = "560197_fj - 平台其他费【销售费用】 - 丰境"
 STORAGE_DESCRIPTIONS = {"FBAStorageBilling", "STARStorageBilling"}
 DEFAULT_COST_CENTER = "亚马逊-美国-Neighbor's house-A1VOX5X8GAU17J - 丰境"
 JOURNAL_DETAIL_GROUPS = {"removal", "service", "adjustment"}
-INVENTORY_REIMBURSEMENT_RECEIVABLE = "1221_fj"
 JOURNAL_ACCOUNT_NUMBERS = {
-    "101204_fj", INVENTORY_REIMBURSEMENT_RECEIVABLE, "5051_fj", "5301_fj", "560104_fj", "560108_fj",
+    "101204_fj", "5051_fj", "5301_fj", "560104_fj", "560108_fj",
 }
 LIQUIDATION_JOURNAL_COMPONENTS = (
     ("gross_recovery", "清算回收收入", "5051_fj"),
@@ -561,7 +567,7 @@ def _journal_counterparts(row, net):
         return [(label, "560104_fj", -net)]
     if row.transaction_type == "FBAInventoryReimbursement":
         if row.description == "MISSING_FROM_INBOUND" and net > 0:
-            return [("入库缺失赔偿", INVENTORY_REIMBURSEMENT_RECEIVABLE, -net)]
+            return [("入库缺失赔偿", "5301_fj", -net)]
         label = "FBA仓库损坏赔偿" if row.description == "WAREHOUSE_DAMAGE" else row.description or "FBA库存赔偿"
         return [(label, "5301_fj", -net)]
     return [(row.description or row.transaction_type or "平台调整", "", -net)]
@@ -634,9 +640,6 @@ def _platform_journal_summary(rows, mappings, *, posted=False):
                 "foreign_debit": debit if use_foreign_input else 0,
                 "foreign_credit": credit if use_foreign_input else 0,
             }
-            if account_number == INVENTORY_REIMBURSEMENT_RECEIVABLE and account:
-                # Confirm the earlier receivable before using this settlement counterpart.
-                journal_row.update(account="", receivable_account=account.name)
             if removal and not platform:
                 journal_row.update(sku=row.sku, item_name=row.item_name, item_image=row.item_image,
                                    product_name=row.product_name)
@@ -986,6 +989,33 @@ def _available_months():
     return [f"{today.year}-{month:02d}" for month in range(first_month, today.month + 1)]
 
 
+def _after_sales_disposal_orders(rows):
+    order_ids = {row.amazon_order_id for row in rows
+                 if row.description == "FBADisposal" and row.amazon_order_id}
+    # Refunds and returns can precede the month of the disposal fee.
+    refunds = _read_order_summary_rows(
+        DOCTYPE, ["store", "marketplace_id", "amazon_order_id"],
+        {"transaction_type": ["in", ["Refund", "RefundEvent"]]}, "amazon_order_id", order_ids,
+    )
+    returns = _read_order_summary_rows(
+        "Amazon FBA Customer Return", ["cost_center", "marketplace_id", "order_id"], {}, "order_id", order_ids,
+    )
+    return {
+        (row.store, row.marketplace_id, row.amazon_order_id) for row in refunds
+    } | {
+        (row.cost_center, row.marketplace_id, row.order_id) for row in returns
+    }
+
+
+def _logistics_summary_account(row, after_sales_orders):
+    if row.description in STORAGE_DESCRIPTIONS:
+        return STORAGE_ACCOUNT
+    if row.description == "FBADisposal":
+        order = (row.store, row.marketplace_id, row.amazon_order_id)
+        return AFTER_SALES_ACCOUNT if order in after_sales_orders else OTHER_PLATFORM_FEE_ACCOUNT
+    return LOGISTICS_ACCOUNT
+
+
 def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=None):
     """Summarize every filtered detail row, including rows outside the current page."""
     grouped = {}
@@ -993,6 +1023,7 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
     row_mismatches = []
     amount_fields = ("net", "sales", "fees")
     logistics = detail_group == "logistics"
+    after_sales_orders = _after_sales_disposal_orders(rows) if logistics else set()
     item_sku_candidates = defaultdict(set)
     if logistics:
         for mapping in mappings or []:
@@ -1004,6 +1035,7 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
 
     for row in rows:
         currency = row.currency_code or "未知"
+        account = _logistics_summary_account(row, after_sales_orders) if logistics else ""
         net = row.get("display_net_amount") if detail_group == "refund" else None
         amounts = {
             "net": Decimal(str(_money(row.net_amount if net is None else net))),
@@ -1074,7 +1106,7 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
                 currency, row.transaction_type or "未分类", row.description or "", sku, item_id,
                 shipment_key)
             if logistics:
-                key += (part_amounts["net"] > 0,)
+                key += (account, part_amounts["net"] > 0)
             group = grouped.setdefault(key, {
                 "currency": currency, "transaction_type": row.transaction_type or "未分类",
                 "description": row.description or "", "sku": sku, "item_id": item_id, "count": 0,
@@ -1082,8 +1114,7 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
                 "store": row.store or "", "marketplace_id": row.marketplace_id or "",
                 "cost_center": ((row.store if row.store in (cost_centers or []) else DEFAULT_COST_CENTER)
                                 if logistics else ""),
-                "account": (STORAGE_ACCOUNT if row.description in STORAGE_DESCRIPTIONS
-                            else LOGISTICS_ACCOUNT) if logistics else "",
+                "account": account,
                 "manual_items": [],
                 **{field: Decimal(0) for field in amount_fields},
             })
@@ -1431,11 +1462,11 @@ def _order_sku_summary(rows, truncated, detail_group="order"):
         amounts = _refund_amounts(row) if refund else _order_summary_amounts(row.currency_code or "未知", row)
         if not refund and row.marketplace_id == "ATVPDKIKX0DER":
             adjustments = amounts["adjustments"]
-            for tax_code, withheld_code in ORDER_MARKETPLACE_TAX_PAIRS:
+            for tax_code, withheld_code, prefix in ORDER_MARKETPLACE_TAX_PAIRS:
                 tax = adjustments.get(tax_code, 0)
                 if tax > 0 and tax == -adjustments.get(withheld_code, 0):
-                    adjustments[ORDER_MARKETPLACE_TAX_CODES[tax_code]] = adjustments.pop(tax_code)
-                    adjustments[ORDER_MARKETPLACE_TAX_CODES[withheld_code]] = adjustments.pop(withheld_code)
+                    adjustments[f"{prefix}:{tax_code}"] = adjustments.pop(tax_code)
+                    adjustments[f"{prefix}:{withheld_code}"] = adjustments.pop(withheld_code)
         # Preserve the original refund prices and their own fee amounts.
         for line in _order_sku_price_lines(amounts) if refund else (amounts,):
             direction = (1 if line["sales"] > 0 else -1) if refund else 0
@@ -1462,7 +1493,7 @@ def _order_sku_summary(rows, truncated, detail_group="order"):
         "shipping_label": "退款运费调整" if refund else "配送收入",
         "adjustment_labels": REFUND_ADJUSTMENT_LABELS if refund else {
             **ORDER_ADJUSTMENT_LABELS,
-            **{mapped: ORDER_ADJUSTMENT_LABELS[code] for code, mapped in ORDER_MARKETPLACE_TAX_CODES.items()},
+            **ORDER_MARKETPLACE_TAX_LABELS,
         },
         "fee_accounts": _fee_accounts_by_cost_center(
             {row.store for row in rows if row.store}, REFUND_FEE_ACCOUNTS if refund else ORDER_FEE_ACCOUNTS,

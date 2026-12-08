@@ -27,9 +27,9 @@
 .af-table-actions{flex-wrap:wrap;justify-content:flex-end}
 .af-profit-link{height:32px;padding:0 13px;display:inline-flex;align-items:center;border:1px solid #c8d8ed;border-radius:9px;background:#f3f8ff;color:#275f9f;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap}
 .af-profit-link:hover{border-color:#8bb2e6;background:#e9f3ff;color:#174d89;text-decoration:none}
-.af-summary-toggle{height:32px;padding:0 13px;border:1px solid #6d5bd0;border-radius:9px;background:#f3f0ff;color:#5843bd;font-size:12px;font-weight:700;cursor:pointer}
+.af-summary-toggle,.af-return-summary-toggle{height:32px;padding:0 13px;border:1px solid #6d5bd0;border-radius:9px;background:#f3f0ff;color:#5843bd;font-size:12px;font-weight:700;cursor:pointer}
 .af-summary-toggle:disabled{opacity:.45;cursor:not-allowed}
-.af-summary-toggle.active{background:#6652cf;color:#fff}
+.af-summary-toggle.active,.af-return-summary-toggle[aria-expanded=true]{background:#6652cf;color:#fff}
 .af-table-card.af-summary-visible:not(.is-expanded){min-height:min(720px,calc(100vh - 100px))}
 .af-summary-overlay[hidden]{display:none!important}
 .af-summary-overlay{position:absolute;z-index:5;inset:0}
@@ -127,6 +127,10 @@
 .af-return-metrics strong{display:block;color:#1d425a;font-size:17px;line-height:1.3}
 .af-return-metrics span{display:block;margin-top:3px;color:#7b8b9c;font-size:10px}
 .af-return-metrics>p{color:#a86415;font-size:11px}
+.af-return-summary{margin:0 18px 13px;border:1px solid #e3eaf2;border-radius:10px;background:#f8fbfd;overflow:hidden}
+.af-return-summary[hidden]{display:none}
+.af-return-summary>p{margin:0;padding:10px 12px;color:#60758a;font-size:11px;line-height:1.6}
+.af-return-summary-body .af-returns-table-wrap{max-height:360px}
 .af-returns-table-wrap{max-height:550px;overflow:auto}
 .af-returns-table-wrap table{width:100%;min-width:850px;border-collapse:collapse}
 .af-returns-table-wrap th,.af-returns-table-wrap td{padding:10px 12px;border-top:1px solid #e9eef4;font-size:11px;text-align:left;vertical-align:middle}
