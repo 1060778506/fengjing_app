@@ -112,7 +112,10 @@ STORAGE_ACCOUNT = "560105_fj - 平台仓储费【销售费用】 - 丰境"
 STORAGE_DESCRIPTIONS = {"FBAStorageBilling", "STARStorageBilling"}
 DEFAULT_COST_CENTER = "亚马逊-美国-Neighbor's house-A1VOX5X8GAU17J - 丰境"
 JOURNAL_DETAIL_GROUPS = {"removal", "service", "adjustment"}
-JOURNAL_ACCOUNT_NUMBERS = {"101204_fj", "5051_fj", "5301_fj", "560104_fj", "560108_fj"}
+INVENTORY_REIMBURSEMENT_RECEIVABLE = "1221_fj"
+JOURNAL_ACCOUNT_NUMBERS = {
+    "101204_fj", INVENTORY_REIMBURSEMENT_RECEIVABLE, "5051_fj", "5301_fj", "560104_fj", "560108_fj",
+}
 LIQUIDATION_JOURNAL_COMPONENTS = (
     ("gross_recovery", "清算回收收入", "5051_fj"),
     ("processing_fee", "清算处理费", "560108_fj"),
@@ -316,7 +319,7 @@ def _transaction_group(row):
         return "removal"
     if transaction_type in {"Refund", "RefundEvent"}:
         return "refund" if row.get("amazon_order_id") else "adjustment"
-    if transaction_type in {"Chargeback", "ChargebackEvent"}:
+    if transaction_type in {"Chargeback", "ChargebackEvent", "FBAInventoryReimbursement"}:
         return "adjustment"
     if re.search(r"StorageBilling|StorageFee|LongTermStorage|STARStorage", value, re.I):
         return "logistics"
@@ -332,7 +335,7 @@ def _transaction_group(row):
         r"Disbursement|DebtPayment|Reserve", value, re.I
     ):
         return "funds"
-    if transaction_type in {"Adjustment", "FBAInventoryReimbursement", "Retrocharge"} or re.search(
+    if transaction_type in {"Adjustment", "Retrocharge"} or re.search(
         r"Adjustment|Reimbursement|Clawback|WAREHOUSE_LOST|WAREHOUSE_DAMAGE|MISSING_FROM_INBOUND",
         value,
         re.I,
@@ -557,6 +560,8 @@ def _journal_counterparts(row, net):
         label = "店铺订阅费" if row.description == "Subscription" else row.description or "平台服务费"
         return [(label, "560104_fj", -net)]
     if row.transaction_type == "FBAInventoryReimbursement":
+        if row.description == "MISSING_FROM_INBOUND" and net > 0:
+            return [("入库缺失赔偿", INVENTORY_REIMBURSEMENT_RECEIVABLE, -net)]
         label = "FBA仓库损坏赔偿" if row.description == "WAREHOUSE_DAMAGE" else row.description or "FBA库存赔偿"
         return [(label, "5301_fj", -net)]
     return [(row.description or row.transaction_type or "平台调整", "", -net)]
@@ -629,6 +634,9 @@ def _platform_journal_summary(rows, mappings, *, posted=False):
                 "foreign_debit": debit if use_foreign_input else 0,
                 "foreign_credit": credit if use_foreign_input else 0,
             }
+            if account_number == INVENTORY_REIMBURSEMENT_RECEIVABLE and account:
+                # Confirm the earlier receivable before using this settlement counterpart.
+                journal_row.update(account="", receivable_account=account.name)
             if removal and not platform:
                 journal_row.update(sku=row.sku, item_name=row.item_name, item_image=row.item_image,
                                    product_name=row.product_name)
@@ -984,8 +992,9 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
     currencies = {}
     row_mismatches = []
     amount_fields = ("net", "sales", "fees")
+    logistics = detail_group == "logistics"
     item_sku_candidates = defaultdict(set)
-    if detail_group == "logistics":
+    if logistics:
         for mapping in mappings or []:
             if mapping.get("平台sku") and mapping.get("物料id"):
                 item_sku_candidates[(mapping.get("店铺") or "", mapping.get("站点id") or "",
@@ -995,7 +1004,6 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
 
     for row in rows:
         currency = row.currency_code or "未知"
-        logistics = detail_group == "logistics"
         net = row.get("display_net_amount") if detail_group == "refund" else None
         amounts = {
             "net": Decimal(str(_money(row.net_amount if net is None else net))),
@@ -1065,6 +1073,8 @@ def _summarize_detail_rows(rows, detail_group="", mappings=None, cost_centers=No
             key = ((row.store or "", row.marketplace_id or "") if logistics else ()) + (
                 currency, row.transaction_type or "未分类", row.description or "", sku, item_id,
                 shipment_key)
+            if logistics:
+                key += (part_amounts["net"] > 0,)
             group = grouped.setdefault(key, {
                 "currency": currency, "transaction_type": row.transaction_type or "未分类",
                 "description": row.description or "", "sku": sku, "item_id": item_id, "count": 0,

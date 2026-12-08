@@ -11,6 +11,10 @@ const AMAZON_JOURNAL_COLUMNS = [
 ];
 const AMAZON_JOURNAL_AMOUNT_COLUMNS = new Set(['foreign_debit','foreign_credit','debit','credit']);
 const AMAZON_JOURNAL_SUMMARY_TITLES = {removal:'移除货件',service:'订阅与服务',adjustment:'调整与赔偿'};
+const AMAZON_LOGISTICS_COPY_COLUMNS = {
+    cost_center:'成本中心', item:'关联物料', account:'科目表',
+    debit:'借方金额', credit:'贷方金额', description:'交易内容',
+};
 const AMAZON_SKU_GROUP_LABELS = {order:'订单',refund:'退款'};
 const AMAZON_FUNDS_COLUMNS = [
     ['store','店铺 / 站点'], ['description','交易内容'], ['amount','原币金额'], ['currency','原币币种'],
@@ -137,6 +141,11 @@ class AmazonFinancePage {
             const {journalSummaryCopy,journalSummaryGroup}=e.currentTarget.dataset;
             this.copyPlatformJournalColumn(journalSummaryCopy,Number(journalSummaryGroup));
         });
+        this.$.on('change','[data-receivable-row]',e=>{
+            const select=e.currentTarget;
+            const row=this.data?.journal_summary?.[select.dataset.receivableGroup]?.rows?.[select.dataset.receivableRow];
+            if(row?.receivable_account)row.account=select.value===row.receivable_account?select.value:'';
+        });
         this.$.on('click','[data-funds-summary-copy]',e=>this.copyFundsSummaryColumn(e.currentTarget.dataset.fundsSummaryCopy));
         this.$.on('click','[data-order-sku-copy]',e=>this.copyOrderSkuColumn(e.currentTarget.dataset.orderSkuCopy));
         this.$.on('change','[data-summary-cost-key]',e=>this.summaryCostCenters.set(e.currentTarget.dataset.summaryCostKey,e.currentTarget.value));
@@ -164,7 +173,11 @@ class AmazonFinancePage {
     }
     toggleTableExpand(force){const card=this.$.find('.af-table-card'),expand=typeof force==='boolean'?force:!card.hasClass('is-expanded');card.toggleClass('is-expanded',expand);$('body').toggleClass('af-table-expanded',expand);card.find('.af-table-expand').attr({'title':expand?'还原交易明细':'放大交易明细','aria-label':expand?'还原交易明细':'放大交易明细'})}
     toggleSummary(force){const open=typeof force==='boolean'?force:!this.summaryOpen;if(open&&!this.detailGroup)return;this.summaryOpen=open;const card=this.$.find('.af-table-card');card.toggleClass('af-summary-visible',this.summaryOpen);card.find('.af-summary-overlay').prop('hidden',!this.summaryOpen);card.find('.af-summary-toggle').toggleClass('active',this.summaryOpen);if(this.summaryOpen)this.renderSummary()}
-    summaryCostCenterKey(row){return JSON.stringify([row.store,row.marketplace_id,row.currency,row.transaction_type,row.description,row.sku,row.item_id,row.shipment_id||''])}
+    summaryCostCenterKey(row){return JSON.stringify([row.store,row.marketplace_id,row.currency,row.transaction_type,row.description,row.sku,row.item_id,row.shipment_id||'',Number(row.net)>0])}
+    logisticsSummaryAmount(row,column){
+        const net=Number(row.net||0);
+        return Math.max(column==='debit'?-net:net,0);
+    }
     logisticsSummaryDescription(row){
         const description=this.translate(row.description||'—');
         return row.shipment_label&&['AWDTransportationFee','AWDProcessingFee','AGSGlobalInboundTransportation'].includes(row.description)
@@ -182,24 +195,24 @@ class AmazonFinancePage {
         }
         if(summary.row_mismatch_count)issues.push(`${summary.row_mismatch_count} 笔原交易的拆分金额不一致，首笔 ${summary.row_mismatches?.[0]?.transaction||'请查看源数据'}`);
         if((summary.reconciliation||[]).some(row=>!row.matched)&&!issues.length)issues.push('服务器金额核对未通过');
-        return {ok:!issues.length,issues,hasCredits:(summary.rows||[]).some(row=>Number(row.net)>0)};
+        return {ok:!issues.length,issues};
     }
     copyLogisticsSummaryColumn(column){
         if(this.detailGroup!=='logistics')return;
         if(!this.summaryBalance().ok){frappe.msgprint({title:'汇总金额不一致',message:'原交易与汇总行金额不一致，请先核对数据，暂时不能复制整列。',indicator:'red'});return}
-        if(column==='net'&&this.summaryBalance().hasCredits){frappe.msgprint({title:'包含正向交易',message:'当前明细含正向净额，不能全部作为借方金额复制。请逐行核对借贷方向。',indicator:'orange'});return}
         const rows=this.data?.detail_summary?.rows||[];
-        const labels={cost_center:'成本中心',account:'科目表',net:'净额(借)',item:'关联物料',description:'交易内容'};
-        if(!labels[column]||!rows.length){frappe.show_alert({message:'当前没有可复制的汇总数据',indicator:'orange'});return}
+        const label=AMAZON_LOGISTICS_COPY_COLUMNS[column];
+        if(!label||!rows.length){frappe.show_alert({message:'当前没有可复制的汇总数据',indicator:'orange'});return}
         const values=rows.map(row=>({
             cost_center:()=>this.summaryCostCenters.get(this.summaryCostCenterKey(row))||row.cost_center||'',
             account:()=>this.summaryAccounts.get(this.summaryCostCenterKey(row))||row.account||'',
-            net:()=>Math.abs(Number(row.net||0)).toFixed(2),
+            debit:()=>this.logisticsSummaryAmount(row,'debit').toFixed(2),
+            credit:()=>this.logisticsSummaryAmount(row,'credit').toFixed(2),
             item:()=>row.item_id||row.manual_items?.[0]?.name||'',
             description:()=>this.logisticsSummaryDescription(row),
         })[column]());
         frappe.utils.copy_to_clipboard(values.join(column==='description'?';':'\n'));
-        frappe.show_alert({message:`已复制${labels[column]}整列，共 ${rows.length} 行`,indicator:'green'});
+        frappe.show_alert({message:`已复制${label}整列，共 ${rows.length} 行`,indicator:'green'});
     }
     copyPlatformJournalColumn(column,groupIndex){
         const label=AMAZON_JOURNAL_COLUMNS.find(([key])=>key===column)?.[1];
@@ -230,9 +243,16 @@ class AmazonFinancePage {
                 const heading=removal&&key==='item'?'SKU / 物料':label;
                 return `<th scope="col"><button type="button" class="af-journal-copy" data-journal-summary-copy="${key}" data-journal-summary-group="${index}" title="点击复制${label}整列">${heading}${removal?'':' ⧉'}</button></th>`;
             }).join('');
-            const rows=group.rows.map(row=>`<tr>${AMAZON_JOURNAL_COLUMNS.map(([key])=>{
+            const rows=group.rows.map((row,rowIndex)=>`<tr>${AMAZON_JOURNAL_COLUMNS.map(([key])=>{
                 if(AMAZON_JOURNAL_AMOUNT_COLUMNS.has(key))return `<td class="num">${row[key]?this.esc(this.money(row[key],group.currency)):'—'}</td>`;
                 if(removal&&key==='item'&&(row.item||row.sku))return `<td>${this.summarySkuItem({...row,item_id:row.item})}</td>`;
+                if(key==='account'&&row.receivable_account){
+                    const account=this.esc(row.receivable_account);
+                    return `<td><select class="af-summary-cost-center" data-receivable-group="${index}" data-receivable-row="${rowIndex}" aria-label="入库缺失赔偿科目">
+                        <option value="">待确认科目</option>
+                        <option value="${account}" ${row.account?'selected':''}>${account}</option>
+                    </select></td>`;
+                }
                 const value=this.esc(row[key]||'');
                 const cellClass=removal?{cost_center:'af-order-sku-cost-center',account:'af-order-sku-fee-account'}[key]:null;
                 return `<td${cellClass?` class="${cellClass}"`:''} title="${value}">${value||'—'}</td>`;
@@ -243,7 +263,8 @@ class AmazonFinancePage {
             const tableClass=removal?'af-order-table af-order-sku-grid af-removal-journal-grid':'af-summary-table-wrap';
             return `<section class="${removal?'af-removal-journal-summary':'af-journal-summary'}">
                 ${heading}
-                ${group.rows.some(row=>!row.account)?'<p class="af-summary-balance is-mismatched">部分交易的科目需在粘贴后补齐。</p>':''}
+                ${group.rows.some(row=>!row.account&&!row.receivable_account)?'<p class="af-summary-balance is-mismatched">部分交易的科目需在粘贴后补齐。</p>':''}
+                ${group.rows.some(row=>row.receivable_account)?'<p class="af-summary-balance">已确认应收赔偿的行可选「其他应收款」冲销。填凭证时使用原应收记录的往来单位。</p>':''}
                 <div class="${tableClass}"><table aria-label="${AMAZON_JOURNAL_SUMMARY_TITLES[this.detailGroup]}汇总明细"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>
             </section>`;
         }).join('');
@@ -362,7 +383,7 @@ class AmazonFinancePage {
         const summary=this.data?.detail_summary||{},totals=summary.currencies||[],rows=summary.rows||[];
         const logistics=this.detailGroup==='logistics';
         const balance=logistics?this.summaryBalance():null;
-        const balanceHtml=logistics?`<div class="af-summary-balance ${balance.ok?'is-matched':'is-mismatched'}">${balance.ok?'✓ 原交易净额与汇总行净额一致（按币种及正负号核对）':`⚠ 金额核对未通过，已暂停整列复制。${balance.issues.map(issue=>`<span>${this.esc(issue)}</span>`).join('')}`}</div>${balance.hasCredits?'<div class="af-summary-balance is-mismatched">含正向交易；净额(借)显示绝对值，不能将整列直接记入借方。</div>':''}`:'';
+        const balanceHtml=logistics?`<div class="af-summary-balance ${balance.ok?'is-matched':'is-mismatched'}">${balance.ok?'✓ 原交易净额与汇总行净额一致（按币种及正负号核对）':`⚠ 金额核对未通过，已暂停整列复制。${balance.issues.map(issue=>`<span>${this.esc(issue)}</span>`).join('')}`}</div>`:'';
         this.$.find('.af-summary-count').text(`共 ${this.num(summary.count)} 组原交易 · ${this.num(rows.length)} 个汇总分类`);
         this.$.find('.af-summary-drawer>p').text(pending?'按原交易汇总待释放金额，包含所有分页。':logistics?'按店铺、站点、SKU、交易内容和货件汇总当前筛选范围，包含所有分页。':'按 SKU、交易类型、交易内容和币种汇总当前筛选范围，包含所有分页。');
         const totalsHtml=`<div class="af-summary-totals">${totals.map(x=>`<article><header><b>${this.esc(x.currency)}</b><span>${this.num(x.count)} 组</span></header><div><span>净额<strong>${this.money(x.net,x.currency)}</strong></span><span>销售额<strong>${this.money(x.sales,x.currency)}</strong></span><span>费用<strong>${this.money(x.fees,x.currency)}</strong></span></div></article>`).join('')}</div>`;
@@ -380,7 +401,15 @@ class AmazonFinancePage {
         };
         const accountOptions=`<datalist id="af-summary-account-options">${(this.data?.account_options||[]).map(value=>`<option value="${this.esc(value)}"></option>`).join('')}</datalist>`;
         const body=logistics
-            ? `<div class="af-summary-table-wrap af-summary-logistics">${accountOptions}<table><thead><tr><th>店铺 / 站点</th><th class="af-summary-copy-head" data-summary-copy="cost_center" title="点击复制成本中心整列">成本中心 ⧉</th><th class="af-summary-copy-head" data-summary-copy="item" title="点击复制关联物料整列">关联物料 ⧉</th><th class="af-summary-copy-head" data-summary-copy="account" title="点击复制科目表整列">科目表 ⧉</th><th class="af-summary-copy-head" data-summary-copy="net" title="点击复制净额(借)整列">净额(借) ⧉</th><th class="af-summary-copy-head" data-summary-copy="description" title="点击复制交易内容整列">交易内容 ⧉</th></tr></thead><tbody>${rows.map(x=>`<tr><td><b>${this.esc(x.store||'—')}</b><small>${this.esc(this.translate(x.marketplace_id||''))}</small></td><td>${costCenterCell(x)}</td><td><div class="af-manual-items">${itemHtml(x.manual_items,x.currency)}</div></td><td>${accountCell(x)}</td><td class="num">${this.money(Math.abs(x.net),x.currency)}</td><td title="${this.esc(this.logisticsSummaryDescription(x))}">${this.esc(this.logisticsSummaryDescription(x))}</td></tr>`).join('')||'<tr><td colspan="6" class="af-empty">当前筛选范围没有交易明细</td></tr>'}</tbody></table></div>`
+            ? `<div class="af-summary-table-wrap af-summary-logistics">${accountOptions}<table><thead><tr><th>店铺 / 站点</th>
+                ${Object.entries(AMAZON_LOGISTICS_COPY_COLUMNS).map(([key,label])=>`<th class="af-summary-copy-head" data-summary-copy="${key}" title="点击复制${label}整列">${label} ⧉</th>`).join('')}
+                </tr></thead><tbody>${rows.map(x=>`<tr><td><b>${this.esc(x.store||'—')}</b><small>${this.esc(this.translate(x.marketplace_id||''))}</small></td>
+                    <td>${costCenterCell(x)}</td><td><div class="af-manual-items">${itemHtml(x.manual_items,x.currency)}</div></td><td>${accountCell(x)}</td>
+                    ${['debit','credit'].map(column=>{
+                        const amount=this.logisticsSummaryAmount(x,column);
+                        return `<td class="num">${amount?this.money(amount,x.currency):'—'}</td>`;
+                    }).join('')}
+                    <td title="${this.esc(this.logisticsSummaryDescription(x))}">${this.esc(this.logisticsSummaryDescription(x))}</td></tr>`).join('')||'<tr><td colspan="7" class="af-empty">当前筛选范围没有交易明细</td></tr>'}</tbody></table></div>`
             : `<div class="af-summary-table-wrap"><table><thead><tr><th>交易类型</th><th>交易内容</th><th>币种</th><th>SKU</th><th>笔数</th><th>净额</th><th>销售额</th><th>费用</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${this.esc(this.translate(x.transaction_type))}</td><td title="${this.esc(this.translate(x.description||''))}">${this.esc(this.translate(x.description||'—'))}</td><td>${this.esc(x.currency)}</td><td>${this.esc(x.sku||'—')}</td><td class="num">${this.num(x.count)}</td><td class="num">${this.money(x.net,x.currency)}</td><td class="num">${this.money(x.sales,x.currency)}</td><td class="num">${this.money(x.fees,x.currency)}</td></tr>`).join('')||'<tr><td colspan="8" class="af-empty">当前筛选范围没有交易明细</td></tr>'}</tbody></table></div>`;
         this.$.find('.af-summary-body').html(balanceHtml+totalsHtml+body);
     }
