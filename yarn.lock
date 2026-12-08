@@ -426,7 +426,7 @@
   resolved "https://registry.npmmirror.com/@radix-ui/react-compose-refs/-/react-compose-refs-1.1.1.tgz#6f766faa975f8738269ebb8a23bad4f5a8d2faec"
   integrity sha512-Y9VzoRDSJtgFMUCoiZBDVo084VQ5hfpXxVE+NgkdNsjiDBByiImMZKKhxMwCbdHvhlENG6a833CbFkOQvTricw==
 
-"@radix-ui/react-compose-refs@1.1.7", "@radix-ui/react-compose-refs@^1.1.1":
+"@radix-ui/react-compose-refs@1.1.7":
   version "1.1.7"
   resolved "https://registry.npmmirror.com/@radix-ui/react-compose-refs/-/react-compose-refs-1.1.7.tgz#39ad74594792b94350ba113fee2bd04aae55796f"
   integrity sha512-e6g9aoeXgkZmhXjQAgEYEfZp9Pn7xu/RquJI2SkR+QvAZy6rMP2zUcZJOXcmzAL2/arwQrx69L+3KfkJsqNG7Q==
@@ -448,7 +448,7 @@
   resolved "https://registry.npmmirror.com/@radix-ui/react-context/-/react-context-1.3.2.tgz#6bd5b7a434596d9997a636bde8a356aabef33c8e"
   integrity sha512-phE60tbercHmwN6uy8iREpTCVcIRJc3eihj3NlwbVPOL4cdO0zWlgAu5Cl9trFz2lmRhXGW2ar1IPyvkNc832w==
 
-"@radix-ui/react-dialog@^1.1.23", "@radix-ui/react-dialog@^1.1.6":
+"@radix-ui/react-dialog@^1.3.1":
   version "1.3.4"
   resolved "https://registry.npmmirror.com/@radix-ui/react-dialog/-/react-dialog-1.3.4.tgz#2dc1fde9b60f35eafc3a271b3bbdb5e6b2c62308"
   integrity sha512-Fr9dJRSQRE/gz1v3z54V0IaUMumfkAPfK/fMuhMyp7/xIuhZHWuTKZg+8km2wb69OtsjRnkCoPRai59fe9gaSQ==
@@ -475,7 +475,7 @@
   dependencies:
     "@babel/runtime" "^7.13.10"
 
-"@radix-ui/react-direction@1.2.2", "@radix-ui/react-direction@^1.1.4":
+"@radix-ui/react-direction@1.2.2", "@radix-ui/react-direction@^1.2.0":
   version "1.2.2"
   resolved "https://registry.npmmirror.com/@radix-ui/react-direction/-/react-direction-1.2.2.tgz#643ea19a2bd823efe05d00b547de74c6755c08d1"
   integrity sha512-dNiNHNfvt2T3yr5qONBNi2a9KBuYohbW3ReM8F10VnOYhl4mDFa2qWuUUWI70ebr4yevCTaB+787GCxd+Sb0WA==
@@ -502,7 +502,7 @@
     "@radix-ui/react-use-effect-event" "0.0.7"
     "@radix-ui/utils" "0.0.5"
 
-"@radix-ui/react-dropdown-menu@^2.1.24":
+"@radix-ui/react-dropdown-menu@^2.2.1":
   version "2.2.4"
   resolved "https://registry.npmmirror.com/@radix-ui/react-dropdown-menu/-/react-dropdown-menu-2.2.4.tgz#4bf2f94990235edcf9f5d937601f821d6bcbde5e"
   integrity sha512-xk5mIZsQS/pA6dDcI3DVLGpG0TsIll5+kEClUguESriYU3Gx01oLImX8kVTiERf0uPwZuEbFhkxlHyGs/LLlng==
@@ -543,7 +543,7 @@
     "@radix-ui/react-primitive" "2.2.3"
     "@radix-ui/react-use-callback-ref" "1.1.7"
 
-"@radix-ui/react-hover-card@^1.1.23":
+"@radix-ui/react-hover-card@^1.2.1":
   version "1.2.4"
   resolved "https://registry.npmmirror.com/@radix-ui/react-hover-card/-/react-hover-card-1.2.4.tgz#fd38e1e977aefed4f7f4790f387c4c74974ebac1"
   integrity sha512-kYAxUOBblOGc1/7w2CVVNHW7NrvQMpq5gOyEecxq7ROoTs1coHhZMr/R7RNTiSHBdys4xqOc26av5w30oGHFpw==
@@ -574,7 +574,7 @@
   dependencies:
     "@radix-ui/react-use-layout-effect" "1.1.0"
 
-"@radix-ui/react-id@1.1.6", "@radix-ui/react-id@^1.1.0":
+"@radix-ui/react-id@1.1.6":
   version "1.1.6"
   resolved "https://registry.npmmirror.com/@radix-ui/react-id/-/react-id-1.1.6.tgz#fe7484eeb4f994ee960d1ff1b0f8c24cc1d33bbf"
   integrity sha512-JUdaGKOeSt6TbL9rVYQbG4Dvfm84fmbUUS6caYo9D98TNXCNqc2bcpYjfp7NvVAE44cZVM4r/PiTV8cOqUOOOw==
@@ -625,7 +625,7 @@
     aria-hidden "^1.2.4"
     react-remove-scroll "^2.6.3"
 
-"@radix-ui/react-popover@^1.1.23":
+"@radix-ui/react-popover@^1.3.1":
   version "1.3.4"
   resolved "https://registry.npmmirror.com/@radix-ui/react-popover/-/react-popover-1.3.4.tgz#b213fe30a254b9559f2bdfb3c404a6ac72d0dd7d"
   integrity sha512-CatPkTTKHcP594AIOZbnZlNItvsCJNpunlF5pJkywZ7LIpkX7cRbBMoaZHBMnHLTsjdGf4hzfKzq2TZBDwFGpA==
@@ -732,7 +732,7 @@
   dependencies:
     "@radix-ui/react-slot" "1.1.2"
 
-"@radix-ui/react-primitive@2.2.3", "@radix-ui/react-primitive@^2.0.2":
+"@radix-ui/react-primitive@2.2.3":
   version "2.2.3"
   resolved "https://registry.npmmirror.com/@radix-ui/react-primitive/-/react-primitive-2.2.3.tgz#341061ca03c7d75c4cc827cd770dcc3c3878b0bf"
   integrity sha512-ZjzQ6DzzYzcdRDYq9IuA5sjee7PN+a0/WvFzfTuhrWk8KVSZzheX+9FKi5gytinF0WDf72LLP5xlyDg6dlduIg==
@@ -772,7 +772,7 @@
     "@radix-ui/react-use-layout-effect" "1.1.6"
     "@radix-ui/utils" "0.0.5"
 
-"@radix-ui/react-separator@^1.1.15":
+"@radix-ui/react-separator@^1.2.0":
   version "1.2.3"
   resolved "https://registry.npmmirror.com/@radix-ui/react-separator/-/react-separator-1.2.3.tgz#d561e26be8bcf9bd34d50442ef572111e01dd491"
   integrity sha512-Q3eS/4ysqeuegMTh44OAOVuRds/NEBkKwUrUnOGsjmaqsvUeOpUcUziZGLuj99MMkejOUlNqIqj0bEdLQiDVZw==
@@ -794,7 +794,7 @@
   dependencies:
     "@radix-ui/react-compose-refs" "1.1.1"
 
-"@radix-ui/react-slot@1.5.3", "@radix-ui/react-slot@^1.3.3":
+"@radix-ui/react-slot@1.5.3", "@radix-ui/react-slot@^1.5.0":
   version "1.5.3"
   resolved "https://registry.npmmirror.com/@radix-ui/react-slot/-/react-slot-1.5.3.tgz#19a9e4f00dcc0c39b168d14a364a325dcbc6ae64"
   integrity sha512-PUCzX7PM79VFt+jMLiZGZc6zUYrslrWvUt6aqDZJmH8/5Jlt4rio6ctY7IReD3Uyjn8wW11xorBuwX8bvbxL1Q==
@@ -1433,255 +1433,253 @@
   resolved "https://registry.npmmirror.com/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz#60be8d21baab8c305132eb9cb912ed497852aadc"
   integrity sha512-zFDAD+tlpf2r4asuHEj0XH6pY6i0g5NeAHPn+15wk3BV6JA69eERFXC1gyGThDkVa1zCyKr5jox1+2LbV/AMLg==
 
-"@univerjs/core@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/core/-/core-1.6.3.tgz#570ff327f7635a7cd93844c90992339d6131c90a"
-  integrity sha512-N3R0yTji4U0P9lgsOKECGc54SwsKautVkWti3oNaMtKwpo4fHA4eIPWJyIAmoX6creVXZRldD9BN04LjYsluZw==
+"@univerjs/core@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/core/-/core-1.7.0-alpha.0.tgz#dc73ad0d137e1b0ed981bd331f515ca88c22ae91"
+  integrity sha512-csax+bPKVLoOqbzjB5Xzbv7fhLScWTMD38UVLG6pTPM25t58whxMDa4Xvva9e8Trw3WwwV5SV2Co7Umnl0p9ig==
   dependencies:
-    "@univerjs/protocol" "1.6.3"
-    "@univerjs/themes" "1.6.3"
+    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/themes" "1.7.0-alpha.0"
     "@wendellhu/redi" "1.1.3"
     kdbush "^4.1.0"
     lodash-es "^4.18.1"
     ot-json1 "^1.0.2"
 
-"@univerjs/design@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/design/-/design-1.6.3.tgz#2a0cb9c8bd65e5e55ad0c5d06ea49b28e7df3bdd"
-  integrity sha512-TLXskds6lqtjtNxu9HLa3r2eywd3o7Pj9dTSPbgnn16pCBHRulm2+I1UUbJbejS2kyN43p3RDHys3FAJZISCcw==
+"@univerjs/design@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/design/-/design-1.7.0-alpha.0.tgz#93e4fdfbc4bb2c9fee14c6aa19386fb5aad8228a"
+  integrity sha512-yi/S8pAbb4Q6WoLci4o1BTcLcj5E0rzuBDn/TTqXuM/2JGLnisxQtXkx9+1amQBmHMidxWURLaT2OYJlfwd1QQ==
   dependencies:
-    "@radix-ui/react-dialog" "^1.1.23"
-    "@radix-ui/react-direction" "^1.1.4"
-    "@radix-ui/react-dropdown-menu" "^2.1.24"
-    "@radix-ui/react-hover-card" "^1.1.23"
-    "@radix-ui/react-popover" "^1.1.23"
-    "@radix-ui/react-separator" "^1.1.15"
-    "@radix-ui/react-slot" "^1.3.3"
-    "@univerjs/icons" "1.50.0"
+    "@radix-ui/react-dialog" "^1.3.1"
+    "@radix-ui/react-direction" "^1.2.0"
+    "@radix-ui/react-dropdown-menu" "^2.2.1"
+    "@radix-ui/react-hover-card" "^1.2.1"
+    "@radix-ui/react-popover" "^1.3.1"
+    "@radix-ui/react-separator" "^1.2.0"
+    "@radix-ui/react-slot" "^1.5.0"
+    "@univerjs/icons" "1.51.0"
     class-variance-authority "^0.7.1"
-    cmdk "1.1.1"
-    sonner "^2.0.8"
 
-"@univerjs/docs-ui@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/docs-ui/-/docs-ui-1.6.3.tgz#22ac1a9ad1fd2d226da225ca0a4a12db5bff59f0"
-  integrity sha512-oCHblLdB2PlpIJdv1bSqwGXe+qL7dX6irvKP0qfMws/94Ba/CL0jgLTDf1/mLdWPEESZ8nSkLp3ubWf2e7mlfQ==
+"@univerjs/docs-ui@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/docs-ui/-/docs-ui-1.7.0-alpha.0.tgz#ebb86f3a4ed7fa42e4f7a1dab469ecf7101d96b7"
+  integrity sha512-RZz6ymq02KIzRA9jOqFUsRiW5Lz9kNZ/8V6vksmmrx+YM6vhHdAPCBe29GqTSe5NOhYFOXOGTz41kemNQLm6AQ==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/design" "1.6.3"
-    "@univerjs/docs" "1.6.3"
-    "@univerjs/drawing" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/icons" "1.50.0"
-    "@univerjs/protocol" "1.6.3"
-    "@univerjs/ui" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/design" "1.7.0-alpha.0"
+    "@univerjs/docs" "1.7.0-alpha.0"
+    "@univerjs/drawing" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/icons" "1.51.0"
+    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/ui" "1.7.0-alpha.0"
 
-"@univerjs/docs@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/docs/-/docs-1.6.3.tgz#2afe79b9995e80aec405be9e5c85bfa2a6cd36d7"
-  integrity sha512-BJ+goUeW7j9+CcrEI0DP8NoXaUbyKfLJ2Rdvgoamhtiv+6y7C/IUhwcHquXk9cQEy8qiwUdIwrYCv1kezSBBbg==
+"@univerjs/docs@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/docs/-/docs-1.7.0-alpha.0.tgz#d9de1dd0f889578712d6a9be5dbc36811c680f52"
+  integrity sha512-zUGZbZwoVKOPvfHe4SNn5onrQVFpdc7RR9dVE739fBN3Aw0ua3nT8M0ALvfzYDauBGp7GrUGQFIA9Zy1ksSXjA==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/protocol" "1.6.3"
-    "@univerjs/rpc" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/rpc" "1.7.0-alpha.0"
 
-"@univerjs/drawing@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/drawing/-/drawing-1.6.3.tgz#50d62f032d698b3855b7ad54bbe98155370cb1c2"
-  integrity sha512-10KgS7aLtcSUtB4PTBsIYHLMtRYzG27g2BsvPFclEE22ErbF3ttga6Ca35JZMkrWYTTdhyISqebp7tDAWXsqug==
+"@univerjs/drawing@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/drawing/-/drawing-1.7.0-alpha.0.tgz#27a0ca39c0a9c1a708081b29cea474740cf4c3a5"
+  integrity sha512-rreASUezpjOIklE74v6jFC9zzQPTqcYRm6WyNsE2wR3P1ecKFrYWM5BBOZ/kRQDHDL9FQCa/GgPXOwptn8iPAA==
   dependencies:
     "@noble/hashes" "1.8.0"
-    "@univerjs/core" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
 
-"@univerjs/engine-formula@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/engine-formula/-/engine-formula-1.6.3.tgz#e78201b457426552105a712adcb3a3e205bae5f5"
-  integrity sha512-FT7LPnXi56CXK2ltPCmtxl7mvf7XmlBwp01kv9aMGLjM0vbJqkGVrCqVhdnzh7ePhiYByl1qJuXjnba3FppDig==
+"@univerjs/engine-formula@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/engine-formula/-/engine-formula-1.7.0-alpha.0.tgz#2333db39e6e5726040b5327a4d56cb63b17e9a75"
+  integrity sha512-YXvCQIU0x7xc6Oj/dDtOMNi0G1wECEMnbAx7boDFdowfq7DKfRugc3ZW+rwORFv0GBxiqrwhmZNn/Cymlv5ogA==
   dependencies:
     "@flatten-js/interval-tree" "1.1.3"
-    "@univerjs/core" "1.6.3"
-    "@univerjs/rpc" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/rpc" "1.7.0-alpha.0"
     decimal.js "^10.6.0"
 
-"@univerjs/engine-render@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/engine-render/-/engine-render-1.6.3.tgz#419cde8adad4acb6c328a19b046d160ddc8f521c"
-  integrity sha512-Gw4KCCiffX8Ku7a5fD38losbG7i97uh+/mJ1IZJVRtncRxWUxaxzt43uODvt9mC+Dv19LwtEVID7+02UYhX/uw==
+"@univerjs/engine-render@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/engine-render/-/engine-render-1.7.0-alpha.0.tgz#4513b4f460f83650d41741643f1530e7c32dc162"
+  integrity sha512-U44TSa7/jd8p/QK4vwYCgE16R3vYGDzg/bHiGrtbhA3zvpSChCisfb147XZdx4IA8OVDQMT249Z0V0Eg7ur9kg==
   dependencies:
     "@floating-ui/dom" "^1.8.0"
-    "@univerjs/core" "1.6.3"
-    "@univerjs/icons-svg" "1.50.0"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/icons-svg" "1.51.0"
     franc-min "^6.2.0"
 
-"@univerjs/icons-svg@1.50.0":
-  version "1.50.0"
-  resolved "https://registry.npmmirror.com/@univerjs/icons-svg/-/icons-svg-1.50.0.tgz#937b02c66a203685db883b1b740b22fceb932ee8"
-  integrity sha512-3PiGTVNOK82qYgJ+NvUUPJd+vZA7sdfDMyFdA3AckWwa8W18TYj3vg+NfSRCisu0lncABXDOHutWuUaKXETXHw==
+"@univerjs/icons-svg@1.51.0":
+  version "1.51.0"
+  resolved "https://registry.npmmirror.com/@univerjs/icons-svg/-/icons-svg-1.51.0.tgz#1ce9f761b851d8c2392f966d9798edcb05393a94"
+  integrity sha512-h946y0ylL/ldFmDBTPVWB11wbhd/XSDyynujHSIfO7SwDkOU5riHj7Az1s0qaIjAJUCFlRUmdXiyDS+wa5LC1w==
 
-"@univerjs/icons@1.50.0":
-  version "1.50.0"
-  resolved "https://registry.npmmirror.com/@univerjs/icons/-/icons-1.50.0.tgz#89806a97c7616aad81d9e500cd7e0d382fd8e418"
-  integrity sha512-U4tzO8UmqpXgsD0q/UwCT1IxPeT8LWNbPxAtD/mzm1XaLMhwfGrVwbGudk86hCiMHxR1B1BGo2RQojbI95Y2jg==
+"@univerjs/icons@1.51.0":
+  version "1.51.0"
+  resolved "https://registry.npmmirror.com/@univerjs/icons/-/icons-1.51.0.tgz#8fe0c77d116b1242cc678ad132f1e4c2f4c431c8"
+  integrity sha512-M/zYr3oABV0t+U0MK4RtuxiRV6RTBJXvQlgtcJ7vg7FCuwqDfgrek+WnYyJez1d/wLI2JToQyBE4dyc1ghuCBw==
 
-"@univerjs/network@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/network/-/network-1.6.3.tgz#efb72c810c7700287a26ecbece8d89ee04c14eff"
-  integrity sha512-BE7ZjmkgjH00WguORbmHl+umMmu+Y6hdCx0QwAo0r6tnvG3KOlmjn/kX6TUF9/e1DlZZJPMj/p9kIRhdHXD9kA==
+"@univerjs/network@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/network/-/network-1.7.0-alpha.0.tgz#e197ce1ebebb56e1c677f40c7fb12d52e0ae2f47"
+  integrity sha512-RTdpkX2x4FZYQRWAbPBwTIQz+9o2pouBYBjlgVi6HCMvfK2leTZCYybl6COTx+motNzNWeKfxXrlJkhDUDRfkA==
   dependencies:
-    "@univerjs/core" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
 
-"@univerjs/preset-sheets-core@^1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/preset-sheets-core/-/preset-sheets-core-1.6.3.tgz#dafa33f13afc2aa3206da1e105b0542e1a985e34"
-  integrity sha512-sMzUOiekgNsaZtcBVcl6N9PhYCC0AjwSSGym1HGp7xr9EVq1auNnEQ426I7KumhoPn/zjZ/ScwLnQOcvtG5z/A==
+"@univerjs/preset-sheets-core@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/preset-sheets-core/-/preset-sheets-core-1.7.0-alpha.0.tgz#eb587df2ceec1a97a07b8a2c69612abb0ee17fb4"
+  integrity sha512-Y6+hh+lmknsXXT7UnHNDzHTUfCX0fL15upKSk88RxKntRB4ybEOek8Tfz2iy8MY1XyqVXiyYfgsubSlLPGOKaQ==
   dependencies:
-    "@univerjs/design" "1.6.3"
-    "@univerjs/docs" "1.6.3"
-    "@univerjs/docs-ui" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/network" "1.6.3"
-    "@univerjs/rpc" "1.6.3"
-    "@univerjs/sheets" "1.6.3"
-    "@univerjs/sheets-formula" "1.6.3"
-    "@univerjs/sheets-formula-ui" "1.6.3"
-    "@univerjs/sheets-numfmt" "1.6.3"
-    "@univerjs/sheets-numfmt-ui" "1.6.3"
-    "@univerjs/sheets-ui" "1.6.3"
-    "@univerjs/ui" "1.6.3"
+    "@univerjs/design" "1.7.0-alpha.0"
+    "@univerjs/docs" "1.7.0-alpha.0"
+    "@univerjs/docs-ui" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/network" "1.7.0-alpha.0"
+    "@univerjs/rpc" "1.7.0-alpha.0"
+    "@univerjs/sheets" "1.7.0-alpha.0"
+    "@univerjs/sheets-formula" "1.7.0-alpha.0"
+    "@univerjs/sheets-formula-ui" "1.7.0-alpha.0"
+    "@univerjs/sheets-numfmt" "1.7.0-alpha.0"
+    "@univerjs/sheets-numfmt-ui" "1.7.0-alpha.0"
+    "@univerjs/sheets-ui" "1.7.0-alpha.0"
+    "@univerjs/ui" "1.7.0-alpha.0"
 
-"@univerjs/presets@^1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/presets/-/presets-1.6.3.tgz#4d3a655237bca494e18e1e8ce82472839b6afc12"
-  integrity sha512-gEmxVethGjIHXOA5ZLe8rvSI+PBxGBiJvhoFim8hBtjZHhB46K9HxT+1WqzqMIcR/bAVQFfSla5QOf1JIgMkTA==
+"@univerjs/presets@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/presets/-/presets-1.7.0-alpha.0.tgz#5867267c591d11b7e966cca01f3fd989fbf3cdb5"
+  integrity sha512-5RDGqY8e35DYKkzEINxWuoMgxTtIM5jwXMDt0MYa7t+GpShF+4pKekZvlw29GE5POfyHIx6G0LAYN/T+FkinmA==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/drawing" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/network" "1.6.3"
-    "@univerjs/protocol" "1.6.3"
-    "@univerjs/rpc" "1.6.3"
-    "@univerjs/telemetry" "1.6.3"
-    "@univerjs/themes" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/drawing" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/network" "1.7.0-alpha.0"
+    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/rpc" "1.7.0-alpha.0"
+    "@univerjs/telemetry" "1.7.0-alpha.0"
+    "@univerjs/themes" "1.7.0-alpha.0"
 
-"@univerjs/protocol@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/protocol/-/protocol-1.6.3.tgz#57dc660d8f4aedb4a8874d1ebb61551036f0771e"
-  integrity sha512-TbJiOy4Dy9bWy6SDyXdS7eTyxjRv6kDXfJJ4F5bnlJWsZXnUgpFxqYI3tPzxfcMcM2lDWPdL5qdLwWRXrTfasQ==
+"@univerjs/protocol@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/protocol/-/protocol-1.7.0-alpha.0.tgz#f1f8ea01e7f57f5142df9d11de2a8fab32d34699"
+  integrity sha512-KxtlJj/sj0gg6rra+zQ2YKTdiTHTwgjHg8pRHsnVkoKqNx91xJj+IHegoRTbUzao5FAKEWbLsKFein3uebEr/A==
   dependencies:
     "@grpc/grpc-js" "^1.14.4"
 
-"@univerjs/rpc@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/rpc/-/rpc-1.6.3.tgz#680e7f69451303c43611a4a6f7141233b60a6b43"
-  integrity sha512-FcYJgGzb+Li0GTVJgFwLNsj62SpQBXsY4Qj4FcrXhTH/Tdvvpp2eZ7Q7wFhIHAdO/zQ1LFuv+ToxygRzlYE1Fw==
+"@univerjs/rpc@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/rpc/-/rpc-1.7.0-alpha.0.tgz#b9b158f465f9caf4ade51c502b548763717d2b55"
+  integrity sha512-fKEhAFfNB1IioolXi9G703ljnrbgRviD67IpsB2eg4qyO43T5fWaL8a0MVEyivktjv0XoaJRsxPoiCuvBBKB3g==
   dependencies:
-    "@univerjs/core" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
 
-"@univerjs/sheets-formula-ui@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula-ui/-/sheets-formula-ui-1.6.3.tgz#71ca2e6188dffdf2f0c0150f455464c433355d64"
-  integrity sha512-oBLw0/orE1Xt3HIqJzeOvfkHvK/MGgp5ajKxvkApEDZ88fu+NIGKM4AIqwH2Na+jelLMqM7GUAG86bY14X84gg==
+"@univerjs/sheets-formula-ui@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula-ui/-/sheets-formula-ui-1.7.0-alpha.0.tgz#d7b8f81ce0692f98159750f2c02327ae496cea04"
+  integrity sha512-YFMD7vkQaYZxvlg/d1BhX2HLweUl16ks7djiQGu8B264No11sZlS6d7aZpniuwT4uREJdLsSc5Mtp/8cl9F6dg==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/design" "1.6.3"
-    "@univerjs/docs" "1.6.3"
-    "@univerjs/docs-ui" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/icons" "1.50.0"
-    "@univerjs/sheets" "1.6.3"
-    "@univerjs/sheets-formula" "1.6.3"
-    "@univerjs/sheets-ui" "1.6.3"
-    "@univerjs/ui" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/design" "1.7.0-alpha.0"
+    "@univerjs/docs" "1.7.0-alpha.0"
+    "@univerjs/docs-ui" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/icons" "1.51.0"
+    "@univerjs/sheets" "1.7.0-alpha.0"
+    "@univerjs/sheets-formula" "1.7.0-alpha.0"
+    "@univerjs/sheets-ui" "1.7.0-alpha.0"
+    "@univerjs/ui" "1.7.0-alpha.0"
 
-"@univerjs/sheets-formula@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula/-/sheets-formula-1.6.3.tgz#0bd33d24ca525471d57058b52d88548c8538c4b4"
-  integrity sha512-HnZbHxI86RyH+N42Him7bfGVOuYMYOpQ4djtbqfp7AQJt075mwsYRpM8lWMfU/It/eocUIj3IvK+XLJ5uH+F6Q==
+"@univerjs/sheets-formula@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula/-/sheets-formula-1.7.0-alpha.0.tgz#8fc868b4fd412ab739dc499e88a505a4bd4b7efa"
+  integrity sha512-Dq5cp5OAyz1N5iatFxmsEP8T1za+d3TyPN+TCNz+TXSbb8uWauO6/H31QDBiy2JDU1KvPG0Sqpu5Bz81cEddIw==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/docs" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/rpc" "1.6.3"
-    "@univerjs/sheets" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/docs" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/rpc" "1.7.0-alpha.0"
+    "@univerjs/sheets" "1.7.0-alpha.0"
 
-"@univerjs/sheets-numfmt-ui@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt-ui/-/sheets-numfmt-ui-1.6.3.tgz#83a39053db3b299a2a80c1142f32538cffc22673"
-  integrity sha512-K7x2rjx8WaTMLPrlkdQjtTgnqYUqVaM8p82gJE2h3audYH/GwOng0zldiXr1U7CzwbLUEIocSzbZHyYIUgVf/g==
+"@univerjs/sheets-numfmt-ui@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt-ui/-/sheets-numfmt-ui-1.7.0-alpha.0.tgz#748ec207e3b73d0cfe3752f39ceb638534c1f07c"
+  integrity sha512-HIQoxi3kDbXM8F2VLO7XKMLxkd44vJjEHduXccV3bg4RGRo/gWZsoLUNoCaztR5demqEVuIoY1AqK9HzjjdsUg==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/design" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/icons" "1.50.0"
-    "@univerjs/sheets" "1.6.3"
-    "@univerjs/sheets-numfmt" "1.6.3"
-    "@univerjs/sheets-ui" "1.6.3"
-    "@univerjs/ui" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/design" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/icons" "1.51.0"
+    "@univerjs/sheets" "1.7.0-alpha.0"
+    "@univerjs/sheets-numfmt" "1.7.0-alpha.0"
+    "@univerjs/sheets-ui" "1.7.0-alpha.0"
+    "@univerjs/ui" "1.7.0-alpha.0"
 
-"@univerjs/sheets-numfmt@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt/-/sheets-numfmt-1.6.3.tgz#0f0c79ad2ccef2292030b63c1440d29ad1c3e662"
-  integrity sha512-Onyx2Z+6DU1PByH6MlHCKrqXJ+iMyZjkMdhStlPmHIh7VDJBIskb5mNVKUDJUyK0ABsns6oBLH/obUPtFsBn/A==
+"@univerjs/sheets-numfmt@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt/-/sheets-numfmt-1.7.0-alpha.0.tgz#1982a5a09c2d0414451b47c5a438777f23a15c4b"
+  integrity sha512-QPIQJqm26ywodmgrbu9sMDDROfxTdDHEsYToP1+RrXjQsXCOhHqPt8evvsAI07oUPAMPq9akfaqpIZy1id4dfg==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/sheets" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/sheets" "1.7.0-alpha.0"
 
-"@univerjs/sheets-ui@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-ui/-/sheets-ui-1.6.3.tgz#f5350e8107164f72b5c34699800cd7850f830bdc"
-  integrity sha512-KaZQ4e69I9ULQcajBppH1pASSDnvuGFkLxFQez1f9sDALYKtigaVCxUdK3vQ5MIZQ9b6tMiBU+bXFVXreKbezw==
+"@univerjs/sheets-ui@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-ui/-/sheets-ui-1.7.0-alpha.0.tgz#710020e5c677818cb4997b01b437b1d330627675"
+  integrity sha512-kXCaZ+WOoTzvDwi2OEtes1r/yqW2keV2p4/GFFp737K6F5s9ftKRUWZ55QRGAJwrM7vVB5ZIKYGMILKWje+BbQ==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/design" "1.6.3"
-    "@univerjs/docs" "1.6.3"
-    "@univerjs/docs-ui" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/icons" "1.50.0"
-    "@univerjs/protocol" "1.6.3"
-    "@univerjs/sheets" "1.6.3"
-    "@univerjs/telemetry" "1.6.3"
-    "@univerjs/ui" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/design" "1.7.0-alpha.0"
+    "@univerjs/docs" "1.7.0-alpha.0"
+    "@univerjs/docs-ui" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/icons" "1.51.0"
+    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/sheets" "1.7.0-alpha.0"
+    "@univerjs/telemetry" "1.7.0-alpha.0"
+    "@univerjs/ui" "1.7.0-alpha.0"
 
-"@univerjs/sheets@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets/-/sheets-1.6.3.tgz#257e37fa98e6744663fc436264f14b10d8f0a0d9"
-  integrity sha512-HzmjXaU5sS3QpxClL4ioxhCNr3BJapgFJ9Zx4thEnK+DxiZNoNSVF90aC35gEN85mSAaZ9X1hTCmNBI07jVg8w==
+"@univerjs/sheets@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets/-/sheets-1.7.0-alpha.0.tgz#eaffe10b6930185356b6b3915754cac983934ce5"
+  integrity sha512-4UlbnUMpdpeVwvMsG+RvVMUQqvFsbh0i1G8KXqam0YgHhhFsfTeKgKR4WjDqRYLLRP7ytd4m6/pWvsg6Co/6tQ==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/engine-formula" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/protocol" "1.6.3"
-    "@univerjs/rpc" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/engine-formula" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/rpc" "1.7.0-alpha.0"
 
-"@univerjs/telemetry@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/telemetry/-/telemetry-1.6.3.tgz#969fef085a046efaf8329b297974cbc374a1eedc"
-  integrity sha512-8GH7ychyX8VQUDwdA3ODbaotNAC07fVxblI5SFGpccqXgFtFnsum+irhEXtDmq/stEPpf12iOzM+DXNryj/UmA==
+"@univerjs/telemetry@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/telemetry/-/telemetry-1.7.0-alpha.0.tgz#026266f98ddc7b3469a943d4e570830c0735c4c4"
+  integrity sha512-OGMPfnW1JResgYV9xQnfJeavoQWh19Ori6AcpKbisXpPSCvuZy0Ma+XecIvd3xgYGKjgJteyHFQkzwgxlvZbWA==
   dependencies:
-    "@univerjs/core" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
 
-"@univerjs/themes@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/themes/-/themes-1.6.3.tgz#8936c3fad3e63aad79c979885bcef8324c19a35c"
-  integrity sha512-SnULyubdQoZlXqwT8cJv58FJSlkXYoya2FZxiQT+BckM2Lv3xT25R00NF0iTkdXjwqx1ijZEhUimfDmtkAcTzw==
+"@univerjs/themes@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/themes/-/themes-1.7.0-alpha.0.tgz#210e100f6416028977d173ddb01ed740fef04c56"
+  integrity sha512-wguWBTf2bNK852TbUNpqa0RJbToI8MOD5RalQWjezZaxJX9FmTzPB7kP+fnReXMEL8Wk9WDRpWxsn9kyNrywcw==
 
-"@univerjs/ui@1.6.3":
-  version "1.6.3"
-  resolved "https://registry.npmmirror.com/@univerjs/ui/-/ui-1.6.3.tgz#e725bc63a7cb9cea9443ebe8e4c716ee0e91bf68"
-  integrity sha512-BIwiXT566LnprgcnfN0kHIGbOCfh+aQnvjAneCmlgp14ORcwr5KpL1Zc0X00iQBrOw7QpmWKsZ1kD6+ChIuQCQ==
+"@univerjs/ui@1.7.0-alpha.0":
+  version "1.7.0-alpha.0"
+  resolved "https://registry.npmmirror.com/@univerjs/ui/-/ui-1.7.0-alpha.0.tgz#0585d5ecbcf028291902311f99b02805716c8eb9"
+  integrity sha512-5AF47KyOFErzdhtFPfOI03L7vU75RWpio19pHZf7Po6zlVpDnfI3dzQk7tJ1+t8od+DbA0iTTlp6QAyw3ElshA==
   dependencies:
-    "@univerjs/core" "1.6.3"
-    "@univerjs/design" "1.6.3"
-    "@univerjs/engine-render" "1.6.3"
-    "@univerjs/icons" "1.50.0"
-    "@univerjs/protocol" "1.6.3"
+    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/design" "1.7.0-alpha.0"
+    "@univerjs/engine-render" "1.7.0-alpha.0"
+    "@univerjs/icons" "1.51.0"
+    "@univerjs/protocol" "1.7.0-alpha.0"
     "@wendellhu/redi" "1.1.3"
 
 "@upsetjs/venn.js@^2.0.0":
@@ -1810,16 +1808,6 @@ clsx@^2.1.1:
   version "2.1.1"
   resolved "https://registry.npmmirror.com/clsx/-/clsx-2.1.1.tgz#eed397c9fd8bd882bfb18deab7102049a2f32999"
   integrity sha512-eYm0QWBtUrBWZWG0d386OGAw16Z995PiOVo2B7bjWSbHedGl5e0ZWaq65kOGgUSNesEIDkB9ISbTg/JK9dhCZA==
-
-cmdk@1.1.1:
-  version "1.1.1"
-  resolved "https://registry.npmmirror.com/cmdk/-/cmdk-1.1.1.tgz#b8524272699ccaa37aaf07f36850b376bf3d58e5"
-  integrity sha512-Vsv7kFaXm+ptHDMZ7izaRsP70GgrW9NBNGswt9OZaVBLlE0SNpDq8eu/VGXyF9r7M0azK3Wy7OlYXsuyYLFzHg==
-  dependencies:
-    "@radix-ui/react-compose-refs" "^1.1.1"
-    "@radix-ui/react-dialog" "^1.1.6"
-    "@radix-ui/react-id" "^1.1.0"
-    "@radix-ui/react-primitive" "^2.0.2"
 
 collapse-white-space@^2.0.0:
   version "2.1.0"
@@ -2958,11 +2946,6 @@ sliced@^1.0.1:
   version "1.0.1"
   resolved "https://registry.npmmirror.com/sliced/-/sliced-1.0.1.tgz#0b3a662b5d04c3177b1926bea82b03f837a2ef41"
   integrity sha512-VZBmZP8WU3sMOZm1bdgTadsQbcscK0UM8oKxKVBs4XAhUo2Xxzm/OFMGBkPusxw9xL3Uy8LrzEqGqJhclsr0yA==
-
-sonner@^2.0.8:
-  version "2.0.8"
-  resolved "https://registry.npmmirror.com/sonner/-/sonner-2.0.8.tgz#dbfa02bb4eb0924616800a4594e9a455a9a195ac"
-  integrity sha512-UM/ByIoFra8yzV75n1o0Puu0bw5U/9UNnDacrJNspekBewIfsQ3D6ez1nvlWpt7aTsO6rujQtifBpycwIivqlg==
 
 "source-map-js@>=0.6.2 <2.0.0":
   version "1.3.0"
