@@ -41,7 +41,7 @@ function drawingGroupMarkup(number) {
 
 export function openOzonImageEditor({ root, image, images, cropImages = [image], detailImages, results: savedResults, skuLabels, galleries, referenceImages,
 	canCropDetails, selectionKey, cropFollowImage = false, onCropFollowImageChange, loadOptions,
-	redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
+	redraw, editRedraw, addToSku, addToSkuGalleries, save, saveDetails, onClose }) {
 	const dialog = document.createElement("dialog");
 	dialog.className = "ozon-picture-editor";
 	dialog.setAttribute("aria-label", "Ozon 图片编辑");
@@ -306,7 +306,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			const gallery = button.dataset.allSkuGallery;
 			const resultIds = Array.from(selectedResults);
 			void changePictures(active, async () => {
-				const { added } = await addToAllSkus(gallery, resultIds);
+				const { added } = await addToSkuGalleries(gallery, resultIds);
 				for (const id of resultIds) selectedResults.delete(id);
 				const label = gallery === "main" ? "主图" : "详情页";
 				const message = added ? `已添加到全部 SKU 的${label}，共新增 ${added} 张。` :
@@ -328,7 +328,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 		const width = Math.min(590, innerWidth - margin * 2);
 		const below = innerHeight - anchor.bottom - gap - margin;
 		const above = anchor.top - gap - margin;
-		const openAbove = below < 260 && above > below;
+		const openAbove = below < 320 && above > below;
 		skuPicker.style.width = `${width}px`;
 		skuPicker.style.maxHeight = `${Math.max(0, openAbove ? above : below)}px`;
 		skuPicker.style.left = `${Math.max(margin, Math.min(anchor.left, innerWidth - width - margin))}px`;
@@ -345,12 +345,52 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 		closeSkuPicker();
 		if (toggleClosed) return;
 		hidePreview();
+		const bulk = trigger === bulkSku;
+		const selectedSkus = new Set();
+		const actionsBar = document.createElement("div");
+		actionsBar.className = "ozon-sku-picker-bulk-actions";
+		const count = document.createElement("small");
+		count.setAttribute("aria-live", "polite");
+		actionsBar.append(count);
+		const galleryButtons = [];
+		const updateSelection = () => {
+			count.textContent = `已选 ${selectedSkus.size} 个 SKU`;
+			for (const button of galleryButtons) button.disabled = !selectedSkus.size;
+		};
+		if (bulk) {
+			for (const [gallery, label] of [["main", "主图"], ["detail", "详情图"]]) {
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "btn btn-default btn-sm";
+				button.dataset.bulkSkuGallery = gallery;
+				button.textContent = `添加到${label}`;
+				button.addEventListener("click", () => {
+					if (busy || !selectedSkus.size) return;
+					const skuGroups = [...selectedSkus];
+					closeSkuPicker();
+					trigger.focus({ preventScroll: true });
+					const active = activeGroup;
+					void changePictures(active, async () => {
+						const { added } = await addToSkuGalleries(gallery, ids, skuGroups);
+						for (const id of ids) selectedResults.delete(id);
+						const message = added ? `已添加到所选 ${skuGroups.length} 个 SKU 的${label}，共新增 ${added} 张。` :
+							`所选 SKU 的${label}已包含这些图片。`;
+						if (active) active.status = message;
+						else optionsStatus = message;
+					});
+				});
+				galleryButtons.push(button);
+				actionsBar.append(button);
+			}
+			updateSelection();
+		}
+
 		const firstImages = new Map();
 		for (const file of sourceControls.keys()) {
 			if (!firstImages.has(file.group)) firstImages.set(file.group, file.url);
 		}
-		skuPicker.replaceChildren(...Array.from(skuLabels, ([sku, name]) => {
-			const card = document.createElement("article");
+		const cards = Array.from(skuLabels, ([sku, name]) => {
+			const card = document.createElement(bulk ? "label" : "article");
 			card.className = "ozon-sku-picker-card";
 			if (sku === sourceSku) card.dataset.sourceSku = "";
 			const title = document.createElement("strong");
@@ -365,6 +405,19 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 				photo.src = url;
 				media.append(photo);
 			} else media.textContent = "无图";
+			if (bulk) {
+				const checkbox = document.createElement("input");
+				checkbox.type = "checkbox";
+				checkbox.dataset.skuCheck = sku;
+				checkbox.setAttribute("aria-label", name);
+				checkbox.addEventListener("change", () => {
+					if (checkbox.checked) selectedSkus.add(sku);
+					else selectedSkus.delete(sku);
+					updateSelection();
+				});
+				card.append(checkbox, media, title);
+				return card;
+			}
 			const actions = document.createElement("div");
 			actions.className = "ozon-sku-picker-actions";
 			for (const [group, label] of [[main, "主图"], [`sku_detail_${sku.slice(4)}`, "详情页"]]) {
@@ -383,12 +436,14 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			}
 			card.append(media, title, actions);
 			return card;
-		}));
+		});
+		skuPicker.replaceChildren(...(bulk ? [actionsBar, ...cards] : cards));
+		skuPicker.scrollTop = 0;
 		skuPickerTrigger = trigger;
 		skuPicker.showPopover({ source: trigger });
 		trigger.setAttribute("aria-expanded", "true");
 		positionSkuPicker();
-		skuPicker.querySelector("button")?.focus({ preventScroll: true });
+		skuPicker.querySelector(bulk ? "[data-sku-check]" : "button")?.focus({ preventScroll: true });
 	};
 	skuPicker.addEventListener("toggle", () => {
 		if (!skuPicker.matches(":popover-open")) closeSkuPicker();

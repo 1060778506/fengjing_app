@@ -169,6 +169,7 @@ class OzonProductCaptureWorkspace {
 		});
 		this.root.on("click", "[data-remove-ozon-sku]", event => this.confirmRemoveSku(event.currentTarget));
 		this.root.on("click", "[data-replace-ozon-sku-photo]", event => this.chooseSkuOriginal(event.currentTarget));
+		this.root.on("click", "[data-review-to-sku]", event => this.chooseReviewSku(event.currentTarget));
 		this.root.on("click", "[data-open-json]", event => this.openRawJson(event.currentTarget));
 		this.root.on("click", "[data-sync-sku-field]", event => void this.syncSkuField(event.currentTarget.dataset.syncSkuField));
 		this.root.on("focusin click", "[data-sku-package-input]", event => this.showSkuOriginalPreview(event.currentTarget));
@@ -568,8 +569,13 @@ class OzonProductCaptureWorkspace {
 		const cards = files.map(file => `
 			<figure class="ozon-capture-image-card">
 				${this.imagePreview(file, editable ? group : "")}
-				${editable ? `<button type="button" class="btn btn-default btn-xs" data-remove-image="${group}"
-					data-image-slot="${file.slot}">移除</button>` : ""}
+				${editable ? `<div class="ozon-capture-image-actions">
+					<button type="button" class="btn btn-default btn-xs" data-remove-image="${group}"
+						data-image-slot="${file.slot}">移除</button>
+					${group === "review" ? `<button type="button" class="btn btn-default btn-xs ozon-sku-picker-trigger"
+						data-review-to-sku="${file.slot}" aria-label="添加评论图到 SKU 详情页" aria-expanded="false"
+						${this.data.skus?.length ? "" : "disabled"}>详情页</button>` : ""}
+				</div>` : ""}
 			</figure>`).join("");
 		return (video + cards) || '<span class="text-muted">暂无图片</span>';
 	}
@@ -1472,7 +1478,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=41");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=42");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const cropLabels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();
@@ -1504,7 +1510,8 @@ class OzonProductCaptureWorkspace {
 				redraw: (jobs, options) => this.queueRedraw(current, jobs, options),
 				editRedraw: (action, parameters, files) => this.editRedrawGallery(current, action, parameters, files),
 				addToSku: (group, resultIds) => this.updateSkuGallery(current, { group, action: "add_redraw_results", sources: resultIds }),
-				addToAllSkus: (gallery, resultIds) => this.addRedrawToAllSkus(current, gallery, resultIds),
+				addToSkuGalleries: (gallery, resultIds, skuGroups) =>
+					this.addRedrawToSkuGalleries(current, gallery, resultIds, skuGroups),
 				save: (file, blob) => this.saveEditedImage(current, details(file), blob),
 				saveDetails: (sources, files) => this.saveDetailCrop(current, sources, files),
 				onClose: () => {
@@ -1675,6 +1682,83 @@ class OzonProductCaptureWorkspace {
 		});
 	}
 
+	chooseReviewSku(trigger) {
+		const current = this.data;
+		if (this.working || !current?.can_edit || !current.skus.length) return;
+		const slot = Number(trigger.dataset.reviewToSku);
+		const image = current.images.review?.find(file => file.slot === slot);
+		if (!image) return;
+		const existing = trigger.parentElement.querySelector("[data-review-sku-picker]");
+		if (existing?.matches(":popover-open")) {
+			existing.hidePopover();
+			return;
+		}
+		existing?.remove();
+		this.imageHoverPreview?.hide();
+		const picker = document.createElement("div");
+		picker.className = "ozon-sku-picker ozon-review-sku-picker";
+		picker.dataset.reviewSkuPicker = "";
+		picker.popover = "auto";
+		picker.setAttribute("role", "group");
+		picker.setAttribute("aria-label", "选择 SKU 详情页");
+		for (const [index, sku] of current.skus.entries()) {
+			const option = document.createElement("button");
+			option.type = "button";
+			option.className = "ozon-sku-picker-card";
+			const media = document.createElement("span");
+			media.className = "ozon-sku-picker-media";
+			const photo = current.images[sku.group]?.[0] || current.images[`sku_main_${sku.group.slice(4)}`]?.[0];
+			if (photo) {
+				const thumbnail = new Image();
+				thumbnail.src = photo.url;
+				thumbnail.alt = "";
+				media.append(thumbnail);
+			} else media.textContent = "无图";
+			const title = document.createElement("strong");
+			title.textContent = sku.name || `SKU ${index + 1}`;
+			option.append(media, title);
+			option.addEventListener("click", async () => {
+				if (!picker.matches(":popover-open")) return;
+				picker.hidePopover();
+				trigger.disabled = true;
+				try {
+					if (!await this.prepareSkuAction(current, sku.group)) throw new Error("SKU 已变更或尚未保存，请重试。");
+					await this.updateSkuGallery(current, {
+						group: `sku_detail_${sku.group.slice(4)}`, action: "prepend_review",
+						sources: [{ slot, name: image.name }],
+					});
+					frappe.show_alert({ message: "已放到所选 SKU 详情图的第一张。", indicator: "green" });
+				} catch (error) {
+					frappe.msgprint(this.errorText(error, "添加评论图失败，请重试。"));
+				} finally {
+					trigger.disabled = false;
+					if (this.data === current) this.root.find(`[data-review-to-sku="${slot}"]`)[0]?.focus({ preventScroll: true });
+				}
+			});
+			picker.append(option);
+		}
+		picker.addEventListener("toggle", () => {
+			if (picker.matches(":popover-open")) return;
+			if (picker.isConnected) trigger.setAttribute("aria-expanded", "false");
+			picker.remove();
+		});
+		trigger.after(picker);
+		const margin = 12;
+		const gap = 6;
+		const anchor = trigger.getBoundingClientRect();
+		const width = Math.min(470, innerWidth - margin * 2);
+		const above = anchor.top - gap - margin;
+		const below = innerHeight - anchor.bottom - gap - margin;
+		const openAbove = below < 220 && above > below;
+		picker.style.width = `${width}px`;
+		picker.style.maxHeight = `${Math.min(380, Math.max(0, openAbove ? above : below))}px`;
+		picker.style.left = `${Math.max(margin, Math.min(anchor.left, innerWidth - width - margin))}px`;
+		picker.showPopover({ source: trigger });
+		picker.style.top = `${openAbove ? anchor.top - gap - picker.offsetHeight : anchor.bottom + gap}px`;
+		trigger.setAttribute("aria-expanded", "true");
+		picker.querySelector("button")?.focus({ preventScroll: true });
+	}
+
 	chooseSkuOriginal(button) {
 		const current = this.data;
 		const group = button.form.dataset.skuForm;
@@ -1776,12 +1860,13 @@ class OzonProductCaptureWorkspace {
 		});
 	}
 
-	async addRedrawToAllSkus(current, gallery, resultIds) {
+	async addRedrawToSkuGalleries(current, gallery, resultIds, skuGroups) {
 		const payload = new FormData();
 		payload.set("name", current.record.name);
 		payload.set("modified", current.record.modified);
 		payload.set("gallery", gallery);
 		payload.set("result_ids", JSON.stringify(resultIds));
+		if (skuGroups) payload.set("sku_groups", JSON.stringify(skuGroups));
 		return this.savePictureChanges(current, "add_ozon_redraw_to_all_skus", payload, result => {
 			Object.assign(current.images, result.galleries);
 		});

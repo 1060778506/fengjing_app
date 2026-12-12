@@ -598,6 +598,16 @@ def save_ozon_sku_gallery(name, modified, group, action, slot=None, sources=None
 		):
 			frappe.throw("所选图片与目标图库类型不符，或图片已变更。")
 		names = list(dict.fromkeys([*names, *(item["name"] for item in selected)]))
+	elif action == "prepend_review":
+		selected = frappe.parse_json(sources or "[]")
+		review_slots = dict(visible.get("review", []))
+		if match[1] != "detail" or not isinstance(selected, list) or len(selected) != 1:
+			frappe.throw("请选择一张评论图和目标 SKU 详情图。")
+		item = selected[0]
+		if (not isinstance(item, dict) or type(item.get("slot")) is not int
+			or not isinstance(item.get("name"), str) or review_slots.get(item["slot"]) != item["name"]):
+			frappe.throw("评论图已变更，请刷新后重试。")
+		names = list(dict.fromkeys([item["name"], *names]))
 	elif action == "add_redraw_results":
 		previous_count = len(names)
 		names.extend(file for file in _redraw_gallery_files(edits, sources) if file not in names)
@@ -654,13 +664,22 @@ def _save_sku_galleries(doc, edits, galleries):
 
 
 @frappe.whitelist(methods=["POST"])
-def add_ozon_redraw_to_all_skus(name, modified, gallery, result_ids):
+def add_ozon_redraw_to_all_skus(name, modified, gallery, result_ids, sku_groups=None):
 	doc = _capture(name, "write", for_update=True)
 	_check_modified(doc, modified)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	skus = _active_skus(doc, edits)
 	if gallery not in ("main", "detail") or not skus:
 		frappe.throw("请选择当前商品的 SKU 主图或详情页。")
+	if sku_groups is not None:
+		sku_groups = frappe.parse_json(sku_groups)
+		valid = {sku for sku, _ in skus}
+		if not isinstance(sku_groups, list) or not sku_groups or any(
+			not isinstance(sku, str) or sku not in valid for sku in sku_groups
+		):
+			frappe.throw("所选 SKU 已变更，请重新打开图片编辑器。")
+		requested = set(sku_groups)
+		skus = [(sku, data) for sku, data in skus if sku in requested]
 	selected = _redraw_gallery_files(edits, result_ids)
 	visible = _visible_image_slots(frappe.parse_json(doc.image_groups or "{}"), edits)
 	galleries = {}
