@@ -2,9 +2,11 @@ const MAX_PRODUCT_SKUS = 100;
 const REMOVED_IMAGE_PREFIX = "removed_";
 const PENDING_B2B_GROUP = "pending-b2b";
 const BATCH_IMAGE_GROUPS = new Set(["batch", "batch-new"]);
+const SKU_MEASURE_FIELDS = new Set(["length", "width", "height", "weight"]);
 const AI_FILL_CONCURRENCY = 3;
 const ALL_PRODUCTS_COLLECTION = "All Products";
 const STOPPED_REDRAW_MESSAGE = "已按用户要求停止绘图。";
+const CAPTURE_GALLERY_SYNC_API = "fengjing_app.fengjing_business.capture_gallery_sync.";
 const collectionTitleKey = title => title.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
 const isDefaultCollection = title => collectionTitleKey(title) === "all products";
 const aiImageSource = image => image.name || image.copySourceName || image.file;
@@ -176,13 +178,15 @@ class ProductCaptureWorkspace {
 			if (this.selected && this.dirty) return frappe.confirm("放弃尚未保存的编辑？", open);
 			open();
 		});
-		this.root.on("input change", "[data-publish]", () => { this.dirty = true; });
+		this.root.on("input change", "[data-publish]", event => this.markDirty(this.editorFor(event.currentTarget)));
 		this.root.on("input change", "[data-manual] input:not([type]), [data-manual] input[type=number], [data-manual] textarea", (event) => {
 			event.currentTarget.closest("[data-initial-sku]")?.removeAttribute("data-initial-sku");
 			this.markDirty(this.editorFor(event.currentTarget));
 		});
 		this.root.on("input change", '[data-manual] textarea[name="natural_language"], [data-sku-field="natural_language"]',
 			() => this.updateButtons());
+		this.root.on("click", "[data-sync-sku-field]", event => this.syncSkuField(event.currentTarget));
+		this.root.on("keydown", "[data-sku-measure]", event => this.tabSkuMeasure(event));
 		this.root.on("click", "[data-category]", (event) => this.chooseCategory(event.currentTarget));
 		this.root.on("click", "[data-add-sku]", (event) => this.addSku(this.editorFor(event.currentTarget)));
 		this.root.on("click", "[data-remove-sku]", (event) => {
@@ -206,9 +210,10 @@ class ProductCaptureWorkspace {
 			if (!pointer.isPrimary || pointer.button !== 0 || this.working || this.readonlyCapture(editor)) return;
 			const interactive = event.target.closest("button, a, input, label");
 			if (interactive && !interactive.hasAttribute("data-sort-image-preview")) return;
-			const group = card.closest("[data-image-group]").dataset.imageGroup;
+			const group = card.dataset.imageSourceGroup || card.closest("[data-image-group]").dataset.imageGroup;
 			const image = this.imagesFor(editor)[group]?.[Number(card.dataset.replaceImage)];
 			if (image) this.galleryImageDrag = { group, image, editor, card, pointerId: pointer.pointerId,
+				publish: card.hasAttribute("data-publish-image-index"), previewOnly: card.hasAttribute("data-review-preview-card"),
 				x: pointer.clientX, y: pointer.clientY, active: false };
 		});
 		window.addEventListener("pointermove", event => this.moveGalleryImagePointer(event));
@@ -225,6 +230,8 @@ class ProductCaptureWorkspace {
 		this.root.on("click", "[data-pick-images]", (event) => {
 			event.currentTarget.parentElement.querySelector("input").click();
 		});
+		this.root.on("click", "[data-update-sku-image]", event => this.chooseSkuImage(event.currentTarget));
+		this.root.on("click", "[data-pick-main-from-product]", event => this.chooseProductImages(event.currentTarget, "main"));
 		this.root.on("dragenter dragover", "[data-drop-images]", (event) => {
 			const transfer = event.originalEvent.dataTransfer;
 			if (!Array.from(transfer.types).includes("Files")) return;
@@ -259,6 +266,17 @@ class ProductCaptureWorkspace {
 			image.publish_with_detail = checkbox.checked;
 			this.updateReviewSelection(editor);
 			this.markDirty(editor);
+			this.renderImages("detail", editor);
+		});
+		this.root.on("click", "[data-sync-ozon-gallery]", event => {
+			event.preventDefault();
+			void this.syncGalleryToOzon(event.currentTarget);
+		});
+		this.root.on("keydown", "[data-sync-ozon-gallery]", event => {
+			if (event.key === " ") {
+				event.preventDefault();
+				event.currentTarget.click();
+			}
 		});
 		this.root.on("click", "[data-toggle-review-selection]", ({ currentTarget: button }) => {
 			const editor = this.editorFor(button);
@@ -285,11 +303,15 @@ class ProductCaptureWorkspace {
 		this.root.on("click", "[data-remove-shopify-video]", ({ currentTarget: button }) => {
 			void this.updateShopifyVideo(this.editorFor(button), null);
 		});
+		this.root.on("change", "[data-skip-shopify-video]", ({ currentTarget: checkbox }) => {
+			void this.updateShopifyVideo(this.editorFor(checkbox), null, { skipUpload: checkbox.checked });
+		});
 		this.root.on("click", "[data-image-to-sku]", (event) => {
 			const button = event.currentTarget;
 			this.useMainImageForSku(this.editorFor(button), Number(button.dataset.imageToSku));
 		});
 		this.root.on("change", "[data-store]", () => {
+			this.clearShopifyPushConfirmation();
 			this.renderStoreLink();
 			this.loadCollections();
 		});
@@ -321,6 +343,11 @@ class ProductCaptureWorkspace {
 			void this.copyProductText(control);
 		});
 		this.root.on("click", "[data-copy-shopify-link]", event => void this.copyShopifyStorefrontLink(event.currentTarget));
+		this.root.on("click", "[data-open-shopify-product]", event => {
+			if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+				void this.openShopifyProduct(event);
+			}
+		});
 		this.root.on("keydown", "[data-copy-text], [data-copy-shopify-link]", event => {
 			if (event.key !== " " && event.key !== "Enter") return;
 			event.preventDefault();
@@ -342,6 +369,9 @@ class ProductCaptureWorkspace {
 			this.refresh(true);
 		}, "refresh");
 		this.draftsReady = this.restoreWorkbenchDrafts().then(() => this.restoreImageTasks());
+		frappe.realtime.on("fengjing_capture_gallery_sync", ({ doctype, name, group }) => {
+			if (doctype === "Fengjing Product Capture") void this.receiveSyncedGallery(name, group);
+		});
 		frappe.realtime.on("fengjing_b2b_capture", ({ name }) => {
 			if (this.root[0]?.isConnected) void this.receiveB2BCapture(name);
 		});
@@ -764,6 +794,7 @@ class ProductCaptureWorkspace {
 			}
 			card.removeAttribute("data-initial-sku");
 		});
+		editor.data("aiFillCompleted", true);
 		this.markDirty(editor);
 		return dimensions;
 	}
@@ -959,6 +990,7 @@ class ProductCaptureWorkspace {
 	imagesFor(editor) { return this.drafts.get(Number(editor.data("productDraft")))?.images || this.imageGroups; }
 
 	markDirty(editor) {
+		this.clearShopifyPushConfirmation();
 		const draft = this.drafts.get(Number(editor.data("productDraft")));
 		if (!draft) {
 			this.dirty = true;
@@ -1057,6 +1089,7 @@ class ProductCaptureWorkspace {
 	}
 
 	refresh(force = false) {
+		this.clearShopifyPushConfirmation();
 		void this.refreshWorkbenchCaptures();
 		if (force) this.collectionChoices.clear();
 		this.optionsRequest = this.loadOptions();
@@ -1116,6 +1149,7 @@ class ProductCaptureWorkspace {
 		const request = ++this.detailRequest;
 		this.selected = name;
 		if (!keepSelection) {
+			this.clearShopifyPushConfirmation();
 			clearTimeout(this.poll);
 			this.resetImages();
 			this.data = null;
@@ -1186,6 +1220,44 @@ class ProductCaptureWorkspace {
 		return this.copyWithShopifyStorefront(control, control.dataset.copyShopifyLink);
 	}
 
+	lookupShopifyStorefront(name, store) {
+		return frappe.xcall(this.shopifyApi + "get_shopify_storefront_url", { name, store }, "GET")
+			.catch(error => ({ error: error?.message }));
+	}
+
+	async openShopifyProduct(event) {
+		const control = event.currentTarget;
+		const name = this.data?.record.name;
+		const store = control.dataset.openShopifyProduct;
+		if (!name || !store) return;
+		const admin = window.open("about:blank", "_blank");
+		if (admin) {
+			event.preventDefault();
+			admin.opener = null;
+			admin.location.replace(control.href);
+		}
+		// Reserve the second tab before the lookup leaves the click gesture.
+		const tab = admin && window.open("about:blank", "_blank");
+		if (tab) {
+			tab.opener = null;
+			tab.document.title = "Shopify 商品前台";
+			tab.document.body.textContent = "正在读取 Shopify 商品前台链接…";
+		}
+		const result = await this.lookupShopifyStorefront(name, store);
+		if (!/^https:\/\//i.test(result?.url || "")) {
+			if (tab && !tab.closed) tab.close();
+			frappe.show_alert({ message: this.esc(result?.error || "无法读取 Shopify 商品前台链接。"), indicator: "orange" });
+		} else if (tab && !tab.closed) {
+			tab.location.replace(result.url);
+		} else {
+			frappe.msgprint({
+				title: "Shopify 商品前台",
+				message: `浏览器未能打开第二个标签页。 <a href="${this.esc(result.url)}" target="_blank"
+					rel="noopener noreferrer">打开商品前台 ↗</a>`,
+			});
+		}
+	}
+
 	async copyWithShopifyStorefront(control, store, value = null) {
 		const record = this.data?.record;
 		if (!store || !record || control.hidden || control.hasAttribute("aria-busy")) return;
@@ -1193,8 +1265,7 @@ class ProductCaptureWorkspace {
 		let lookupError;
 		try {
 			if (!navigator.clipboard?.write || !window.ClipboardItem) throw new Error("当前浏览器无法访问剪贴板。");
-			const lookup = frappe.xcall(this.shopifyApi + "get_shopify_storefront_url", { name: record.name, store }, "GET")
-				.catch(error => ({ error: error?.message }));
+			const lookup = this.lookupShopifyStorefront(record.name, store);
 			const content = lookup.then(result => {
 				const url = result?.url;
 				if (!url) {
@@ -1330,6 +1401,8 @@ class ProductCaptureWorkspace {
 			if (!group) continue;
 			const previous = known.get(record.name);
 			if (previous) {
+				previous.editor.data("gallerySync", record.gallery_sync || null);
+				updated = true;
 				if (previous.removing || previous.group !== PENDING_B2B_GROUP || record.modified <= previous.record.modified) continue;
 				previous.group = group;
 				previous.record = record;
@@ -1414,6 +1487,7 @@ class ProductCaptureWorkspace {
 			const file = files[index];
 			const images = { main: file ? [{ file, file_url: URL.createObjectURL(file) }] : [], detail: [] };
 			const draft = this.addWorkbenchDraft(group, { image_groups: images });
+			draft.creating = true;
 			this.showDraftSaveState(draft, "正在新建商品草稿…");
 			return draft;
 		});
@@ -1423,7 +1497,14 @@ class ProductCaptureWorkspace {
 		this.updateButtons();
 		const pending = drafts.values();
 		const save = async () => {
-			for (const draft of pending) await this.autosaveDraft(draft);
+			for (const draft of pending) {
+				try {
+					await this.autosaveDraft(draft);
+				} finally {
+					draft.creating = false;
+					this.updateButtons();
+				}
+			}
 		};
 		await Promise.all(Array.from({ length: Math.min(3, count) }, save));
 		if (keepView || this.working || this.root.find(".pcap-photo-dialog[open]").length) {
@@ -1437,7 +1518,7 @@ class ProductCaptureWorkspace {
 		draft.editor.find("[data-retry-draft]").prop("hidden", !error);
 	}
 
-	saveWorkbenchDraft(draft, { finalize = false, force = false, cropDetail = false, updateImages } = {}) {
+	saveWorkbenchDraft(draft, { finalize = false, force = false, cropDetail = false, shopifyBatch = false, updateImages } = {}) {
 		clearTimeout(draft.saveTimer);
 		const save = async () => {
 			if (draft.removing || !this.drafts.has(draft.id)) throw new Error("草稿正在移除。");
@@ -1448,9 +1529,10 @@ class ProductCaptureWorkspace {
 			const source = updateImages ? updateImages(draft.images) : draft.images;
 			const snapshot = Object.fromEntries(Object.entries(source).map(([group, images]) => [group, [...images]]));
 			const result = await this.persistManualProduct(
-				this.manualSavePayload(form, { keepDraft: !finalize, groups: snapshot, cropDetail }),
+				this.manualSavePayload(form, { keepDraft: !finalize, groups: snapshot, cropDetail, shopifyBatch }),
 			);
-			draft.record = { name: result.name, modified: result.modified };
+			draft.record = { name: result.name, modified: result.modified, ai_fill_completed: result.ai_fill_completed };
+			if (result.ai_fill_completed) draft.editor.data("aiFillCompleted", true);
 			if (!finalize) {
 				for (const [group, images] of Object.entries(snapshot)) {
 					const slots = result.image_slots?.[group];
@@ -1459,8 +1541,9 @@ class ProductCaptureWorkspace {
 						const persisted = stored.find(item => item.name === slots?.[index]) || (!slots && stored[index]);
 						if (persisted) {
 							const publishWithDetail = image.publish_with_detail ?? persisted.publish_with_detail;
+							const publishOrder = image.publish_order;
 							Object.assign(image, persisted, {
-								file_url: image.file_url || persisted.file_url, publish_with_detail: publishWithDetail,
+								file_url: image.file_url || persisted.file_url, publish_with_detail: publishWithDetail, publish_order: publishOrder,
 							});
 						}
 					}
@@ -1469,11 +1552,20 @@ class ProductCaptureWorkspace {
 			if (updateImages) draft.images = source;
 			draft.savedRevision = revision;
 			this.showDraftSaveState(draft);
-			this.updateButtons();
 			return result;
 		};
-		const job = (draft.pendingSave || Promise.resolve()).catch(() => {}).then(save);
-		draft.pendingSave = job;
+		return this.trackDraftSave([draft], (draft.pendingSave || Promise.resolve()).catch(() => {}).then(save));
+	}
+
+	trackDraftSave(drafts, work) {
+		const job = work.finally(() => {
+			for (const draft of drafts) {
+				if (draft.pendingSave === job) draft.pendingSave = null;
+			}
+			this.updateButtons();
+		});
+		for (const draft of drafts) draft.pendingSave = job;
+		this.updateButtons();
 		return job;
 	}
 
@@ -1579,7 +1671,10 @@ class ProductCaptureWorkspace {
 	}
 
 	activateEditor(editor) {
-		this.activeDraft = Number(editor.data("productDraft")) || null;
+		const activeDraft = Number(editor.data("productDraft")) || null;
+		if (Boolean(activeDraft) !== Boolean(this.activeDraft) ||
+			(activeDraft && this.drafts.get(activeDraft)?.group !== this.activeDraftGroup)) this.clearShopifyPushConfirmation();
+		this.activeDraft = activeDraft;
 		if (this.activeDraft) {
 			const group = this.drafts.get(this.activeDraft).group;
 			if (group !== PENDING_B2B_GROUP && group !== this.activeDraftGroup) this.trackActiveDraftGroup(group);
@@ -1711,7 +1806,10 @@ class ProductCaptureWorkspace {
 		const id = Number(editor.data("productDraft"));
 		editor.data("mainVideoUrl", record.main_video_url || "");
 		editor.data("shopifyVideoUrl", record.shopify_video_url || "");
+		editor.data("shopifyVideoSkipUpload", Boolean(record.shopify_video_skip_upload));
 		editor.data("shopifyVideoLimit", record.max_shopify_video_size || 1_000_000_000);
+		editor.data("gallerySync", record.gallery_sync || null);
+		editor.data("aiFillCompleted", Boolean(record.ai_fill_completed));
 		if (!id) this.imageGroups = { main: [], detail: [], review: [], ...groups };
 		const imageSection = (group, label) => `
 			<section class="pcap-manual-images${group === "review" ? " pcap-review-photos" : ""}" data-sort-image-gallery="${group}">
@@ -1720,6 +1818,8 @@ class ProductCaptureWorkspace {
 					<input type="text" class="form-control pcap-image-paste" data-paste-gallery-image="${group}"
 						placeholder="粘贴图片" aria-label="粘贴图片到${label}" autocomplete="off">
 					${group === "review" ? '<button type="button" class="btn btn-default btn-xs" data-toggle-review-selection disabled>全选</button>' : ""}
+					${group === "detail" || group === "review" ? `<a href="#" role="button" class="btn btn-default btn-xs pcap-gallery-sync"
+						data-sync-ozon-gallery="${group}" aria-disabled="true" tabindex="-1">同步给 Ozon</a>` : ""}
 				</div>
 				<div class="pcap-images" data-image-group="${group}"></div>
 			</section>`;
@@ -1838,8 +1938,72 @@ class ProductCaptureWorkspace {
 		void video.play().catch(() => {});
 	}
 
-	async updateShopifyVideo(editor, file) {
-		if (this.working || this.readonlyCapture(editor)) return;
+	async syncGalleryToOzon(button) {
+		if (this.working || button.getAttribute("aria-disabled") === "true") return;
+		const editor = this.editorFor(button);
+		const draft = this.drafts.get(Number(editor.data("productDraft")));
+		const record = draft?.record || this.data?.record;
+		const target = editor.data("gallerySync");
+		if (!record?.name || !target?.enabled) return;
+		const group = button.dataset.syncOzonGallery;
+		this.working = true;
+		this.updateButtons();
+		let reload = false;
+		try {
+			const args = { source_type: "Fengjing Product Capture", name: record.name };
+			let modified = record.modified;
+			if (draft) {
+				await this.saveWorkbenchDraft(draft);
+				modified = draft.record.modified;
+			} else if (this.dirty) {
+				const result = await this.persistManualProduct(this.manualSavePayload(editor.find("[data-manual]")[0]));
+				modified = record.modified = result.modified;
+				this.dirty = false;
+				reload = true;
+			}
+			const result = await frappe.xcall(CAPTURE_GALLERY_SYNC_API + "sync_capture_gallery", {
+				...args, group, source_modified: modified, target_name: target.name, target_modified: target.modified,
+			});
+			target.modified = result.modified;
+			frappe.show_alert({ message: `已同步 ${result.count} 张图片到 Ozon。`, indicator: "green" });
+		} catch (error) {
+			const status = await frappe.xcall(CAPTURE_GALLERY_SYNC_API + "get_gallery_sync_status",
+				{ source_type: "Fengjing Product Capture", name: record.name }, "GET").catch(() => null);
+			if (status) editor.data("gallerySync", status);
+			frappe.msgprint(this.esc(error?.message || status?.reason || "同步失败，请核对商品后重试。"));
+		} finally {
+			this.working = false;
+			if (reload && this.selected === record.name) await this.loadRecord(record.name);
+			this.updateButtons();
+		}
+	}
+
+	async receiveSyncedGallery(name, group) {
+		const draft = [...this.drafts.values()].find(item => item.record?.name === name);
+		if (draft && !this.working && draft.savedRevision === draft.revision && !this.readonlyCapture(draft.editor)) {
+			try {
+				const { record, image_groups: groups } = await frappe.xcall(this.api + "get_capture", { name }, "GET");
+				if (this.drafts.get(draft.id) !== draft || this.working || this.readonlyCapture(draft.editor)
+					|| draft.savedRevision !== draft.revision || record.modified <= draft.record.modified) return;
+				for (const key of [group, REMOVED_IMAGE_PREFIX + group]) draft.images[key] = groups[key] || [];
+				draft.record.modified = record.modified;
+				draft.editor.data("gallerySync", record.gallery_sync);
+				this.renderImages(group, draft.editor);
+			} catch (error) {
+				console.warn("读取同步图片失败", error);
+			}
+		} else if (!draft && this.selected === name && !this.working && !this.dirty) {
+			await this.loadRecord(name);
+		}
+	}
+
+	async updateShopifyVideo(editor, file, { skipUpload } = {}) {
+		const changingUpload = skipUpload !== undefined;
+		const restoreCheckbox = () => editor.find("[data-skip-shopify-video]").prop("checked", editor.data("shopifyVideoSkipUpload"));
+		if (this.working || this.readonlyCapture(editor)) {
+			if (changingUpload) restoreCheckbox();
+			return;
+		}
 		const maxSize = editor.data("shopifyVideoLimit");
 		if (file?.size > maxSize) {
 			const limit = maxSize >= 1_000_000_000 ? "1 GB" : `${Math.floor(maxSize / 1048576)} MiB`;
@@ -1849,7 +2013,7 @@ class ProductCaptureWorkspace {
 		const status = editor.find("[data-shopify-video-status]");
 		this.working = true;
 		this.updateButtons();
-		status.text(file ? "正在上传独立站视频…" : "正在移除视频…");
+		status.text(changingUpload ? "正在保存上传设置…" : file ? "正在上传独立站视频…" : "正在移除视频…");
 		try {
 			if (draft) await this.saveWorkbenchDraft(draft);
 			const record = draft ? draft.record : this.data?.record;
@@ -1858,6 +2022,7 @@ class ProductCaptureWorkspace {
 			payload.set("name", record.name);
 			payload.set("modified", record.modified);
 			if (file) payload.set("video", file);
+			else if (changingUpload) payload.set("skip_upload", skipUpload ? "1" : "0");
 			else payload.set("remove", "1");
 			const response = await fetch("/api/method/" + this.api + "set_shopify_video", {
 				method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: payload,
@@ -1869,11 +2034,17 @@ class ProductCaptureWorkspace {
 			}
 			record.modified = data.message.modified;
 			record.shopify_video_url = data.message.url;
+			record.shopify_video_skip_upload = data.message.skip_upload;
 			editor.data("shopifyVideoUrl", data.message.url || "");
+			editor.data("shopifyVideoSkipUpload", Boolean(data.message.skip_upload));
 			this.renderImages("main", editor);
-			frappe.show_alert({ message: file ? "视频已保存，将随商品推送到 Shopify。" : "独立站视频已移除。", indicator: "green" });
+			const message = data.message.skip_upload ? "推送商品时会跳过独立站视频。"
+				: changingUpload ? "已允许随商品上传独立站视频。"
+				: file ? "视频将随商品推送到 Shopify。" : "独立站视频已移除。";
+			frappe.show_alert({ message, indicator: "green" });
 		} catch (error) {
-			frappe.msgprint(this.esc(error.message || "保存独立站视频失败。"));
+			if (changingUpload) restoreCheckbox();
+			frappe.msgprint(this.esc(error.message || (changingUpload ? "保存视频上传设置失败。" : "保存独立站视频失败。")));
 		} finally {
 			status.empty();
 			this.working = false;
@@ -1913,6 +2084,44 @@ class ProductCaptureWorkspace {
 		return `<input type="file" data-upload="${group}" accept="image/jpeg,image/png,image/webp,image/gif" ${multiple ? "multiple" : ""} hidden>`;
 	}
 
+	syncSkuField(button) {
+		const field = button.dataset.syncSkuField;
+		if (!SKU_MEASURE_FIELDS.has(field) && field !== "natural_language") return;
+		const editor = this.editorFor(button);
+		if (this.working || this.readonlyCapture(editor) || button.matches(":disabled")) return;
+		const selector = `[data-sku-field="${field}"]`;
+		const source = button.closest("[data-sku-row]")?.querySelector(selector);
+		if (!source || !source.value.trim() || !source.validity.valid) return;
+		let updated = 0;
+		for (const input of button.form.querySelectorAll(`[data-sku-row] ${selector}:enabled`)) {
+			if (input === source || input.readOnly || input.value === source.value) continue;
+			input.value = source.value;
+			input.closest("[data-sku-row]").removeAttribute("data-initial-sku");
+			updated++;
+		}
+		if (!updated) return;
+		this.markDirty(editor);
+		this.updateButtons();
+		frappe.show_alert({ message: `已同步到 ${updated} 个 SKU。`, indicator: "green" });
+	}
+
+	tabSkuMeasure(event) {
+		if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+		const source = event.currentTarget;
+		const field = source.dataset.skuField;
+		if (!SKU_MEASURE_FIELDS.has(field)) return;
+		const card = source.closest("[data-sku-row]");
+		const selector = `[data-sku-field="${field}"]:enabled`;
+		const direction = event.shiftKey ? "previousElementSibling" : "nextElementSibling";
+		for (let sibling = card?.[direction]; sibling; sibling = sibling[direction]) {
+			const target = sibling.querySelector(selector);
+			if (!target || target.readOnly || !target.getClientRects().length) continue;
+			event.preventDefault();
+			target.focus();
+			return;
+		}
+	}
+
 	addSku(editor, row = {}, images = [], markDirty = true) {
 		if (markDirty && (this.working || this.readonlyCapture(editor))) return;
 		const list = editor.find("[data-sku-list]");
@@ -1929,6 +2138,12 @@ class ProductCaptureWorkspace {
 		this.imagesFor(editor)[group] = [...images];
 		const number = (label, name, step = "any", value = row[name]) => `<label>${label}<input class="form-control" type="number" min="0"
 			step="${step}" data-sku-field="${name}" value="${this.esc(value)}"></label>`;
+		const captionId = name => `pcap-sku-caption-${this.esc(key)}-${name}`;
+		const syncCaption = (label, name) => `<button type="button" class="pcap-sku-sync-caption" id="${captionId(name)}"
+			data-sync-sku-field="${name}" title="点击将此字段同步到同商品的其他 SKU">${label}</button>`;
+		const measure = (label, name) => `<div class="pcap-sku-sync-field">${syncCaption(label, name)}
+			<input class="form-control" type="number" min="0" step="any" data-sku-field="${name}" data-sku-measure
+				aria-labelledby="${captionId(name)}" value="${this.esc(row[name])}"></div>`;
 		const skuCard = $(`
 			<section class="pcap-sku" data-sku-row="${key}" data-sku-code="${this.esc(sku)}"
 				data-sku-country="${this.esc(country)}" data-sku-quantity="${this.esc(quantity)}">
@@ -1946,13 +2161,14 @@ class ProductCaptureWorkspace {
 					<label>英文SKU名称<input class="form-control" data-sku-field="name" maxlength="140" value="${this.esc(row.name)}"></label>
 					<label>中文SKU名称<input class="form-control" data-sku-field="name_zh" maxlength="140" value="${this.esc(row.name_zh)}"></label>
 					${number("售价", "price", "0.0001", price)}
-					${number("长度（cm）", "length")}
-					${number("宽度（cm）", "width")}
-					${number("高度（cm）", "height")}
-					${number("重量（kg）", "weight")}
+					${measure("长度（cm）", "length")}
+					${measure("宽度（cm）", "width")}
+					${measure("高度（cm）", "height")}
+					${measure("重量（kg）", "weight")}
 				</div>
-				<label class="pcap-sku-notes">自然语言<textarea class="form-control" data-sku-field="natural_language" maxlength="1000" rows="2"
-					placeholder="描述这个 SKU 对应的款式、颜色、规格或配件">${this.esc(row.natural_language)}</textarea></label>
+				<div class="pcap-sku-notes">${syncCaption("自然语言", "natural_language")}
+					<textarea class="form-control" data-sku-field="natural_language" maxlength="1000" rows="2" aria-labelledby="${captionId("natural_language")}"
+						placeholder="描述这个 SKU 对应的款式、颜色、规格或配件">${this.esc(row.natural_language)}</textarea></div>
 				<div class="pcap-images pcap-sku-image" data-image-group="${group}"></div>
 			</section>`).appendTo(list)[0];
 		this.renderImages(group, editor);
@@ -2115,14 +2331,19 @@ class ProductCaptureWorkspace {
 			const id = Number(editor.data("productDraft"));
 			const draft = this.drafts.get(id);
 			if (!draft.record || this.readonlyCapture(editor, { allowImageTasks: true })) return [];
-			const skuGroups = editor.find("[data-sku-row]").get().map(row => `sku_${row.dataset.skuRow}`);
+			const skus = editor.find("[data-sku-row]").get().map((row, index) => ({
+				group: `sku_${row.dataset.skuRow}`,
+				label: row.querySelector('[data-sku-field="name_zh"]').value.trim() ||
+					row.querySelector('[data-sku-field="name"]').value.trim() || row.dataset.skuCode || `SKU ${index + 1}`,
+			}));
+			const skuGroups = skus.map(sku => sku.group);
 			const labels = { main: "主图", detail: "详情图", review: "评论图" };
 			const entries = ["main", ...skuGroups, "detail", "review"].flatMap(key =>
 				(draft.images[key] || []).flatMap((image, index) => image.file || image.name || image.copySourceName ? [{
 					id, group: key, index, image, label: labels[key] ? `${labels[key]} ${index + 1}` : `SKU ${skuGroups.indexOf(key) + 1}`,
 				}] : []));
 			const title = editor.find("[name=title_zh]").val().trim() || editor.find("[name=title]").val().trim();
-			return [{ id, token: draft.token, title: title || `新商品 ${id}`, entries }];
+			return [{ id, token: draft.token, capture: draft.record.name, title: title || `新商品 ${id}`, entries, skus }];
 		});
 	}
 
@@ -2204,7 +2425,7 @@ class ProductCaptureWorkspace {
 		this.openingImageEditor = true;
 		try {
 			const [{ openProductImageEditor }] = await Promise.all([
-				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=39"), this.optionsRequest,
+				import("/assets/fengjing_app/js/product_capture_image_editor.js?v=48"), this.optionsRequest,
 			]);
 			if (this.working) return;
 			const products = this.photoProducts(group);
@@ -2239,10 +2460,10 @@ class ProductCaptureWorkspace {
 			} catch { /* The picker still opens when browser storage is unavailable. */ }
 			task.editor = openProductImageEditor({
 				root: this.root[0], products, selected, settings: this.workbenchSettings,
-				detailProductToken, canEdit, initialRedraw,
+				detailProductToken, preferredDetailProductId: preferred?.id, canEdit, initialRedraw,
 				onTaskState: state => {
 					task.state = state;
-					this.updateImageTaskNavigation();
+					this.updateButtons();
 				},
 				onTaskSelect: id => this.showImageTask(this.imageEditors.get(id)),
 				onGroupSelect: nextGroup => this.openImageGroupTask(nextGroup),
@@ -2262,6 +2483,10 @@ class ProductCaptureWorkspace {
 				saveDetail: (id, originals, files) => this.saveCroppedDetailPages(id, originals, files, canEdit),
 				queueRedraw: entries => this.queueImageRedraw(task, entries, store),
 				waitRedraw: (job, onState) => this.waitForImageRedraw(task.batch, job, onState),
+				loadNewImages: () => /^[0-9a-f]{32}$/.test(group) ? frappe.xcall(
+					this.workbenchRedrawApi + "list_new_workbench_redraw_images", { draft_group: group }, "GET") : [],
+				newImageUrl: name => this.redrawImageUrl(name) + "&inline=1",
+				addNewImage: (image, gallery) => this.addNewRedrawImage(image, gallery),
 				forgetRedraw: names => frappe.xcall(this.workbenchRedrawApi + "clear_workbench_redraw", { tasks: JSON.stringify(names) }),
 				saveRedraws: changes => this.applyImageRedraws(task.batch, changes, canEdit),
 				reserveRedraw: entries => {
@@ -2279,7 +2504,7 @@ class ProductCaptureWorkspace {
 				onClose: ({ saved }) => {
 					this.imageEditors.delete(task.id);
 					if (this.activeImageTask === task) this.activeImageTask = null;
-					this.updateImageTaskNavigation();
+					this.updateButtons();
 					if (saved) frappe.show_alert({ message: "已将重绘图片保存到商品草稿。", indicator: "green" });
 				},
 			});
@@ -2304,7 +2529,8 @@ class ProductCaptureWorkspace {
 			if (!entry) continue;
 			jobs.set(entry, { ...row, names: [...(jobs.get(entry)?.names || []), row.name] });
 		}
-		return [...jobs].map(([entry, job]) => ({ entry, job }));
+		return [...jobs].filter(([, job]) => !(job.status === "ready" && job.options.new_image))
+			.map(([entry, job]) => ({ entry, job }));
 	}
 
 	async restoreImageTasks() {
@@ -2366,6 +2592,10 @@ class ProductCaptureWorkspace {
 		return poll;
 	}
 
+	redrawImageUrl(name) {
+		return "/api/method/" + this.workbenchRedrawApi + "download_workbench_redraw?task=" + encodeURIComponent(name);
+	}
+
 	async waitForImageRedraw(batch, job, onState) {
 		const deadline = Date.now() + 30 * 60 * 1000;
 		while (Date.now() < deadline) {
@@ -2376,20 +2606,44 @@ class ProductCaptureWorkspace {
 				onState(state);
 				if (state.status === "failed") throw new Error(state.message || "重绘失败，请重试。");
 				if (state.status === "ready") {
-					const response = await fetch("/api/method/" + this.workbenchRedrawApi + "download_workbench_redraw?task=" +
-						encodeURIComponent(job.name), { cache: "no-store", signal: AbortSignal.timeout(30000) });
+					if (state.message) frappe.show_alert({ message: state.message, indicator: "orange" });
+					if (state.options.new_image) return { newImage: { name: state.name, capture: state.capture, modified: state.modified } };
+					const response = await fetch(this.redrawImageUrl(job.name), { cache: "no-store", signal: AbortSignal.timeout(30000) });
 					const blob = await response.blob();
 					if (!response.ok || !/^image\/(png|jpeg|webp)$/.test(blob.type) || !blob.size) {
 						throw new Error("结果已保存在后台，暂时无法读取，请重试下载。");
 					}
-					if (state.message) frappe.show_alert({ message: state.message, indicator: "orange" });
 					const extension = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[blob.type];
-					return new File([blob], `${job.name}-AI重绘.${extension}`, { type: blob.type });
+					return { file: new File([blob], `${job.name}-AI重绘.${extension}`, { type: blob.type }) };
 				}
 			}
 			await new Promise(resolve => setTimeout(resolve, 2500));
 		}
 		throw new Error("后台仍在处理，可稍后继续查看。");
+	}
+
+	async addNewRedrawImage(image, gallery) {
+		const draft = [...this.drafts.values()].find(item => item.record?.name === image.capture);
+		if (!draft || this.working || this.readonlyCapture(draft.editor, { allowImageTasks: true })) {
+			throw new Error("商品草稿正在处理或已移除。");
+		}
+		if (gallery.startsWith("sku_") && [...this.imageEditors.values()].some(task =>
+			[...task.reserved].some(entry => entry.id === draft.id && entry.group === gallery))) {
+			throw new Error("请先处理这个 SKU 已在进行的重绘。");
+		}
+		const save = this.saveWorkbenchDraft(draft).then(async () => {
+			const result = await frappe.xcall(this.workbenchRedrawApi + "add_new_workbench_redraw_image", {
+				task: image.name, gallery, modified: draft.record.modified,
+			});
+			const saved = new Map((draft.images[gallery] || []).map(file => [file.name, file]));
+			draft.images[gallery] = result.images.map(file => saved.get(file.name) || file);
+			draft.images[REMOVED_IMAGE_PREFIX + gallery] = result.archived;
+			draft.record.modified = result.modified;
+			const index = draft.images[gallery].findIndex(file => file.name === result.file);
+			this.renderImages(gallery, draft.editor);
+			return { index, image: draft.images[gallery][index] };
+		});
+		return this.trackDraftSave([draft], save);
 	}
 
 	async applyImageRedraws(batch, changes, canEdit) {
@@ -2415,14 +2669,7 @@ class ProductCaptureWorkspace {
 			}
 			return result.images;
 		});
-		for (const draft of drafts) draft.pendingSave = save;
-		try {
-			return await save;
-		} finally {
-			for (const draft of drafts) {
-				if (draft.pendingSave === save) draft.pendingSave = null;
-			}
-		}
+		return this.trackDraftSave(drafts, save);
 	}
 
 	async cropDraftStorage(method, value) {
@@ -2460,6 +2707,7 @@ class ProductCaptureWorkspace {
 		const saved = await this.saveDraftImageChanges([{
 			entry, image: {
 				...image,
+				replacement: image.file !== image.originalFile,
 				copied_from: entry.image.copied_from,
 				original_name: entry.image.original_name || entry.image.name,
 				redraw_original_name: entry.image.redraw_original_name,
@@ -2510,7 +2758,7 @@ class ProductCaptureWorkspace {
 						continue;
 					}
 					if (!canEdit(entry)) throw new Error("图片正在其他任务中处理或已更新。");
-					const replacement = { publish_with_detail: entry.image.publish_with_detail, ...image };
+					const replacement = { publish_with_detail: entry.image.publish_with_detail, publish_order: entry.image.publish_order, ...image };
 					groups[entry.group][entry.index] = saved[index] = replacement;
 				}
 				return groups;
@@ -2567,30 +2815,51 @@ class ProductCaptureWorkspace {
 		}
 	}
 
+	detailPublishCards(groups) {
+		const review = (groups.review || []).flatMap((image, index) =>
+			image.publish_with_detail === false ? [] : [{ image, index, group: "review" }]);
+		const detail = (groups.detail || []).map((image, index) => ({ image, index, group: "detail" }));
+		const rank = ({ image, group }) => Number.isInteger(image.publish_order) ? image.publish_order :
+			group === "review" ? -1 : Number.MAX_SAFE_INTEGER;
+		// Store the mixed layout while keeping each gallery's own order authoritative.
+		let nextReview = 0, nextDetail = 0;
+		return [...review, ...detail].sort((a, b) => rank(a) - rank(b))
+			.map(card => card.group === "review" ? review[nextReview++] : detail[nextDetail++]);
+	}
+
 	renderImages(group, editor) {
 		if (group.startsWith(REMOVED_IMAGE_PREFIX)) return;
 		this.hideHoverPreview();
 		const label = { main: "主图", detail: "详情图", review: "评论图" }[group] || "SKU 图片";
 		const sku = group.startsWith("sku_");
-		const images = this.imagesFor(editor)[group];
+		const groups = this.imagesFor(editor);
+		const images = groups[group] || [];
 		const editImage = Boolean(editor.data("productDraft"));
-		const cards = images.map((image, index) => {
-			const preview = `<img src="${this.esc(image.file_url)}" alt="${label} ${index + 1}" loading="lazy" draggable="false" data-preview>`;
+		const updateSku = sku ? `<button type="button" class="btn btn-default btn-xs" data-update-sku-image="${group}"
+			title="从本商品选择图片">更新</button>` : "";
+		const galleryCards = group === "detail" ? this.detailPublishCards(groups)
+			: images.map((image, index) => ({ image, index, group }));
+		const cards = galleryCards.map(({ image, index, group: source }, position) => {
+			const mirror = group === "detail" && source === "review";
+			const caption = mirror ? "评论图" : label;
+			const preview = `<img src="${this.esc(image.file_url)}" alt="${caption} ${index + 1}" loading="lazy" draggable="false" data-preview>`;
 			return `
-			<figure data-drop-images="${group}" data-replace-image="${index}" ${sku ? "" : "data-sort-gallery-image"}
-				title="${sku ? "拖入一张图片替换" : "拖动卡片排序，或拖入本地图片替换"}">
-				${editImage ? `<button type="button" class="pcap-edit-image" data-group="${group}" data-edit-image="${index}"
-					${sku ? "" : "data-sort-image-preview"} aria-label="编辑${label} ${index + 1}">${preview}</button>` :
+			<figure ${mirror ? "data-review-preview-card" : `data-drop-images="${group}"`} data-image-source-group="${source}"
+				data-replace-image="${index}" ${sku ? "" : "data-sort-gallery-image"}
+				${group === "detail" ? `data-publish-image-index="${position}"` : ""}
+				title="${mirror ? "评论图，拖动调整上传顺序" : sku ? "拖入一张图片替换" : "拖动卡片排序，或拖入本地图片替换"}">
+				${editImage ? `<button type="button" class="pcap-edit-image" data-group="${source}" data-edit-image="${index}"
+					${sku ? "" : "data-sort-image-preview"} aria-label="编辑${caption} ${index + 1}">${preview}</button>` :
 					`<a href="${this.esc(image.file_url)}" target="_blank" rel="noopener noreferrer" draggable="false" data-copy-image
 						${sku ? "" : "data-sort-image-preview"}>${preview}</a>`}
 				<figcaption data-dimensions></figcaption>
-				<div class="pcap-image-actions">
+				${mirror ? '<small class="pcap-review-preview-label">评论图 · 随详情上传</small>' : `<div class="pcap-image-actions">
 					<button type="button" class="btn btn-default btn-xs" data-group="${group}" data-remove-image="${index}">移除</button>
 					${sku ? `<button type="button" class="btn btn-default btn-xs" data-pick-images="${group}">替换</button>
-						${this.imageFileInput(group)}` : ""}
+						${updateSku}${this.imageFileInput(group)}` : ""}
 					${group === "main" ? `<button type="button" class="btn btn-default btn-xs" data-image-to-sku="${index}" aria-label="将主图 ${index + 1} 用作 SKU 图片">SKU</button>` : ""}
-				</div>
-				${group === "review" ? `<label class="pcap-review-publish" title="推送时附在详情图下方">
+				</div>`}
+				${group === "review" ? `<label class="pcap-review-publish" title="随详情上传，顺序在详情图区调整">
 					<input type="checkbox" data-publish-review="${index}" ${image.publish_with_detail === false ? "" : "checked"}> 上传到 Shopify
 				</label>` : ""}
 			</figure>`;
@@ -2602,8 +2871,10 @@ class ProductCaptureWorkspace {
 					<span>选择图片</span>
 					<small>或拖拽到这里</small>
 				</button>
+				${group === "main" ? '<button type="button" data-pick-main-from-product aria-haspopup="dialog">从本商品选图</button>' : ""}
 				${this.imageFileInput(group, !sku)}
 			</div>`;
+		const emptySku = sku && upload ? `<div>${upload}<div class="pcap-image-actions">${updateSku}</div></div>` : upload;
 		const videoUrl = group === "main" ? editor.data("mainVideoUrl") : "";
 		const videoPreview = (url, title) => `
 			<a class="pcap-video-preview" href="${this.esc(url)}" data-play-main-video data-video-title="${title}"
@@ -2614,7 +2885,7 @@ class ProductCaptureWorkspace {
 		const mainVideo = videoUrl?.startsWith("/private/files/") ? `
 			<figure data-main-video-card>
 				${videoPreview(videoUrl, "采集视频")}
-				<figcaption>采集视频</figcaption>
+				<figcaption>采集视频(不上传)</figcaption>
 				<div class="pcap-image-actions">
 					<a class="btn btn-default btn-xs" href="${this.esc(videoUrl)}" download draggable="false">下载视频</a>
 				</div>
@@ -2622,6 +2893,9 @@ class ProductCaptureWorkspace {
 		const shopifyUrl = group === "main" ? editor.data("shopifyVideoUrl") : "";
 		const shopifyVideo = group === "main" ? `
 			<figure class="pcap-shopify-video-card" data-main-video-card data-shopify-video-card>
+				${shopifyUrl ? `<label class="pcap-shopify-video-skip">
+					<input type="checkbox" data-skip-shopify-video ${editor.data("shopifyVideoSkipUpload") ? "checked" : ""}> 不上传
+				</label>` : ""}
 				${shopifyUrl ? videoPreview(shopifyUrl, "独立站视频") : `
 					<button type="button" class="pcap-shopify-video-upload" data-pick-shopify-video>
 						<span aria-hidden="true">＋</span>上传独立站视频
@@ -2636,12 +2910,15 @@ class ProductCaptureWorkspace {
 				</small>
 				<small class="pcap-shopify-video-hint" data-shopify-video-status role="status"></small>
 			</figure>` : "";
-		const grid = editor.find(`[data-image-group="${group}"]`).html(mainVideo + shopifyVideo + cards + upload);
+		const grid = editor.find(`[data-image-group="${group}"]`).html(mainVideo + shopifyVideo + cards + emptySku);
 		grid.find("[data-preview]").each((_, image) => this.showImageSize(image));
 		if (group === "main" || sku) {
 			this.updateMainSkuButtons(editor);
 		}
-		if (group === "review") this.updateReviewSelection(editor);
+		if (group === "review") {
+			this.updateReviewSelection(editor);
+			return this.renderImages("detail", editor);
+		}
 		this.updateButtons();
 	}
 
@@ -2674,11 +2951,25 @@ class ProductCaptureWorkspace {
 		if (!gallery || this.editorFor(gallery)[0] !== editor[0] || this.working || this.readonlyCapture(editor)) return null;
 		const group = gallery.dataset.sortImageGallery;
 		const groups = this.imagesFor(editor);
+		const card = element.closest("[data-sort-gallery-image], [data-main-video-card]");
+		if (drag.previewOnly && group !== "detail") return null;
+		if (drag.publish && group === "detail") {
+			const cards = this.detailPublishCards(groups);
+			const from = cards.findIndex(item => item.group === drag.group && item.image === drag.image);
+			if (from === -1) return null;
+			const position = card?.hasAttribute("data-publish-image-index") ? Number(card.dataset.publishImageIndex) : cards.length;
+			const after = from < position;
+			return { group, gallery, card, after, publish: true, cards, from, to: Math.min(cards.length, position + Number(after)) };
+		}
 		const destination = groups[group];
 		const source = groups[drag.group];
 		const from = source.indexOf(drag.image);
 		if (from === -1) return null;
-		const card = element.closest("[data-sort-gallery-image], [data-main-video-card]");
+		if (group === "detail" && card?.hasAttribute("data-review-preview-card")) {
+			const to = this.detailPublishCards(groups).slice(0, Number(card.dataset.publishImageIndex))
+				.filter(item => item.group === "detail").length;
+			return { group, gallery, card, after: false, source, destination, from, to };
+		}
 		const video = card?.hasAttribute("data-main-video-card");
 		const target = card && !video ? Number(card.dataset.replaceImage) : null;
 		let after = video;
@@ -2706,6 +2997,21 @@ class ProductCaptureWorkspace {
 		setTimeout(() => { this.suppressGalleryClick = false; }, 0);
 		const target = this.galleryImageTarget(drag, event);
 		if (!target || target.card === drag.card) return;
+		if (target.publish) {
+			const { cards, from } = target;
+			const to = target.to - Number(from < target.to);
+			if (from === to) return;
+			cards.splice(to, 0, cards.splice(from, 1)[0]);
+			for (const [index, card] of cards.entries()) card.image.publish_order = index;
+			const groups = this.imagesFor(drag.editor);
+			groups.detail = cards.filter(card => card.group === "detail").map(card => card.image);
+			const review = cards.filter(card => card.group === "review").map(card => card.image);
+			let index = 0;
+			groups.review = (groups.review || []).map(image => image.publish_with_detail === false ? image : review[index++]);
+			this.markDirty(drag.editor);
+			this.renderImages("review", drag.editor);
+			return;
+		}
 		const { group, source, destination, from } = target;
 		let { to } = target;
 		if (source === destination) {
@@ -2719,6 +3025,7 @@ class ProductCaptureWorkspace {
 			}
 		}
 		source.splice(from, 1);
+		if (group !== drag.group) delete drag.image.publish_order;
 		destination.splice(to, 0, drag.image);
 		this.markDirty(drag.editor);
 		if (group !== drag.group) this.renderImages(drag.group, drag.editor);
@@ -2769,15 +3076,108 @@ class ProductCaptureWorkspace {
 		}
 		const sku = initial || this.addSku(editor, {}, [], false);
 		if (!sku) return;
+		this.setSkuImageFromProduct(editor, sku, image);
+	}
+
+	setSkuImageFromProduct(editor, sku, image) {
 		const group = "sku_" + sku.dataset.skuRow;
-		groups[group] = [{
-			...image, name: undefined, copySourceName: image.name,
-			copyToken: crypto.randomUUID().replaceAll("-", ""), copied_from: image.name,
-			file_url: image.file_url.startsWith("blob:") ? URL.createObjectURL(image.file) : image.file_url,
-		}];
+		const groups = this.imagesFor(editor);
+		while (groups[group].length) this.moveImageToRemoved(editor, group, 0, false);
+		groups[group].push(this.copyProductImage(image));
 		sku.removeAttribute("data-initial-sku");
 		this.markDirty(editor);
 		this.renderImages(group, editor);
+	}
+
+	copyProductImage(image) {
+		const source = image.name || image.copySourceName;
+		return {
+			...image, name: undefined, copySourceName: source, publish_order: undefined,
+			copyToken: crypto.randomUUID().replaceAll("-", ""), copied_from: image.copied_from || source,
+			file_url: image.file && image.file_url.startsWith("blob:") ? URL.createObjectURL(image.file) : image.file_url,
+		};
+	}
+
+	chooseSkuImage(control) {
+		this.chooseProductImages(control, control.dataset.updateSkuImage);
+	}
+
+	chooseProductImages(control, target) {
+		const editor = this.editorFor(control);
+		const main = target === "main";
+		const sku = control.closest("[data-sku-row]");
+		if ((!main && !sku) || this.working || this.readonlyCapture(editor)) return;
+		const groups = this.imagesFor(editor);
+		const names = { main: "主图", detail: "详情图", review: "评论图" };
+		const skuPictures = editor.find("[data-sku-row]").get().map(row => "sku_" + row.dataset.skuRow);
+		const galleries = [...Object.keys(names), ...skuPictures].filter(group => group !== target && groups[group]?.length);
+		if (!galleries.length) {
+			return frappe.show_alert({ message: "这件商品还没有其他可选图片。", indicator: "orange" });
+		}
+		this.hideHoverPreview();
+		const dialog = document.createElement("dialog");
+		dialog.className = "pcap-sku-image-picker";
+		dialog.setAttribute("aria-label", "选择本商品的图片");
+		dialog.innerHTML = `
+			<header><h3>选择本商品的图片</h3><button type="button" class="btn btn-default btn-sm" autofocus>关闭</button></header>
+			<div class="pcap-sku-picker-galleries"></div>
+			${main ? '<footer><button type="button" class="btn btn-primary btn-sm" data-add-picked-images disabled>添加到主图</button></footer>' : ""}`;
+		const galleryList = dialog.querySelector(".pcap-sku-picker-galleries");
+		const add = dialog.querySelector("[data-add-picked-images]");
+		const selected = new Map();
+		const apply = entries => {
+			const current = this.imagesFor(editor);
+			if (!control.isConnected || (sku && !sku.isConnected) || this.working || this.readonlyCapture(editor) ||
+				!current[target] || entries.some(([image, group]) => !current[group]?.includes(image))) {
+				frappe.show_alert({ message: "商品图片已变更，请重新打开选择。", indicator: "orange" });
+			} else if (main) {
+				current.main.push(...entries.map(([image]) => this.copyProductImage(image)));
+				this.markDirty(editor);
+				this.renderImages("main", editor);
+			} else {
+				this.setSkuImageFromProduct(editor, sku, entries[0][0]);
+			}
+			dialog.close();
+		};
+		add?.addEventListener("click", () => { if (selected.size) apply([...selected]); });
+		for (const group of galleries) {
+			const section = document.createElement("section");
+			const heading = document.createElement("h4");
+			heading.textContent = names[group] || `SKU ${skuPictures.indexOf(group) + 1}`;
+			const choices = document.createElement("div");
+			for (const [index, image] of groups[group].entries()) {
+				const label = `${heading.textContent} · ${index + 1}`;
+				const pick = document.createElement("button");
+				pick.type = "button";
+				if (main) pick.setAttribute("aria-pressed", "false");
+				const photo = new Image();
+				photo.src = image.file_url;
+				photo.alt = "";
+				photo.loading = "lazy";
+				const caption = document.createElement("span");
+				caption.textContent = label;
+				pick.append(photo, caption);
+				pick.addEventListener("click", () => {
+					if (!main) return apply([[image, group]]);
+					const checked = !selected.delete(image);
+					if (checked) selected.set(image, group);
+					pick.setAttribute("aria-pressed", String(checked));
+					add.disabled = !selected.size;
+					add.textContent = selected.size ? `添加到主图（${selected.size}）` : "添加到主图";
+				});
+				choices.append(pick);
+			}
+			section.append(heading, choices);
+			galleryList.append(section);
+		}
+		dialog.querySelector("header button").addEventListener("click", () => dialog.close());
+		dialog.addEventListener("close", () => {
+			dialog.remove();
+			const picker = main ? editor.find("[data-pick-main-from-product]")[0] : sku.querySelector("[data-update-sku-image]");
+			picker?.focus({ preventScroll: true });
+		}, { once: true });
+		this.root[0].append(dialog);
+		dialog.showModal();
 	}
 
 	addImages(input) {
@@ -2818,6 +3218,9 @@ class ProductCaptureWorkspace {
 			return;
 		}
 		if (replace) {
+			const previous = groups[group][replaceIndex];
+			images[0].publish_order = previous.publish_order;
+			images[0].publish_with_detail = previous.publish_with_detail;
 			this.moveImageToRemoved(editor, group, replaceIndex, false);
 			images[0].replacement = true;
 		} else if (sku) {
@@ -2840,14 +3243,16 @@ class ProductCaptureWorkspace {
 		}));
 	}
 
-	manualSavePayload(form, { keepDraft = false, groups, cropDetail = false } = {}) {
+	manualSavePayload(form, { keepDraft = false, groups, cropDetail = false, shopifyBatch = false } = {}) {
 		const editor = this.editorFor(form);
 		const draft = this.drafts.get(Number(editor.data("productDraft")));
 		const product = Object.fromEntries([...form.elements].filter(field => field.name).map(field => [field.name, field.value]));
+		product.ai_fill_completed = editor.data("aiFillCompleted") === true;
 		const record = draft ? draft.record : this.data?.record;
 		if (record) Object.assign(product, { name: record.name, modified: record.modified });
 		if (keepDraft) Object.assign(product, { keep_draft: true, draft_group: draft.group, draft_token: draft.token });
 		if (cropDetail) product.crop_detail = true;
+		if (shopifyBatch) product.shopify_batch = true;
 		const payload = new FormData();
 		product.sku_rows = this.manualSkuFields(form);
 		const skuGroups = new Set(product.sku_rows.map(row => "sku_" + row.id));
@@ -2897,6 +3302,7 @@ class ProductCaptureWorkspace {
 					redraw_original_name: source(image.redraw_original_name, image.redrawOriginalFile),
 					crop: image.crop,
 					publish_with_detail: image.publish_with_detail,
+					publish_order: image.publish_order,
 				});
 			}
 		}
@@ -2978,7 +3384,8 @@ class ProductCaptureWorkspace {
 		const linkUrl = linked?.admin_url || "";
 		const validLink = /^https:\/\/[a-z0-9-]+\.myshopify\.com\//i.test(linkUrl);
 		this.root.find("[data-shopify-link]").prop("hidden", !validLink).html(validLink
-			? `<a href="${this.esc(linkUrl)}" target="_blank" rel="noopener noreferrer">打开 Shopify 商品 ↗</a>` : "");
+			? `<a href="${this.esc(linkUrl)}" target="_blank" rel="noopener noreferrer"
+				data-open-shopify-product="${this.esc(linkedStore)}" title="同时打开 Shopify 后台和商品前台">打开 Shopify 商品 ↗</a>` : "");
 		this.root.find("[data-copy-shopify-link]").prop("hidden", !linkedStore).attr("data-copy-shopify-link", linkedStore || "");
 		const deleted = Object.values(links).some(link => link.deleted_at);
 		const pending = Object.keys(links).find(id => links[id].pending_publish);
@@ -3049,10 +3456,20 @@ class ProductCaptureWorkspace {
 			const unavailable = this.working || this.groupAiRuns.has(draft.group) || draft.removing;
 			draft.editor.find("form > fieldset, [data-add-sku]").prop("disabled", unavailable || Boolean(draft.record?.b2b_upload));
 			draft.editor.find("[data-discard-draft]").prop("disabled", unavailable || this.imageDraftBusy(draft.id));
-			draft.editor.find("[data-publish-review]").prop("disabled", unavailable || this.imageDraftBusy(draft.id));
+			draft.editor.find("[data-publish-review], [data-skip-shopify-video]").prop("disabled", unavailable || this.imageDraftBusy(draft.id));
 			draft.editor.find("[data-retry-draft]").prop("disabled", unavailable);
 		}
 		detail.find("[data-add-sku]").prop("disabled", this.working || readonly);
+		this.root.find("[data-sync-ozon-gallery]").each((_, button) => {
+			const editor = this.editorFor(button);
+			const draft = this.drafts.get(Number(editor.data("productDraft")));
+			const target = editor.data("gallerySync");
+			const count = this.imagesFor(editor)[button.dataset.syncOzonGallery]?.length || 0;
+			const disabled = this.working || !target?.enabled || !count || Boolean(draft && this.readonlyCapture(editor));
+			button.setAttribute("aria-disabled", String(disabled));
+			button.tabIndex = disabled ? -1 : 0;
+			button.title = target?.reason || (count ? "替换对应 Ozon 商品的这组图片" : "当前分组没有图片");
+		});
 		this.root.find("[data-verify-shopify]").prop("disabled", this.working ||
 			["排队中", "推送中"].includes(this.data?.record.push_status));
 		detail.find("[data-download-product-images]").prop("disabled",
@@ -3075,7 +3492,10 @@ class ProductCaptureWorkspace {
 		this.root.find(".pcap-header [data-add-first-sku]").prop("disabled", this.working ||
 			![...this.drafts.values()].some(draft => draft.record && !draft.removing && this.canAddFirstSku(draft.editor)))
 			.attr("title", "为各份草稿使用各自的第一张主图");
-		this.root.find("[data-save-and-push]").prop("disabled", cannotSave || unavailable || !store);
+		const batchBlock = this.shopifyBatchBlockReason();
+		if (batchBlock && !this.working) this.clearShopifyPushConfirmation();
+		this.root.find("[data-save-and-push]").prop("disabled", cannotSave || unavailable || !store || Boolean(batchBlock))
+			.attr("title", batchBlock);
 		this.root.find("[data-ai-prepare]").prop("disabled",
 			this.working || drawing || Boolean(activeRun) || unavailable || !store || !model || !this.aiEditors().some(editor => this.canStartAi(editor)))
 			.text(activeRun?.type === "fill" ? `AI填写 ${activeRun.done}/${activeRun.total}` : "AI填写");
@@ -3156,22 +3576,73 @@ class ProductCaptureWorkspace {
 		return form && !this.readonlyCapture(this.editorFor(form)) ? [form] : [];
 	}
 
+	clearShopifyPushConfirmation() {
+		if (!this.shopifyPushConfirmation) return;
+		this.shopifyPushConfirmation = null;
+		this.root.find("[data-save-and-push]").text("全部推送到 Shopify");
+	}
+
+	confirmUnfilledShopifyProducts(forms, store) {
+		const unfilled = forms.filter(form => !this.editorFor(form).data("aiFillCompleted"));
+		if (!unfilled.length) {
+			this.clearShopifyPushConfirmation();
+			return true;
+		}
+		const prior = this.shopifyPushConfirmation;
+		const same = prior?.store === store && prior.forms.length === forms.length &&
+			forms.every((form, index) => form === prior.forms[index]);
+		const presses = same ? prior.presses + 1 : 1;
+		if (presses === 3) {
+			this.clearShopifyPushConfirmation();
+			return true;
+		}
+		this.shopifyPushConfirmation = { store, forms, presses };
+		this.root.find("[data-save-and-push]").text(`全部推送到 Shopify（${presses}/3）`);
+		frappe.show_alert({ message: `有 ${unfilled.length} 个商品尚未记录 AI 填写。确认使用现有资料时，再按 ${3 - presses} 次继续。`,
+			indicator: "orange" });
+		return false;
+	}
+
+	shopifyBatchBlockReason() {
+		if (this.working) return "工作台正在处理任务，请稍后再推送。";
+		if (this.groupAiRuns.size) return "有商品组正在执行 AI 填写。";
+		if ([...this.imageEditors.values()].some(task => ["重绘中", "保存中"].includes(task.state) ||
+			(task.reserved.size && !["待重试", "待补齐"].includes(task.state)))) {
+			return "有图片正在重绘、裁切保存或等待处理重绘结果。";
+		}
+		if ([...this.drafts.values()].some(draft => draft.pendingSave || draft.removing || draft.creating)) {
+			return "有商品草稿正在新建、保存或移除。";
+		}
+		return "";
+	}
+
+	blockShopifyBatchIfBusy() {
+		const reason = this.shopifyBatchBlockReason();
+		if (!reason) return false;
+		this.clearShopifyPushConfirmation();
+		frappe.show_alert({ message: reason, indicator: "orange" });
+		return true;
+	}
+
 	async saveAndPush() {
+		if (this.blockShopifyBatchIfBusy()) return;
 		const store = this.root.find("[data-store]").val();
 		const forms = this.pushForms();
-		if (this.working || !store || !forms.length || forms.some(form => !form.reportValidity())) return;
+		if (!store || !forms.length || forms.some(form => !form.reportValidity())) return;
+		if (!this.confirmUnfilledShopifyProducts(forms, store)) return;
 		const needsLocation = forms.some(form => form.matches("[data-manual]"));
-		const confirm = (location = "", locationName = "") => {
-			const message = `保存这 ${forms.length} 个商品，并依次在所选 Shopify 店铺上架到全部销售渠道？`;
-			frappe.confirm(locationName ? `${message} 库存地点为 ${this.esc(locationName)}。` : message,
-				() => this.saveAndQueueProducts(forms, store, location));
-		};
-		if (needsLocation) await this.choosePushLocation(store, confirm);
-		else confirm();
+		const queue = (location = "") => this.saveAndQueueProducts(forms, store, location);
+		return needsLocation ? this.choosePushLocation(store, queue) : queue();
 	}
 
 	async saveAndQueueProducts(forms, store, location) {
-		if (this.working || this.root.find("[data-store]").val() !== store) return;
+		if (this.blockShopifyBatchIfBusy()) return;
+		try {
+			await frappe.xcall(this.api + "check_workbench_shopify_batch", {}, "GET");
+		} catch {
+			return;
+		}
+		if (this.blockShopifyBatchIfBusy() || this.root.find("[data-store]").val() !== store) return;
 		const current = this.pushForms();
 		if (forms.length !== current.length || forms.some((form, index) => form !== current[index] || !form.reportValidity())) return;
 		const entries = [];
@@ -3186,7 +3657,7 @@ class ProductCaptureWorkspace {
 				if (this.imagesFor(editor).main.length > 20) return frappe.msgprint("每个商品最多推送 20 张主图。");
 				const draft = this.drafts.get(Number(editor.data("productDraft")));
 				if (draft && (!draft.record || draft.removing)) return;
-				entries.push({ title, draft, draftId: draft?.id, payload: draft ? null : this.manualSavePayload(form) });
+				entries.push({ title, draft, draftId: draft?.id, payload: draft ? null : this.manualSavePayload(form, { shopifyBatch: true }) });
 			} else {
 				const record = this.data.record;
 				const imageIds = this.pushImageIds();
@@ -3205,7 +3676,7 @@ class ProductCaptureWorkspace {
 				button.text(`正在保存 ${index + 1}/${entries.length}`);
 				try {
 					if (entry.draft || entry.payload) {
-						saved.push(entry.draft ? await this.saveWorkbenchDraft(entry.draft, { finalize: true }) :
+					saved.push(entry.draft ? await this.saveWorkbenchDraft(entry.draft, { finalize: true, shopifyBatch: true }) :
 							await this.persistManualProduct(entry.payload));
 						if (entry.draftId) await this.finishDraftSave(entry.draftId);
 					} else {

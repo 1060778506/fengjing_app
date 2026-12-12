@@ -1,10 +1,11 @@
-import { mountOzonDetailCrop } from "./ozon_detail_crop.js?v=2";
+import { mountOzonDetailCrop } from "./ozon_detail_crop.js?v=3";
 import { mountOzonImageHoverPreview } from "./ozon_image_hover_preview.js?v=2";
 
 const DEFAULT_IMAGE_SIZE = { width: 768, height: 1024 };
 const IMAGE_SECTIONS = [["main", "主图"], ["sku", "SKU"], ["detail", "详情图"], ["review", "评论图"]];
 const INDIVIDUAL_MODE = "逐张重绘";
 const COMBINED_MODE = "合并参考图";
+const REDRAW_SUBMIT_COOLDOWN_MS = 580;
 
 function drawingGroupMarkup(number) {
 	return `<section class="ozon-picture-draw-group" data-draw-group="${number}">
@@ -38,8 +39,9 @@ function drawingGroupMarkup(number) {
 	</section>`;
 }
 
-export function openOzonImageEditor({ root, image, images, detailImages, results: savedResults, skuLabels, galleries, referenceImages,
-	canCropDetails, selectionKey, loadOptions, redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
+export function openOzonImageEditor({ root, image, images, cropImages = [image], detailImages, results: savedResults, skuLabels, galleries, referenceImages,
+	canCropDetails, selectionKey, cropFollowImage = false, onCropFollowImageChange, loadOptions,
+	redraw, editRedraw, addToSku, addToAllSkus, save, saveDetails, onClose }) {
 	const dialog = document.createElement("dialog");
 	dialog.className = "ozon-picture-editor";
 	dialog.setAttribute("aria-label", "Ozon 图片编辑");
@@ -82,12 +84,22 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			</div>
 		</section>
 		<section data-crop-panel hidden>
-			<div class="ozon-picture-crop-stage"><canvas aria-label="裁切区域"></canvas></div>
-			<footer>
-				<span class="text-muted" data-crop-size></span>
-				<button type="button" class="btn btn-default btn-sm" data-reset-crop disabled>重置裁切框</button>
-				<button type="button" class="btn btn-primary btn-sm" data-save-crop disabled>裁切并保存</button>
-			</footer>
+			<aside class="ozon-picture-crop-library" data-crop-library aria-label="裁切图片列表"></aside>
+			<div class="ozon-picture-crop-workspace">
+				<div class="ozon-picture-crop-stage"><canvas aria-label="裁切区域"></canvas></div>
+				<footer>
+					<div class="ozon-picture-crop-size" data-crop-size>
+						<label>宽 <input type="number" class="form-control input-sm" min="1" max="32767" step="1" data-crop-width></label>
+						<span aria-hidden="true">×</span>
+						<label>高 <input type="number" class="form-control input-sm" min="1" max="32767" step="1" data-crop-height></label>
+					</div>
+					<label class="ozon-picture-crop-follow"><input type="checkbox" data-crop-follow>跟随图片</label>
+					<label class="ozon-picture-crop-follow"><input type="checkbox" data-crop-free>任意裁切</label>
+					<button type="button" class="btn btn-default btn-sm" data-reset-crop disabled>重置裁切框</button>
+					<button type="button" class="btn btn-default btn-sm" data-save-crop disabled>裁切并保存</button>
+					<button type="button" class="btn btn-primary btn-sm" data-save-crop-next disabled>裁切并下一张</button>
+				</footer>
+			</div>
 		</section>
 		<section data-detail-crop-panel hidden>
 			<div class="ozon-detail-crop-scroll" tabindex="0" aria-label="拼接详情图">
@@ -102,13 +114,22 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		<div class="ozon-sku-picker" data-sku-picker popover="auto" role="group" aria-label="添加到 SKU"></div>`;
 	root.append(dialog);
 	const find = selector => dialog.querySelector(selector);
-	const original = new Image();
+	let original;
 	const output = find("[data-draw-results]");
 	const canvas = find("canvas");
 	const ctx = canvas.getContext("2d");
 	const status = find("[data-status]");
 	const resetCrop = find("[data-reset-crop]");
+	const followImage = find("[data-crop-follow]");
+	const freeCrop = find("[data-crop-free]");
+	const cropWidth = find("[data-crop-width]");
+	const cropHeight = find("[data-crop-height]");
 	const saveCrop = find("[data-save-crop]");
+	const saveCropNext = find("[data-save-crop-next]");
+	const cropLibrary = find("[data-crop-library]");
+	const cropThumbnails = new Map();
+	let cropImage = image;
+	followImage.checked = cropFollowImage;
 	const groups = [];
 	const results = new Map(savedResults.map(row => [row.id, row]));
 	const selectedResults = new Set();
@@ -125,7 +146,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	let skuPickerTrigger;
 	let activeGroup;
 	const sourceControls = new Map();
-	let area, drag;
+	let area, drag, imageBounds;
 	let ready = false;
 	let busy = false;
 	let loadingOptions = true;
@@ -214,7 +235,8 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	};
 	const renderResults = () => {
 		hoverPreview.hideWithin(output);
-		const cards = Array.from(results.values(), result => {
+		// Results are stored in completion order; reverse only the display.
+		const cards = [...results.values()].reverse().map(result => {
 			const label = groups.find(group => group.preset.id === result.preset)?.preset.preset_name || result.preset_name;
 			const caption = [label, result.prompt_name, result.original ? "保留原图" : result.combined ? "合并生成" : result.applied ? "已应用" : ""]
 				.filter(Boolean).join(" · ");
@@ -411,7 +433,7 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			const needsAI = imageCount > 0;
 			const generationCount = (combined ? 1 : imageCount) * promptCount;
 			group.previewCount.textContent = needsAI && promptCount > 1 ? `${promptCount} 条提示词 · 预计生成 ${generationCount} 张` : "";
-			group.start.disabled = busy || !open || loadingOptions || !group.selected.size ||
+			group.start.disabled = busy || Boolean(group.submitCooldown) || !open || loadingOptions || !group.selected.size ||
 				(needsAI && (!group.form.elements.model.value || !group.form.elements.shop.value));
 			group.start.formNoValidate = !needsAI;
 			group.start.textContent = needsAI || !group.selected.size ? "进行重绘" : "加入结果";
@@ -424,7 +446,13 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			checkbox.disabled = busy || !activeGroup;
 			checkbox.checked = Boolean(activeGroup?.selected.has(file));
 		}
-		resetCrop.disabled = saveCrop.disabled = busy || !ready || loadingOptions;
+		resetCrop.disabled = saveCrop.disabled = saveCropNext.disabled = followImage.disabled = freeCrop.disabled =
+			busy || !ready || loadingOptions;
+		cropWidth.disabled = cropHeight.disabled = saveCrop.disabled || freeCrop.checked;
+		for (const [file, button] of cropThumbnails) {
+			button.disabled = busy;
+			button.setAttribute("aria-pressed", String(cropImage === file));
+		}
 		status.textContent = mode === "ai" ? (loadingOptions ? "正在读取绘图配置…" : activeGroup?.status || optionsStatus) :
 			mode === "crop" ? cropStatus : "";
 	};
@@ -435,10 +463,12 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		const checkbox = document.createElement("input");
 		checkbox.type = "checkbox";
 		checkbox.setAttribute("aria-label", `选择 ${file.label} ${file.slot + 1}`);
-		const caption = document.createElement("span");
-		caption.textContent = file.label;
-		const preview = thumbnail(file.url, "");
-		label.append(checkbox, preview, caption);
+		label.append(checkbox, thumbnail(file.url, ""));
+		if (kind === "sku") {
+			const caption = document.createElement("span");
+			caption.textContent = file.label;
+			label.append(caption);
+		}
 		checkbox.addEventListener("change", () => {
 			if (busy || !activeGroup) return;
 			if (checkbox.checked) activeGroup.selected.add(file);
@@ -456,20 +486,40 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 	};
 	for (const file of images) addSource(file);
 	renderResults();
-	const getSourceCrop = () => {
-		const sx = original.naturalWidth / canvas.width;
-		const sy = original.naturalHeight / canvas.height;
-		return { x: area.x * sx, y: area.y * sy, width: area.width * sx, height: area.height * sy };
+	const cropBounds = () => followImage.checked ? imageBounds : {
+		x: 0, y: 0, width: canvas.width, height: canvas.height,
 	};
-	const getCropOutputSize = source => area.outputSize || {
-		width: Math.max(1, Math.round(source.width)),
-		height: Math.max(1, Math.round(source.height)),
+	const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(value, maximum));
+	const getCropOutputSize = () => !freeCrop.checked ? area.outputSize : {
+		width: Math.max(1, Math.round(area.width * original.naturalWidth / imageBounds.width)),
+		height: Math.max(1, Math.round(area.height * original.naturalHeight / imageBounds.height)),
+	};
+	const cropAspect = () => area.outputSize.width / area.outputSize.height *
+		(imageBounds.width / original.naturalWidth) / (imageBounds.height / original.naturalHeight);
+	const cropHandles = ({ x, y, width, height }) => [
+		[-1, -1, "nwse-resize"], [1, -1, "nesw-resize"], [-1, 1, "nesw-resize"], [1, 1, "nwse-resize"],
+		[0, -1, "ns-resize"], [0, 1, "ns-resize"], [-1, 0, "ew-resize"], [1, 0, "ew-resize"],
+	].map(([sideX, sideY, cursor]) => ({
+		sideX, sideY, cursor, x: x + (sideX + 1) * width / 2, y: y + (sideY + 1) * height / 2,
+	}));
+	const hitCropHandle = (point, bounds) => {
+		let result;
+		let nearest = 11;
+		for (const handle of cropHandles(area)) {
+			const distance = Math.hypot((point.x - handle.x) * bounds.width / canvas.width,
+				(point.y - handle.y) * bounds.height / canvas.height);
+			if (distance >= nearest) continue;
+			nearest = distance;
+			result = handle;
+		}
+		return result;
 	};
 	const draw = () => {
 		if (!area) return;
 		const { x, y, width, height } = area;
-		ctx.clearRect(0, 0, canvas.width, canvas.height);
-		ctx.drawImage(original, 0, 0, canvas.width, canvas.height);
+		ctx.fillStyle = "#fff";
+		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		ctx.drawImage(original, imageBounds.x, imageBounds.y, imageBounds.width, imageBounds.height);
 		ctx.fillStyle = "rgb(0 0 0 / 70%)";
 		ctx.fillRect(0, 0, canvas.width, y);
 		ctx.fillRect(0, y + height, canvas.width, canvas.height - y - height);
@@ -478,74 +528,201 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		ctx.strokeStyle = "#fff";
 		ctx.lineWidth = 2;
 		ctx.strokeRect(x, y, width, height);
+		const handleSize = Math.min(11 * canvas.width / (canvas.clientWidth || canvas.width), width / 3, height / 3);
 		ctx.fillStyle = "#fff";
-		ctx.fillRect(x + width - 8, y + height - 8, 8, 8);
-		const output = getCropOutputSize(getSourceCrop());
-		find("[data-crop-size]").textContent = `${output.width} × ${output.height}`;
+		ctx.strokeStyle = "#2563eb";
+		ctx.lineWidth = Math.min(2, handleSize / 4);
+		for (const handle of cropHandles(area)) {
+			const left = clamp(handle.x - handleSize / 2, 0, canvas.width - handleSize);
+			const top = clamp(handle.y - handleSize / 2, 0, canvas.height - handleSize);
+			ctx.fillRect(left, top, handleSize, handleSize);
+			ctx.strokeRect(left, top, handleSize, handleSize);
+		}
+		const output = getCropOutputSize();
+		cropWidth.value = output.width;
+		cropHeight.value = output.height;
 	};
-	const reset = () => {
+	const reset = (size = cropOutputSize) => {
 		const { naturalWidth, naturalHeight } = original;
-		const scale = Math.min(1, naturalWidth / cropOutputSize.width, naturalHeight / cropOutputSize.height);
-		const width = cropOutputSize.width * scale * canvas.width / naturalWidth;
-		const height = cropOutputSize.height * scale * canvas.height / naturalHeight;
-		area = { x: (canvas.width - width) / 2, y: (canvas.height - height) / 2, width, height, outputSize: cropOutputSize };
+		const scale = Math.min(1, naturalWidth / size.width, naturalHeight / size.height);
+		const width = size.width * scale * imageBounds.width / naturalWidth;
+		const height = size.height * scale * imageBounds.height / naturalHeight;
+		drag = null;
+		area = { x: (canvas.width - width) / 2, y: (canvas.height - height) / 2, width, height, outputSize: size };
 		draw();
 	};
-	original.onload = () => {
-		const scale = Math.min(1, 1000 / Math.max(original.naturalWidth, original.naturalHeight));
-		canvas.width = Math.max(1, Math.round(original.naturalWidth * scale));
-		canvas.height = Math.max(1, Math.round(original.naturalHeight * scale));
-		ready = true;
-		cropStatus = "拖动裁切框可移动，拖动右下角可调整大小。";
-		reset();
+	function selectCropImage(file, savedStatus = "") {
+		cropImage = file;
+		ready = false;
+		area = drag = null;
+		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		cropWidth.value = cropHeight.value = "";
+		const prefix = savedStatus ? `${savedStatus} · ` : "";
+		cropStatus = prefix + "正在读取图片…";
+		const preview = new Image();
+		original = preview;
+		preview.onload = () => {
+			if (original !== preview || !dialog.open) return;
+			const scale = Math.min(1, 1000 / Math.max(preview.naturalWidth, preview.naturalHeight));
+			const width = Math.max(1, Math.round(preview.naturalWidth * scale));
+			const height = Math.max(1, Math.round(preview.naturalHeight * scale));
+			canvas.width = canvas.height = Math.max(width, height);
+			imageBounds = { x: (canvas.width - width) / 2, y: (canvas.height - height) / 2, width, height };
+			ready = true;
+			cropStatus = prefix + "拖动裁切框可移动，拖动四角或边中点可调整大小。";
+			reset();
+			update();
+		};
+		preview.onerror = () => {
+			if (original !== preview || !dialog.open) return;
+			cropStatus = prefix + "无法读取这张图片。点击缩略图可重试。";
+			update();
+		};
+		preview.src = file.url;
 		update();
-	};
-	original.onerror = () => {
-		cropStatus = "无法读取图片，请重新打开。";
-		update();
-	};
-	original.src = image.url;
+		if (mode === "crop") cropThumbnails.get(file)?.scrollIntoView({ block: "nearest" });
+	}
+	for (const [index, file] of cropImages.entries()) {
+		const label = file.label || "图片";
+		const button = document.createElement("button");
+		button.type = "button";
+		button.setAttribute("aria-label", `第 ${index + 1} 张，${label}`);
+		button.title = label;
+		const preview = new Image();
+		preview.src = file.url;
+		preview.alt = "";
+		preview.loading = "lazy";
+		const caption = document.createElement("span");
+		caption.textContent = label;
+		button.append(preview, caption);
+		button.addEventListener("click", () => {
+			if (!busy && (file !== cropImage || !ready)) selectCropImage(file);
+		});
+		cropThumbnails.set(file, button);
+		cropLibrary.append(button);
+	}
 
-	const point = event => {
-		const bounds = canvas.getBoundingClientRect();
+	const point = (event, bounds = canvas.getBoundingClientRect()) => {
+		const { x, y, width, height } = cropBounds();
 		return {
-			x: Math.min(canvas.width, Math.max(0, (event.clientX - bounds.left) * canvas.width / bounds.width)),
-			y: Math.min(canvas.height, Math.max(0, (event.clientY - bounds.top) * canvas.height / bounds.height)),
+			x: clamp((event.clientX - bounds.left) * canvas.width / bounds.width, x, x + width),
+			y: clamp((event.clientY - bounds.top) * canvas.height / bounds.height, y, y + height),
 		};
 	};
 	canvas.addEventListener("pointerdown", event => {
-		if (event.button !== 0 || !ready || busy || loadingOptions) return;
-		const p = point(event);
+		if (event.button !== 0 || !ready || busy || loadingOptions || drag) return;
+		const bounds = canvas.getBoundingClientRect();
+		const p = point(event, bounds);
 		const { x, y, width, height } = area;
-		const edge = Math.max(10, 12 * canvas.width / canvas.getBoundingClientRect().width);
-		const corner = Math.abs(p.x - x - width) <= edge && Math.abs(p.y - y - height) <= edge;
+		const handle = hitCropHandle(p, bounds);
 		const inside = p.x >= x && p.x <= x + width && p.y >= y && p.y <= y + height;
-		drag = { ...p, area: { ...area }, mode: corner ? "resize" : inside ? "move" : "draw" };
+		drag = { ...p, pointerId: event.pointerId, area: { ...area }, handle, mode: handle ? "resize" : inside ? "move" : "draw" };
 		canvas.setPointerCapture(event.pointerId);
 	});
-	canvas.addEventListener("pointermove", event => {
-		if (!drag) return;
+	function updateCropGesture(event) {
+		if (drag?.pointerId !== event.pointerId) return;
 		const p = point(event);
 		const dx = p.x - drag.x, dy = p.y - drag.y;
+		if (dx === drag.dx && dy === drag.dy) return;
+		if (!dx && !dy && drag.dx === undefined) return;
+		drag.dx = dx;
+		drag.dy = dy;
 		const { x, y, width, height } = drag.area;
+		const bounds = cropBounds();
+		const right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
 		if (drag.mode === "move") {
-			area.x = Math.min(canvas.width - width, Math.max(0, x + dx));
-			area.y = Math.min(canvas.height - height, Math.max(0, y + dy));
+			area.x = clamp(x + dx, bounds.x, right - width);
+			area.y = clamp(y + dy, bounds.y, bottom - height);
 		} else if (drag.mode === "resize") {
-			const resizedWidth = Math.min(canvas.width - x, Math.max(1, width + dx));
-			const resizedHeight = Math.min(canvas.height - y, Math.max(1, height + dy));
-			area.width = resizedWidth;
-			area.height = resizedHeight;
-			area.outputSize = resizedWidth === width && resizedHeight === height ? drag.area.outputSize : null;
+			const { sideX, sideY } = drag.handle;
+			const anchorX = x + (sideX === -1 ? width : sideX === 0 ? width / 2 : 0);
+			const anchorY = y + (sideY === -1 ? height : sideY === 0 ? height / 2 : 0);
+			const maxWidth = sideX === -1 ? anchorX - bounds.x : sideX === 1 ? right - anchorX :
+				2 * Math.min(anchorX - bounds.x, right - anchorX);
+			const maxHeight = sideY === -1 ? anchorY - bounds.y : sideY === 1 ? bottom - anchorY :
+				2 * Math.min(anchorY - bounds.y, bottom - anchorY);
+			const desiredWidth = width + sideX * dx;
+			const desiredHeight = height + sideY * dy;
+			let nextWidth = sideX ? Math.min(maxWidth, Math.max(1, desiredWidth)) : width;
+			let nextHeight = sideY ? Math.min(maxHeight, Math.max(1, desiredHeight)) : height;
+			if (!freeCrop.checked) {
+				const aspect = cropAspect();
+				const projectedHeight = !sideX ? desiredHeight : !sideY ? desiredWidth / aspect :
+					(desiredWidth * aspect + desiredHeight) / (aspect * aspect + 1);
+				nextHeight = Math.min(maxHeight, maxWidth / aspect, Math.max(1, projectedHeight));
+				nextWidth = nextHeight * aspect;
+			}
+			area = { ...drag.area, x: anchorX - (1 - sideX) * nextWidth / 2, y: anchorY - (1 - sideY) * nextHeight / 2,
+				width: nextWidth, height: nextHeight };
 		} else if (Math.abs(dx) > 1 && Math.abs(dy) > 1) {
-			area = { x: Math.min(p.x, drag.x), y: Math.min(p.y, drag.y), width: Math.abs(dx), height: Math.abs(dy) };
+			const aspect = cropAspect();
+			const nextWidth = freeCrop.checked ? Math.abs(dx) : Math.min(Math.abs(dx), Math.abs(dy) * aspect);
+			const nextHeight = freeCrop.checked ? Math.abs(dy) : nextWidth / aspect;
+			area = { ...area, x: dx < 0 ? drag.x - nextWidth : drag.x, y: dy < 0 ? drag.y - nextHeight : drag.y,
+				width: nextWidth, height: nextHeight };
+		} else area = { ...drag.area };
+		draw();
+	}
+	canvas.addEventListener("pointermove", event => {
+		if (drag) {
+			updateCropGesture(event);
+		} else if (ready && area && !busy) {
+			const bounds = canvas.getBoundingClientRect();
+			const p = point(event, bounds);
+			const { x, y, width, height } = area;
+			const inside = p.x >= x && p.x <= x + width && p.y >= y && p.y <= y + height;
+			canvas.style.cursor = hitCropHandle(p, bounds)?.cursor || (inside ? "move" : "");
+		}
+	});
+	for (const event of ["pointerup", "lostpointercapture", "pointercancel"]) {
+		canvas.addEventListener(event, pointer => {
+			if (drag?.pointerId !== pointer.pointerId) return;
+			if (event === "pointerup") updateCropGesture(pointer);
+			drag = null;
+		});
+	}
+	resetCrop.addEventListener("click", () => reset());
+	function applyCropSize() {
+		if (cropWidth.disabled) return;
+		const width = clamp(Math.round(cropWidth.valueAsNumber) || area.outputSize.width, 1, 32767);
+		const height = clamp(Math.round(cropHeight.valueAsNumber) || area.outputSize.height, 1, 32767);
+		if (width !== area.outputSize.width || height !== area.outputSize.height) reset({ width, height });
+		else draw();
+	}
+	for (const field of [cropWidth, cropHeight]) {
+		field.addEventListener("change", applyCropSize);
+		field.addEventListener("keydown", event => {
+			if (event.key !== "Enter") return;
+			event.preventDefault();
+			applyCropSize();
+		});
+	}
+	freeCrop.addEventListener("change", () => {
+		drag = null;
+		if (!freeCrop.checked && area) {
+			const aspect = cropAspect();
+			const width = Math.min(area.width, area.height * aspect);
+			const height = width / aspect;
+			area = { ...area, x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+		}
+		update();
+		draw();
+	});
+	followImage.addEventListener("change", () => {
+		onCropFollowImageChange?.(followImage.checked);
+		drag = null;
+		if (followImage.checked && area) {
+			const bounds = cropBounds();
+			const scale = Math.min(1, bounds.width / area.width, bounds.height / area.height);
+			const width = area.width * scale, height = area.height * scale;
+			area = {
+				...area, width, height,
+				x: clamp(area.x + (area.width - width) / 2, bounds.x, bounds.x + bounds.width - width),
+				y: clamp(area.y + (area.height - height) / 2, bounds.y, bounds.y + bounds.height - height),
+			};
 		}
 		draw();
 	});
-	for (const event of ["pointerup", "lostpointercapture", "pointercancel"]) {
-		canvas.addEventListener(event, () => { drag = null; });
-	}
-	resetCrop.addEventListener("click", reset);
 
 	const detailPanel = find("[data-detail-crop-panel]");
 	const detailCrop = mountOzonDetailCrop({
@@ -571,6 +748,10 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 			find("[data-crop-panel]").hidden = mode !== "crop";
 			detailPanel.hidden = mode !== "detail";
 			if (mode === "detail") void detailCrop.show();
+			if (mode === "crop") {
+				cropThumbnails.get(cropImage)?.scrollIntoView({ block: "nearest" });
+				draw();
+			}
 			for (const button of dialog.querySelectorAll("[data-mode]")) {
 				button.setAttribute("aria-pressed", String(button === tab));
 			}
@@ -580,10 +761,26 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 
 	const close = () => { if (!busy) dialog.close(); };
 	find("[data-close]").addEventListener("click", close);
+	function isBackdrop(event) {
+		if (event.target !== dialog) return false;
+		const { left, right, top, bottom } = dialog.getBoundingClientRect();
+		return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+	}
+	let pressedBackdrop = false;
+	dialog.addEventListener("pointerdown", event => {
+		pressedBackdrop = event.isPrimary && event.button === 0 && isBackdrop(event);
+	});
+	dialog.addEventListener("pointercancel", () => { pressedBackdrop = false; });
+	dialog.addEventListener("click", event => {
+		const dismiss = pressedBackdrop && isBackdrop(event);
+		pressedBackdrop = false;
+		if (dismiss) close();
+	});
 	dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
 	dialog.addEventListener("close", () => {
 		hoverPreview.destroy();
 		closeSkuPicker();
+		for (const group of groups) clearTimeout(group.submitCooldown);
 		window.removeEventListener("resize", positionSkuPicker);
 		dialog.remove();
 		onClose();
@@ -738,6 +935,10 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 				return;
 			}
 			const values = { ...options, preset: preset.id };
+			group.submitCooldown = setTimeout(() => {
+				group.submitCooldown = null;
+				if (dialog.open) update();
+			}, REDRAW_SUBMIT_COOLDOWN_MS);
 			void changePictures(group, async () => {
 				saveSelection(group);
 				const batch = [...selected];
@@ -764,34 +965,66 @@ export function openOzonImageEditor({ root, image, images, detailImages, results
 		});
 		renderSelection(group);
 	};
-	saveCrop.addEventListener("click", async () => {
+	async function applyCrop(advance) {
 		if (saveCrop.disabled) return;
+		applyCropSize();
 		busy = true;
+		drag = null;
 		cropStatus = "正在保存裁切…";
 		update();
 		try {
 			const output = document.createElement("canvas");
-			const source = getSourceCrop();
-			const size = getCropOutputSize(source);
+			const size = getCropOutputSize();
+			if (size.width > 32767 || size.height > 32767 || size.width * size.height > 32 * 1024 * 1024) {
+				throw new Error("输出尺寸过大，请缩小裁切尺寸后重试。");
+			}
 			output.width = size.width;
 			output.height = size.height;
 			const context = output.getContext("2d");
 			context.imageSmoothingQuality = "high";
-			context.drawImage(original, source.x, source.y, source.width, source.height, 0, 0, size.width, size.height);
+			const { x, y, width, height } = imageBounds;
+			const needsPadding = area.x < x || area.y < y || area.x + area.width > x + width || area.y + area.height > y + height;
+			if (needsPadding) {
+				context.fillStyle = "#fff";
+				context.fillRect(0, 0, size.width, size.height);
+			}
+			context.scale(size.width / area.width, size.height / area.height);
+			context.translate(-area.x, -area.y);
+			context.drawImage(original, x, y, width, height);
 			const blob = await new Promise(resolve => output.toBlob(resolve, "image/webp", 0.94));
 			if (!blob) throw new Error("这张图无法裁切，请重试。");
-			await save(image, blob);
-			dialog.close();
+			const saved = await save(cropImage, blob);
+			if (!advance) {
+				dialog.close();
+				return;
+			}
+			Object.assign(cropImage, saved);
+			cropThumbnails.get(cropImage).querySelector("img").src = cropImage.url;
+			const sourcePreview = sourceControls.get(cropImage)?.parentElement.querySelector("img");
+			if (sourcePreview) sourcePreview.src = cropImage.url;
+			for (const group of groups) {
+				if (group.selected.has(cropImage)) renderSelection(group);
+			}
+			if (cropImage.group === "detail") detailCrop.replaceImage(cropImage);
+			renderResults();
+			const next = cropImages[cropImages.indexOf(cropImage) + 1];
+			const coversOriginal = area.x <= x && area.y <= y &&
+				area.x + area.width >= x + width && area.y + area.height >= y + height;
+			const message = `${coversOriginal ? "已保留整张原图" : "已裁切"} · ${cropImage.label || "图片"} · ${size.width} × ${size.height}`;
+			if (next) selectCropImage(next, message);
+			else cropStatus = `${message} · 已到最后一张`;
 		} catch (error) {
 			cropStatus = error.message || "保存裁切失败。";
 		} finally {
 			busy = false;
 			update();
 		}
-	});
+	}
+	saveCrop.addEventListener("click", () => void applyCrop(false));
+	saveCropNext.addEventListener("click", () => void applyCrop(true));
 
-	update();
 	dialog.showModal();
+	selectCropImage(image);
 	loadOptions().then(({ models, shops, settings }) => {
 		if (!dialog.open) return;
 		if (settings?.crop) {

@@ -134,7 +134,7 @@ export function openOzonSkuPriceCalculator({ root, input, sku, parcel, offerId, 
 			dimensionFields.some(field => !field.validity.valid) ? "包装尺寸须大于零，最长边不超过 2,000 毫米。" :
 			!(fx > 0) ? "请填写汇率，用于把电子服务费换算成人民币。" :
 			!valid ? "请填写采购价和有效的定价参数。" : "";
-		message.textContent = problem || "点击人民币结果回填当前 SKU 的最高价格。";
+		message.textContent = problem || "点击任意有效结果行，回填当前 SKU 的最高价格。";
 		prices.clear();
 		results.replaceChildren(...MULTIPLIERS.map(multiplier => {
 			const row = document.createElement("tr");
@@ -168,11 +168,12 @@ export function openOzonSkuPriceCalculator({ root, input, sku, parcel, offerId, 
 				`佣金约 ${money(result.price * commission / 100)}`);
 			const price = result.price.toFixed(2);
 			prices.set(String(multiplier), price);
+			row.dataset.priceMultiplier = multiplier;
 			const choice = document.createElement("button");
 			choice.type = "button";
-			choice.className = "btn btn-default btn-xs";
-			choice.dataset.priceMultiplier = multiplier;
+			choice.className = "btn btn-default btn-xs ozon-sku-price-value";
 			choice.textContent = money(result.price);
+			choice.setAttribute("aria-label", `按 ${multiplier} 倍回填 ${choice.textContent}`);
 			choice.title = `${money(result.beforeExtra)} × (1 + ${extra}%) · 回填最高价格`;
 			const cell = row.insertCell();
 			cell.append(choice);
@@ -198,9 +199,9 @@ export function openOzonSkuPriceCalculator({ root, input, sku, parcel, offerId, 
 	});
 	fields.vatMode.addEventListener("change", render);
 	results.addEventListener("click", event => {
-		const button = event.target.closest("[data-price-multiplier]");
-		if (!button) return;
-		const price = prices.get(button.dataset.priceMultiplier);
+		const row = event.target.closest("tr[data-price-multiplier]");
+		if (!row) return;
+		const price = prices.get(row.dataset.priceMultiplier);
 		if (price && apply(price)) dialog.close();
 		else message.textContent = "当前 SKU 已变更，请重新打开价格计算。";
 	});

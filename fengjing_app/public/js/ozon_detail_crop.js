@@ -1,19 +1,67 @@
 const MAX_SLICES = 20;
 const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
-const CUT_INSTRUCTIONS = "点击图片添加分割线，拖动调整位置，右键可移除。";
+const CUT_INSTRUCTIONS = "点击图片添加分割线，拖动调整位置，右键删除线。标记「移除」的分段不会保存。";
 
 export function mountOzonDetailCrop({ panel, images, available, setBusy, save }) {
 	const strip = panel.querySelector("[data-detail-crop-strip]");
 	const status = panel.querySelector("[data-detail-crop-status]");
 	const saveButton = panel.querySelector("[data-save-detail-crop]");
 	const cuts = new Map();
+	const omitted = new Set();
+	const segmentControls = new Map();
 	let layout, drag;
 	let loading;
 	let saving = false;
 
+	const orderedCuts = () => [...cuts].sort((a, b) => a[1] - b[1]);
+	const allOmitted = () => omitted.size === cuts.size + 1;
+	const segmentStatus = () => allOmitted() ? "请至少保留一段详情图。" : CUT_INSTRUCTIONS;
+	function segments() {
+		const edges = [[null, 0], ...orderedCuts(), [null, layout.height]];
+		return edges.slice(0, -1).map(([key, top], index) => ({ key, top, bottom: edges[index + 1][1] }));
+	}
+
 	function updateControls() {
-		saveButton.disabled = saving || !cuts.size;
+		saveButton.disabled = saving || !cuts.size || allOmitted();
 		for (const line of cuts.keys()) line.disabled = saving;
+		for (const { button } of segmentControls.values()) button.disabled = saving;
+	}
+
+	function renderSegments() {
+		const ranges = cuts.size ? segments() : [];
+		const keys = new Set(ranges.map(range => range.key));
+		for (const [key, { overlay }] of segmentControls) {
+			if (keys.has(key)) continue;
+			overlay.remove();
+			segmentControls.delete(key);
+		}
+		for (const [index, { key, top, bottom }] of ranges.entries()) {
+			if (!segmentControls.has(key)) {
+				const overlay = document.createElement("div");
+				overlay.className = "ozon-detail-segment";
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "btn btn-default btn-xs";
+				button.dataset.ozonCutSegment = "";
+				button.addEventListener("click", () => {
+					if (saving) return;
+					if (!omitted.delete(key)) omitted.add(key);
+					renderSegments();
+					updateControls();
+					status.textContent = segmentStatus();
+				});
+				overlay.append(button);
+				strip.append(overlay);
+				segmentControls.set(key, { overlay, button });
+			}
+			const { overlay, button } = segmentControls.get(key);
+			const removed = omitted.has(key);
+			overlay.style.top = `${100 * top / layout.height}%`;
+			overlay.style.height = `${100 * (bottom - top) / layout.height}%`;
+			overlay.toggleAttribute("data-omitted", removed);
+			button.textContent = removed ? "恢复" : "移除";
+			button.setAttribute("aria-label", `${button.textContent}第 ${index + 1} 段`);
+		}
 	}
 
 	function positionAt(clientY) {
@@ -22,23 +70,31 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 	}
 
 	function moveLine(line, position) {
-		position = Math.max(1, Math.min(layout.height - 1, position));
-		if ([...cuts].some(([other, value]) => other !== line && value === position)) return false;
+		const order = orderedCuts();
+		const index = order.findIndex(([entry]) => entry === line);
+		const min = index === -1 ? 1 : (order[index - 1]?.[1] ?? 0) + 1;
+		const max = index === -1 ? layout.height - 1 : (order[index + 1]?.[1] ?? layout.height) - 1;
+		position = Math.max(min, Math.min(max, position));
 		cuts.set(line, position);
 		line.style.top = `${100 * position / layout.height}%`;
 		line.setAttribute("aria-label", `分割线，第 ${position} 像素`);
-		return true;
+		renderSegments();
 	}
 
 	function removeLine(line) {
+		const preceding = orderedCuts().findLast(([, position]) => position < cuts.get(line))?.[0] ?? null;
+		// Retain the merged section unless both original sections were omitted.
+		if (!omitted.delete(line)) omitted.delete(preceding);
 		cuts.delete(line);
 		line.remove();
-		status.textContent = CUT_INSTRUCTIONS;
+		if (!cuts.size) omitted.clear();
+		renderSegments();
+		status.textContent = segmentStatus();
 		updateControls();
 	}
 
 	strip.addEventListener("click", event => {
-		if (saving || !layout || event.target.closest("[data-ozon-cut-line]")) return;
+		if (saving || !layout || event.target.closest("[data-ozon-cut-line], [data-ozon-cut-segment]")) return;
 		const position = positionAt(event.clientY);
 		if (position < 1 || position >= layout.height) return;
 		if (cuts.size >= MAX_SLICES - 1) {
@@ -48,10 +104,13 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 		const line = document.createElement("button");
 		line.type = "button";
 		line.dataset.ozonCutLine = "";
-		if (!moveLine(line, position)) return;
+		const preceding = orderedCuts().findLast(([, value]) => value < position)?.[0] ?? null;
+		if ([...cuts.values()].includes(position)) return;
+		if (omitted.has(preceding)) omitted.add(line);
+		moveLine(line, position);
 		strip.append(line);
 		line.focus({ preventScroll: true });
-		status.textContent = CUT_INSTRUCTIONS;
+		status.textContent = segmentStatus();
 		updateControls();
 	});
 	strip.addEventListener("pointerdown", event => {
@@ -127,8 +186,8 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 
 	saveButton.addEventListener("click", async () => {
 		if (saveButton.disabled) return;
-		const { width, height, parts } = layout;
-		const positions = [0, ...[...cuts.values()].sort((a, b) => a - b), height];
+		const { width, parts } = layout;
+		const retained = segments().filter(({ key }) => !omitted.has(key));
 		const canvas = document.createElement("canvas");
 		saving = true;
 		setBusy(true);
@@ -136,12 +195,10 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 		status.textContent = "正在裁切并保存详情图…";
 		try {
 			const files = [];
-			for (let index = 1; index < positions.length; index++) {
-				const top = positions[index - 1];
-				const bottom = positions[index];
+			for (const [index, { top, bottom }] of retained.entries()) {
 				const sliceHeight = bottom - top;
 				if (width > 32767 || sliceHeight > 32767 || width * sliceHeight > MAX_CANVAS_PIXELS) {
-					throw new Error(`第 ${index} 段尺寸过大，请增加分割线后重试。`);
+					throw new Error(`第 ${index + 1} 张保留图尺寸过大，请增加分割线后重试。`);
 				}
 				canvas.width = width;
 				canvas.height = sliceHeight;
@@ -174,6 +231,8 @@ export function mountOzonDetailCrop({ panel, images, available, setBusy, save })
 		layout = undefined;
 		loading = undefined;
 		cuts.clear();
+		omitted.clear();
+		segmentControls.clear();
 		strip.replaceChildren();
 		strip.hidden = true;
 		updateControls();

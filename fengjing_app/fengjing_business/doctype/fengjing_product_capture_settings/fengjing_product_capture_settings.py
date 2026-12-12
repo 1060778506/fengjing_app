@@ -17,6 +17,14 @@ MAX_PROMPT_LENGTH = 24000
 REDRAW_INDIVIDUAL = "逐张重绘"
 REDRAW_COMBINED = "合并参考图"
 DEFAULT_DRAWING_PROMPT_NAME = "默认提示词"
+B2B_ENGLISH_DRAWING_PROMPT_NAME = "翻译图片文字为英文"
+B2B_REMOVE_TEXT_PROMPT_NAME = "去掉图片上的文字"
+B2B_REMOVE_TEXT_PROMPT = (
+	"去掉图片上所有可见的文字、字母和数字，包括商品说明、规格标注、促销文案和印在商品或包装上的文字。"
+	"移除与文字配套的尺寸线、箭头和标记，自然补齐被覆盖的背景或表面纹理。"
+	"保留原图的构图、背景、光线以及商品的外形、比例、颜色、材质、结构和数量。"
+	"不要翻译文字，不添加任何新文字、数字、标签或图案。"
+)
 LEGACY_B2B_DRAWING_PROMPT = (
 	"移除图片中的半透明水印，自然还原水印覆盖的区域。"
 	"将图片中的说明文字翻译成准确、自然的英文，并保持排版清晰。"
@@ -203,8 +211,11 @@ def seed_product_capture_settings():
 		if not preset.preset_key:
 			preset.preset_key = preset.name or frappe.generate_hash(length=20)
 			updated = True
+		prompt_names = {DEFAULT_DRAWING_PROMPT_NAME}
+		if (preset.platform or B2B) == B2B:
+			prompt_names.add(B2B_ENGLISH_DRAWING_PROMPT_NAME)
 		if (preset.instructions or "").strip() and not any(
-			row.preset_key == preset.preset_key and row.prompt_name == DEFAULT_DRAWING_PROMPT_NAME
+			row.preset_key == preset.preset_key and row.prompt_name in prompt_names
 			for row in settings.drawing_prompts
 		):
 			settings.append("drawing_prompts", {
@@ -213,11 +224,25 @@ def seed_product_capture_settings():
 			})
 			preset.instructions = ""
 			updated = True
-	b2b_preset_keys = {row.preset_key for row in settings.drawing_presets if (row.platform or B2B) == B2B}
+	b2b_presets = [row for row in settings.drawing_presets if (row.platform or B2B) == B2B]
+	b2b_preset_keys = {row.preset_key for row in b2b_presets}
+	renamed_keys = {row.preset_key for row in settings.drawing_prompts if row.prompt_name == B2B_ENGLISH_DRAWING_PROMPT_NAME}
 	for row in settings.drawing_prompts:
-		if (row.preset_key in b2b_preset_keys and row.prompt_name == DEFAULT_DRAWING_PROMPT_NAME
-			and (row.instructions or "").strip() in {LEGACY_B2B_DRAWING_PROMPT, PREVIOUS_B2B_DRAWING_PROMPT, PRIOR_B2B_DRAWING_PROMPT}):
-			row.instructions = DEFAULT_DRAWING_PRESET["instructions"]
+		if row.preset_key not in b2b_preset_keys or row.prompt_name != DEFAULT_DRAWING_PROMPT_NAME:
+			continue
+		if (row.instructions or "").strip() in {LEGACY_B2B_DRAWING_PROMPT, PREVIOUS_B2B_DRAWING_PROMPT, PRIOR_B2B_DRAWING_PROMPT}:
+			row.instructions = DEFAULT_B2B_DRAWING_PROMPT
+			updated = True
+		if row.preset_key not in renamed_keys:
+			row.prompt_name = B2B_ENGLISH_DRAWING_PROMPT_NAME
+			updated = True
+	if b2b_presets:
+		preset = next((row for row in b2b_presets if row.preset_name == DEFAULT_DRAWING_PRESET["preset_name"]), b2b_presets[0])
+		if not any(row.preset_key == preset.preset_key and row.prompt_name == B2B_REMOVE_TEXT_PROMPT_NAME
+			for row in settings.drawing_prompts):
+			settings.append("drawing_prompts", {"preset_key": preset.preset_key,
+				"drawing_preset": _drawing_preset_label(preset), "prompt_name": B2B_REMOVE_TEXT_PROMPT_NAME,
+				"instructions": B2B_REMOVE_TEXT_PROMPT})
 			updated = True
 	if updated:
 		settings.save(ignore_permissions=True)
@@ -257,4 +282,7 @@ def get_drawing_presets(platform=B2B, settings=None):
 		rows.append(preset)
 	if platform == OZON:
 		return rows
-	return rows or [{**defaults, "prompts": [{"prompt_name": DEFAULT_DRAWING_PROMPT_NAME, "instructions": defaults["instructions"]}]}]
+	return rows or [{**defaults, "prompts": [
+		{"prompt_name": B2B_ENGLISH_DRAWING_PROMPT_NAME, "instructions": DEFAULT_B2B_DRAWING_PROMPT},
+		{"prompt_name": B2B_REMOVE_TEXT_PROMPT_NAME, "instructions": B2B_REMOVE_TEXT_PROMPT},
+	]}]

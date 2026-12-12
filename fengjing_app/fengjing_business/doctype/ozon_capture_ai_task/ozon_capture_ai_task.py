@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
+from frappe.query_builder.functions import Count
 from frappe.utils import cint
 from pypika import Order
 from pypika.terms import Case
@@ -152,10 +153,14 @@ def list_ozon_ai_tasks(page=1, capture=None, expanded=0):
 		row.can_retry = bool(row.pop("retry_data")) and row.status in FAILED_STATUSES
 	current = frappe.get_all(DOCTYPE, filters={**owner, "capture": capture}, fields=TASK_FIELDS,
 		order_by="creation desc, name desc", limit_page_length=PAGE_SIZE) if capture else []
+	active = (frappe.qb.from_(task).select(task.capture, task.task_type, Count(task.name).as_("total"))
+		.where((task.owner == owner["owner"]) & (task.dismissed == 0) & task.status.isin(ACTIVE_STATUSES))
+		.groupby(task.capture, task.task_type).run(as_dict=True))
 	return {
 		"rows": rows if expanded else rows[:PAGE_SIZE], "more": not expanded and len(rows) > PAGE_SIZE,
 		"page": page, "capture_tasks": current,
-		"active": frappe.db.count(DOCTYPE, {**owner, "status": ["in", ACTIVE_STATUSES]}),
+		"active": sum(cint(row.total) for row in active),
+		"redraw_counts": {row.capture: cint(row.total) for row in active if row.task_type == "redraw"},
 	}
 
 

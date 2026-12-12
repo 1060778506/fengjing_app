@@ -301,6 +301,20 @@ def set_capture_workbench_state(group, action, token=None):
 		frappe.throw("不支持的商品组操作。")
 
 
+def require_idle_workbench_for_shopify():
+	owner = frappe.session.user
+	with _workbench_state(owner) as state:
+		busy = bool(state["busy"])
+	if busy or frappe.db.exists("Fengjing Capture Redraw Task", {"owner": owner, "status": ("in", ("queued", "running"))}):
+		frappe.throw("B2B 工作台有后台任务正在排队或运行，请处理完后再全部推送到 Shopify。")
+
+
+@frappe.whitelist(methods=["GET"])
+def check_workbench_shopify_batch():
+	frappe.has_permission(DOCTYPE, "write", throw=True)
+	require_idle_workbench_for_shopify()
+
+
 def _capture_sku_id(name, index):
 	return hashlib.sha256(f"{name}:{index}".encode()).hexdigest()[:32]
 
@@ -487,11 +501,14 @@ def upload_b2b_capture_video(name, group, index):
 	return save_capture_video(doc, data, group, index)
 
 
-def shopify_video_file(doc):
+def shopify_video_file(doc, *, for_push=False):
 	if doc.platform != MANUAL_PLATFORM:
 		return None
 	groups = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
-	name = groups.get("shopify", {}).get("0")
+	slot = groups.get("shopify", {})
+	if for_push and slot.get("skip_upload"):
+		return None
+	name = slot.get("0")
 	if not name:
 		return None
 	filters = {"name": name, "attached_to_doctype": DOCTYPE, "attached_to_name": doc.name,
@@ -501,7 +518,7 @@ def shopify_video_file(doc):
 
 
 @frappe.whitelist(methods=["POST"])
-def set_shopify_video(name, modified, remove=0):
+def set_shopify_video(name, modified, remove=0, skip_upload=None):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
 	if doc.platform != MANUAL_PLATFORM or (doc.workbench_draft and (doc.owner != frappe.session.user or not doc.draft_group)):
@@ -511,19 +528,25 @@ def set_shopify_video(name, modified, remove=0):
 		frappe.throw("商品已更新，请重新打开后再编辑。", frappe.TimestampMismatchError)
 	groups = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
 	previous = shopify_video_file(doc)
+	slot = groups.get("shopify", {})
 	if cint(remove):
 		groups.pop("shopify", None)
+	elif skip_upload is not None:
+		if not previous:
+			frappe.throw("请先添加独立站视频。")
+		slot["skip_upload"] = bool(cint(skip_upload))
 	else:
 		hashes = {file.name: file.content_hash for file in _stored_video_files(doc)}
 		attachment = store_video_upload(doc, "shopify-video", hashes, shopify=True)
-		groups["shopify"] = {"0": attachment}
+		groups["shopify"] = {"0": attachment, "skip_upload": bool(slot.get("skip_upload"))}
 	doc.set(VIDEO_FIELD, json.dumps(groups))
 	doc.flags.capture_upload = True
 	doc.save()
 	if previous and all(previous.name not in slots.values() for slots in groups.values()):
 		frappe.delete_doc("File", previous.name, ignore_permissions=True, delete_permanently=True)
 	video = shopify_video_file(doc)
-	return {"modified": doc.modified, "url": video.file_url if video else None}
+	return {"modified": doc.modified, "url": video.file_url if video else None,
+		"skip_upload": bool(groups.get("shopify", {}).get("skip_upload"))}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -657,6 +680,8 @@ def save_manual_product(product):
 
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True) if name else frappe.new_doc(DOCTYPE)
 	doc.check_permission("write" if name else "create")
+	if data.get("shopify_batch") is True and not keep_draft:
+		require_idle_workbench_for_shopify()
 	was_draft = bool(doc.workbench_draft)
 	crop_detail = data.get("crop_detail") is True
 	if crop_detail and not (name and was_draft and keep_draft):
@@ -765,6 +790,8 @@ def save_manual_product(product):
 	})
 	doc.workbench_draft = int(keep_draft)
 	doc.draft_group = (doc.draft_group or group_key) if keep_draft else None
+	if data.get("ai_fill_completed") is True:
+		doc.ai_fill_completed = 1
 	if not name:
 		doc.insert()
 	by_hash = {}
@@ -795,8 +822,9 @@ def save_manual_product(product):
 			for slot in order:
 				copy_token = slot.get("copy") if isinstance(slot, dict) else None
 				if isinstance(slot, dict):
-					if not DRAFT_KEY.fullmatch(str(copy_token or "")) or not group.removeprefix(REMOVED_IMAGE_PREFIX).startswith("sku_"):
-						frappe.throw("SKU 图片副本有误，请重新选择。")
+					target = group.removeprefix(REMOVED_IMAGE_PREFIX)
+					if not DRAFT_KEY.fullmatch(str(copy_token or "")) or not (target in IMAGE_GROUPS or target.startswith("sku_")):
+						frappe.throw("图片副本有误，请重新选择。")
 					slot = slot.get("source")
 				if type(slot) is int and 0 <= slot < len(added):
 					image = added[slot]
@@ -873,6 +901,9 @@ def _manual_image_edit_state(submitted, image_slots, known_names, original_slots
 			normalized = {}
 			if group in {"review", REMOVED_IMAGE_PREFIX + "review"} and type(state.get("publish_with_detail")) is bool:
 				normalized["publish_with_detail"] = state["publish_with_detail"]
+			publish_order = state.get("publish_order")
+			if group.removeprefix(REMOVED_IMAGE_PREFIX) in {"review", "detail"} and type(publish_order) is int and publish_order >= 0:
+				normalized["publish_order"] = publish_order
 			copied_from = state.get("copied_from")
 			if isinstance(copied_from, str) and copied_from in known_names:
 				normalized["copied_from"] = copied_from
@@ -920,7 +951,8 @@ def _manual_image_groups(doc):
 
 def _saved_manual_product(doc, image_slots=None):
 	groups = frappe.parse_json(doc.image_groups or "{}")
-	result = {"name": doc.name, "modified": doc.modified, "image_ids": groups.get("main", [])}
+	result = {"name": doc.name, "modified": doc.modified, "image_ids": groups.get("main", []),
+		"ai_fill_completed": bool(doc.ai_fill_completed)}
 	if doc.workbench_draft:
 		result.update(image_groups=_manual_image_groups(doc), image_slots=image_slots)
 	return result
@@ -1028,6 +1060,7 @@ def get_capture_review(name):
 
 
 def _capture_data(doc):
+	from ...capture_gallery_sync import gallery_sync_status
 	from .shopify_push import shopify_stores
 
 	fields = (
@@ -1037,7 +1070,7 @@ def _capture_data(doc):
 		"shopify_collection_id", "shopify_collection_title", "shopify_collection_store", "collection_title_zh",
 		"shopify_collection_suggestion",
 		"description_zh", "description_en", "natural_language", "seo_title", "seo_title_zh",
-		"seo_description", "seo_description_zh", "seo_handle", "workbench_draft", "upload_complete", "draft_group",
+		"seo_description", "seo_description_zh", "seo_handle", "workbench_draft", "upload_complete", "ai_fill_completed", "draft_group",
 	)
 	record = {field: doc.get(field) for field in fields}
 	if doc.shopify_category_id:
@@ -1045,10 +1078,13 @@ def _capture_data(doc):
 			or category_paths("en").get(doc.shopify_category_id) or doc.product_category)
 	if doc.workbench_draft and doc.owner != frappe.session.user:
 		frappe.throw("只能查看自己的工作台草稿。", frappe.PermissionError)
+	record["gallery_sync"] = gallery_sync_status(doc)
 	if doc.platform == MANUAL_PLATFORM:
 		record["main_video_url"] = next(iter(stored_capture_video_groups(doc).get("main", [])), None)
 		video = shopify_video_file(doc)
 		record["shopify_video_url"] = video.file_url if video else None
+		video_groups = frappe.parse_json(doc.get(VIDEO_FIELD) or "{}")
+		record["shopify_video_skip_upload"] = bool(video and video_groups.get("shopify", {}).get("skip_upload"))
 		record["max_shopify_video_size"] = video_upload_limit(frappe.request, shopify=True)
 	if doc.workbench_draft and not doc.draft_group and doc.raw_json:
 		data = frappe.parse_json(doc.raw_json)

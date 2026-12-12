@@ -20,7 +20,7 @@ from urllib3.filepost import choose_boundary, encode_multipart_formdata
 from ...ai_reference_images import AI_REFERENCE_WIDTH, ai_temporary_image_filename, ai_temporary_image_label, limit_ai_reference_width
 from .fengjing_product_capture import (
 	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, active_shopify_links,
-	manual_sku_rows, push_active, require_editable_capture, shopify_video_file,
+	manual_sku_rows, push_active, require_editable_capture, require_idle_workbench_for_shopify, shopify_video_file,
 )
 from .shopify_taxonomy import ai_category_candidates, category_lineage, category_page, category_paths
 
@@ -832,9 +832,20 @@ def _save_stock(client, doc, row, variant_id, location):
 		)
 
 
-def _selected_review_images(doc, groups):
-	selection = json.loads(doc.draft_image_edits or "{}").get("review", {})
-	return [name for name in groups.get("review", []) if selection.get(name, {}).get("publish_with_detail") is not False]
+def _detail_publish_images(doc, groups):
+	edits = json.loads(doc.draft_image_edits or "{}")
+	review = [name for name in groups.get("review", []) if edits.get("review", {}).get(name, {}).get("publish_with_detail") is not False]
+	detail = groups.get("detail", [])
+	cards = [*(("review", name) for name in review), *(("detail", name) for name in detail)]
+
+	def order(card):
+		group, name = card
+		position = edits.get(group, {}).get(name, {}).get("publish_order")
+		return position if type(position) is int else -1 if group == "review" else float("inf")
+
+	# A placement controls the sequence of gallery types, never the order inside each gallery.
+	sources = {"review": iter(review), "detail": iter(detail)}
+	return [next(sources[group]) for group, _ in sorted(cards, key=order)]
 
 
 def _detail_image_html(names, files):
@@ -857,14 +868,14 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 	variants = _variant_inputs(rows, current, linked)
 	groups = json.loads(doc.image_groups or "{}")
 	main_images = image_ids
-	detail_images = [*groups.get("detail", []), *_selected_review_images(doc, groups)]
+	detail_images = _detail_publish_images(doc, groups)
 	sku_images = {row["id"]: groups.get(f"sku_{row['id']}", []) for row in rows}
 	image_names = list(dict.fromkeys([*main_images, *detail_images, *(name for images in sku_images.values() for name in images)]))
 	if set(image_names) - attached.keys():
 		raise ShopifyPushError("有商品图片已被移除，请重新打开商品检查。")
 	if image_names and not client.can_write_files:
 		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
-	video = shopify_video_file(doc)
+	video = shopify_video_file(doc, for_push=True)
 	video_id = client.upload_product_video(doc, video, remote_id=remote_video_id) if video else None
 	collection_ids, collection = _push_collections(client, doc, store)
 	remote_files = client.upload_images(doc, [attached[name] for name in image_names])
@@ -941,6 +952,8 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 def queue_push(name, store, image_ids, modified, location="", publish_all=0):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
+	if cint(publish_all):
+		require_idle_workbench_for_shopify()
 	if doc.workbench_draft:
 		frappe.throw("请先保存工作台草稿，再推送到 Shopify。")
 	shop = _store(store)
@@ -996,7 +1009,7 @@ def _enqueue_push(doc, shop, store, image_ids, location, state):
 		"push_video_resume": None, "shopify_state": json.dumps(state),
 	}, update_modified=False)
 	frappe.enqueue(
-		run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT if shopify_video_file(doc) else TIMEOUT,
+		run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT if shopify_video_file(doc, for_push=True) else TIMEOUT,
 		enqueue_after_commit=True, job_id=f"product-capture-{task}",
 		name=doc.name, task=task, store=store, domain=_domain(shop.shop_domain), image_ids=image_ids, location=location,
 	)
@@ -1105,17 +1118,15 @@ def _push_single(client, doc, image_ids, attached, state, store, linked, identif
 		raise ShopifyPushError("请先保存 Shopify 售价。")
 	price = _shopify_variant_price(draft_price)
 	groups = json.loads(doc.image_groups or "{}")
-	detail_images = []
-	if reviews := _selected_review_images(doc, groups):
-		detail_images = [*groups.get("detail", []), *reviews]
-		if set(detail_images) - attached.keys():
-			raise ShopifyPushError("有商品图片已被移除，请重新打开商品检查。")
+	detail_images = _detail_publish_images(doc, groups)
+	if set(detail_images) - attached.keys():
+		raise ShopifyPushError("有商品图片已被移除，请重新打开商品检查。")
 	if (image_ids or detail_images) and not client.can_write_files:
 		raise ShopifyPushError("Shopify 应用需要图片上传权限 write_files。")
 	current = client.product(identifier)
 	if linked.get("product_id") and not current:
 		raise ShopifyPushError("关联的 Shopify 商品已找不到，请检查 Shopify 后台。")
-	video = shopify_video_file(doc)
+	video = shopify_video_file(doc, for_push=True)
 	video_id = client.upload_product_video(doc, video, remote_id=remote_video_id) if video else None
 	collection_ids, collection = _push_collections(client, doc, store)
 	values = {"title": doc.publish_title, "descriptionHtml": html.escape(doc.publish_description or "").replace("\n", "<br>")}

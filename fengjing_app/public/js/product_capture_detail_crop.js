@@ -11,6 +11,8 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 	const productButtons = new Map();
 	const remembered = new Map();
 	const cuts = new Map();
+	const omitted = new Set();
+	const segmentControls = new Map();
 	let active;
 	let composition;
 	let loading = 0;
@@ -21,35 +23,94 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 	const detailEntries = product => product.entries.filter(entry => entry.group === "detail");
 	const sameImages = (entries, images) => entries.length === images.length
 		&& entries.every((entry, index) => entry.image === images[index]);
+	const orderedCuts = () => [...cuts].sort((a, b) => a[1] - b[1]);
+	const segments = () => {
+		const boundaries = [[null, 0], ...orderedCuts(), [null, composition.height]];
+		return boundaries.slice(0, -1).map(([key, top], i) => ({ key, top, bottom: boundaries[i + 1][1] }));
+	};
 
 	function updateControls() {
 		const blocked = Boolean(composition && !canEdit(composition.entries));
+		const allOmitted = Boolean(composition && omitted.size === cuts.size + 1);
 		lock.hidden = !blocked;
 		strip.inert = blocked;
-		saveButton.disabled = nextButton.disabled = saving || !composition || !cuts.size || blocked;
+		saveButton.disabled = nextButton.disabled = saving || !composition || !cuts.size || allOmitted || blocked;
 		for (const line of cuts.keys()) line.disabled = saving || blocked;
+		for (const { button } of segmentControls.values()) button.disabled = saving || blocked;
 		for (const { button } of productButtons.values()) button.disabled = saving;
 	}
 
+	function renderSegments() {
+		const ranges = cuts.size ? segments() : [];
+		const keys = new Set(ranges.map(({ key }) => key));
+		for (const [key, { overlay }] of segmentControls) {
+			if (keys.has(key)) continue;
+			overlay.remove();
+			segmentControls.delete(key);
+		}
+		for (const [index, { key, top, bottom }] of ranges.entries()) {
+			if (!segmentControls.has(key)) {
+				const overlay = document.createElement("div");
+				overlay.className = "pcap-detail-segment";
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "btn btn-default btn-xs";
+				button.dataset.detailSegment = "";
+				button.addEventListener("click", event => {
+					event.stopPropagation();
+					if (button.disabled) return;
+					if (!omitted.delete(key)) omitted.add(key);
+					rememberCuts();
+					renderSegments();
+					updateControls();
+					status.textContent = omitted.size === cuts.size + 1 ? "请至少保留一段详情图。" : "";
+				});
+				overlay.append(button);
+				strip.append(overlay);
+				segmentControls.set(key, { overlay, button });
+			}
+			const { overlay, button } = segmentControls.get(key);
+			const removed = omitted.has(key);
+			overlay.style.top = `${100 * top / composition.height}%`;
+			overlay.style.height = `${100 * (bottom - top) / composition.height}%`;
+			overlay.toggleAttribute("data-omitted", removed);
+			button.textContent = removed ? "恢复" : "移除";
+			button.setAttribute("aria-label", `${button.textContent}第 ${index + 1} 段`);
+		}
+	}
+
 	function rememberCuts() {
-		remembered.set(active, { images: composition.images, positions: [...cuts.values()] });
+		remembered.set(active, {
+			images: composition.images, positions: orderedCuts().map(([, position]) => position),
+			omitted: [...omitted].map(line => line ? cuts.get(line) : 0),
+		});
 	}
 
 	function moveLine(line, y) {
-		const position = Math.min(composition.height - 1, Math.max(1, y));
-		if ([...cuts].some(([other, value]) => other !== line && value === position)) return;
+		const ordered = orderedCuts();
+		const index = ordered.findIndex(([item]) => item === line);
+		const min = index >= 0 ? (ordered[index - 1]?.[1] ?? 0) + 1 : 1;
+		const max = index >= 0 ? (ordered[index + 1]?.[1] ?? composition.height) - 1 : composition.height - 1;
+		const position = Math.min(max, Math.max(min, y));
 		cuts.set(line, position);
 		line.style.top = `${100 * position / composition.height}%`;
 		line.setAttribute("aria-label", `分割线，第 ${position} 像素`);
 		rememberCuts();
+		renderSegments();
 		updateControls();
 	}
 
 	function removeLine(line) {
+		const previous = orderedCuts().findLast(([, position]) => position < cuts.get(line))?.[0] ?? null;
+		// Joining a retained section with an omitted one keeps the joined region.
+		if (!omitted.delete(line)) omitted.delete(previous);
 		cuts.delete(line);
 		line.remove();
+		if (!cuts.size) omitted.clear();
 		rememberCuts();
+		renderSegments();
 		updateControls();
+		status.textContent = "";
 	}
 
 	function addLine(position) {
@@ -62,6 +123,8 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 		line.type = "button";
 		line.className = "pcap-detail-line";
 		line.dataset.detailCut = "";
+		const previous = orderedCuts().findLast(([, y]) => y < position)?.[0] ?? null;
+		if (omitted.has(previous)) omitted.add(line);
 		strip.append(line);
 		moveLine(line, position);
 		status.textContent = "";
@@ -125,6 +188,8 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 		gesture = undefined;
 		pressedOnLine = false;
 		cuts.clear();
+		omitted.clear();
+		segmentControls.clear();
 		strip.replaceChildren();
 		strip.hidden = true;
 		scroll.scrollTop = 0;
@@ -164,6 +229,12 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 			const previous = remembered.get(product);
 			if (previous && sameImages(entries, previous.images)) {
 				for (const position of previous.positions) addLine(position);
+				for (const position of previous.omitted) {
+					const key = position === 0 ? null : orderedCuts().find(([, y]) => y === position)?.[0];
+					if (key !== undefined) omitted.add(key);
+				}
+				rememberCuts();
+				renderSegments();
 			}
 			status.textContent = message;
 			updateControls();
@@ -177,8 +248,8 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 	async function saveCuts(advance) {
 		if (saveButton.disabled) return;
 		const product = active;
-		const { entries, width, height, parts } = composition;
-		const positions = [0, ...[...cuts.values()].sort((a, b) => a - b), height];
+		const { entries, width, parts } = composition;
+		const retained = segments().filter(segment => !omitted.has(segment.key));
 		saving = true;
 		setSaving(true);
 		updateControls();
@@ -187,12 +258,11 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 		let lastSaved = false;
 		try {
 			const files = [];
-			for (let index = 1; index < positions.length; index++) {
-				const top = positions[index - 1];
-				const bottom = positions[index];
+			for (const [index, { top, bottom }] of retained.entries()) {
+				const number = index + 1;
 				const sliceHeight = bottom - top;
 				if (width > 32767 || sliceHeight > 32767 || width * sliceHeight > MAX_CANVAS_PIXELS) {
-					throw new Error(`第 ${index} 段尺寸过大，请增加分割线后重试。`);
+					throw new Error(`第 ${number} 张保留图尺寸过大，请增加分割线后重试。`);
 				}
 				canvas.width = width;
 				canvas.height = sliceHeight;
@@ -205,7 +275,7 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 				}
 				const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
 				if (!blob) throw new Error("详情图导出失败，请调整分割线后重试。");
-				files.push(new File([blob], `详情图-${String(index).padStart(2, "0")}.png`, { type: blob.type }));
+				files.push(new File([blob], `详情图-${String(number).padStart(2, "0")}.png`, { type: blob.type }));
 			}
 			await save(product, entries, files);
 			remembered.delete(product);
@@ -252,18 +322,18 @@ export function mountDetailCrop({ library, panel, products, productToken, rememb
 
 	return {
 		refreshAvailability: updateControls,
-		show() {
+		show(preferredId) {
 			for (const [product, { image }] of productButtons) {
 				const main = product.entries.find(entry => entry.group === "main");
 				image.hidden = !main;
 				if (main && image.getAttribute("src") !== main.image.file_url) image.src = main.image.file_url;
 			}
-			if (!active) {
-				const initial = products.find(product => product.token === productToken) || products[0];
-				if (initial) void select(initial);
-				return;
-			}
-			if (composition && !sameImages(detailEntries(active), composition.images)) void select(active);
+			const preferred = preferredId == null ? undefined : products.find(product => product.id === preferredId);
+			const product = preferred || active || products.find(product => product.token === productToken) || products[0];
+			if (!product) return;
+			const changed = product !== active;
+			if (changed || (composition && !sameImages(detailEntries(product), composition.images))) void select(product);
+			if (changed || preferred) productButtons.get(product).button.scrollIntoView({ block: "nearest" });
 		},
 	};
 }

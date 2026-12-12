@@ -15,6 +15,7 @@ from ..fengjing_product_capture_settings.fengjing_product_capture_settings impor
 )
 from .ozon_ai_temp_assets import OzonProductAiError, temporary_image_session, temporary_site_config, upload_temporary_images
 from .ozon_product_capture import DOCTYPE, _capture, _check_modified, _save_template_values, _text, get_ozon_capture
+from .ozon_template import ozon_pack_or_warranty_field
 from ..ozon_capture_ai_task.ozon_capture_ai_task import active_task, create_task, enqueue_task, start_task, task_status, update_task
 
 
@@ -156,7 +157,7 @@ def _writable_fields(fields):
 		key = field["key"]
 		options = field.get("options") or []
 		if (field.get("sheet") or field.get("source_key") or field.get("media_role") in {"primary", "additional"}
-			or key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"])):
+			or key in MANUAL_FIELDS or MANUAL_LABEL.search(field["label"]) or ozon_pack_or_warranty_field(field)):
 			continue
 		if has_separate_dimensions and (key == "attr_4382" or COMBINED_DIMENSION.search(field["label"])):
 			continue

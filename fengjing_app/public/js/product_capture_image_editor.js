@@ -1,4 +1,4 @@
-import { mountDetailCrop } from "./product_capture_detail_crop.js?v=5";
+import { mountDetailCrop } from "./product_capture_detail_crop.js?v=7";
 
 const DEFAULT_SIZE = 1728;
 const DEFAULT_DRAWING_MODEL = "gpt-image-2.6-sunburst";
@@ -24,24 +24,25 @@ function fitCrop(width, height, outputW, outputH) {
 	};
 }
 
-function limitCrop(area, { left, top, size }) {
-	const scale = Math.min(1, size / area.w, size / area.h);
+function limitCrop(area, { left, top, width, height }) {
+	const scale = Math.min(1, width / area.w, height / area.h);
 	const w = Math.max(1, Math.round(area.w * scale));
 	const h = Math.max(1, Math.round(area.h * scale));
 	return {
 		...area, w, h,
-		x: clamp(area.x + Math.floor((area.w - w) / 2), left, left + size - w),
-		y: clamp(area.y + Math.floor((area.h - h) / 2), top, top + size - h),
+		x: clamp(area.x + Math.floor((area.w - w) / 2), left, left + width - w),
+		y: clamp(area.y + Math.floor((area.h - h) / 2), top, top + height - h),
 	};
 }
 
 export function openProductImageEditor({
 	root, products, selected, save, saveDetail, queueRedraw, waitRedraw, forgetRedraw, saveRedraws, reserveRedraw, releaseRedraw, canEdit,
 	initialRedraw = [],
-	loadSource, dropProducts, onTaskState, onTaskSelect, onGroupSelect, onNewTask,
-	focusBack, onClose, settings, detailProductToken, rememberDetailProduct,
+	loadSource, loadNewImages, newImageUrl, addNewImage, dropProducts, onTaskState, onTaskSelect, onGroupSelect, onNewTask,
+	focusBack, onClose, settings, detailProductToken, preferredDetailProductId, rememberDetailProduct,
 }) {
-	const groups = products.filter(product => product.entries.length);
+	const groups = products;
+	let nextDetailProductId = preferredDetailProductId;
 	const defaultWidth = settings?.crop_width || DEFAULT_SIZE;
 	const defaultHeight = settings?.crop_height || DEFAULT_SIZE;
 	const drawingPresets = settings?.drawing_presets || [];
@@ -61,13 +62,14 @@ export function openProductImageEditor({
 			</div>
 		</header>
 		<div class="pcap-photo-layout">
+			<div class="pcap-ai-new-results" data-ai-new-results role="group" aria-label="新图片" hidden></div>
 			<div class="pcap-photo-sidebar">
 				<label>商品组<select class="form-control" data-photo-group></select></label>
 				<aside class="pcap-photo-library" data-photo-library aria-label="草稿商品图片" tabindex="0"></aside>
 				<aside class="pcap-photo-library pcap-detail-library" data-detail-library aria-label="草稿商品" hidden></aside>
 			</div>
 			<section class="pcap-detail-crop" data-photo-panel="detail" aria-label="裁切详情页" hidden>
-				<p class="pcap-detail-crop-help">点击长图添加分割线，拖动可调整位置，右键可删除。</p>
+				<p class="pcap-detail-crop-help">点击长图添加分割线，拖动调整，右键删除线。标记「移除」的分段不会保存。</p>
 				<div class="pcap-detail-scroll" tabindex="0" aria-label="详情长图">
 					<div class="pcap-detail-strip" data-detail-strip hidden></div>
 				</div>
@@ -82,11 +84,6 @@ export function openProductImageEditor({
 				<div class="pcap-ai-products" data-ai-products aria-label="已选图片与绘图设置" tabindex="0">
 					<p class="pcap-ai-empty" data-ai-empty>从左侧选择绘图参考图片。</p>
 				</div>
-				<footer class="pcap-ai-footer">
-					<span role="status" data-ai-redraw-status></span>
-					<button type="button" class="btn btn-default" data-ai-draw-execute>进行重绘</button>
-					<button type="button" class="btn btn-primary" data-ai-draw-save disabled>保存</button>
-				</footer>
 			</section>
 			<section class="pcap-crop-editor" data-photo-panel="crop" aria-label="裁切图片" hidden>
 				<div class="pcap-crop-controls">
@@ -108,12 +105,17 @@ export function openProductImageEditor({
 							aria-label="裁切框，上下方向键纵向移动，Shift 加左右方向键横向移动" hidden>
 							<span data-crop-handle="nw"></span><span data-crop-handle="ne"></span>
 							<span data-crop-handle="sw"></span><span data-crop-handle="se"></span>
+								<span data-crop-handle="n"></span><span data-crop-handle="e"></span>
+								<span data-crop-handle="s"></span><span data-crop-handle="w"></span>
 						</div>
 					</div>
 				</div>
 				<footer class="pcap-crop-footer">
 					<span role="status" data-photo-status></span>
 					<span data-crop-lock hidden>此图正在其他任务中处理或已更新。</span>
+					<button type="button" class="btn btn-default" data-crop-reset>重置裁切框</button>
+					<label class="pcap-crop-follow"><input type="checkbox" data-crop-follow>跟随图片</label>
+					<label class="pcap-crop-follow"><input type="checkbox" data-crop-free>任意裁切</label>
 					<button type="button" class="btn btn-default" data-crop-save>裁切</button>
 					<button type="button" class="btn btn-primary" data-crop-next aria-keyshortcuts="C"
 						title="裁切并下一张（C）">裁切并下一张</button>
@@ -124,7 +126,14 @@ export function openProductImageEditor({
 				<button type="button" class="btn btn-default btn-sm" data-photo-new-task>新建任务</button>
 				<div data-photo-task-list></div>
 			</aside>
+			<footer class="pcap-ai-footer">
+				<span role="status" data-ai-redraw-status></span>
+				<button type="button" class="btn btn-default" data-ai-draw-execute>进行重绘</button>
+				<button type="button" class="btn btn-primary" data-ai-draw-save disabled>保存</button>
+			</footer>
 		</div>
+		<div class="pcap-new-sku-picker" id="pcap-new-sku-picker-${crypto.randomUUID()}" data-new-sku-picker
+			popover="auto" role="group" aria-label="选择要替换图片的 SKU"></div>
 		<img class="pcap-photo-outside-preview" data-photo-hover-image popover="manual" alt="" aria-hidden="true">`;
 	root.append(dialog);
 
@@ -137,12 +146,17 @@ export function openProductImageEditor({
 	const heightInput = find("[data-crop-height]");
 	const rotateButtons = dialog.querySelectorAll("[data-crop-rotate]");
 	const status = find("[data-photo-status]");
+	const followImage = find("[data-crop-follow]");
+	const freeCrop = find("[data-crop-free]");
+	const resetCrop = find("[data-crop-reset]");
 	const crop = find("[data-crop-save]");
 	const next = find("[data-crop-next]");
 	const library = find("[data-photo-library]");
 	const closeButton = find("[data-photo-close]");
 	const hoverImage = find("[data-photo-hover-image]");
 	const aiProducts = find("[data-ai-products]");
+	const newResults = find("[data-ai-new-results]");
+	const skuPicker = find("[data-new-sku-picker]");
 	const aiEmpty = find("[data-ai-empty]");
 	const redrawButton = find("[data-ai-draw-execute]");
 	const saveButton = find("[data-ai-draw-save]");
@@ -154,6 +168,7 @@ export function openProductImageEditor({
 	const thumbnailGroups = new Map();
 	const aiSelections = new Map();
 	const redrawResults = new Map();
+	const newImages = new Map();
 	const jobsByEntry = new Map();
 	const activeRedraws = new Set();
 	let active = selected;
@@ -167,6 +182,7 @@ export function openProductImageEditor({
 	let projection;
 	let savingRedraws = false;
 	let awaitingRedrawSave = false;
+	let skuPickerTrigger;
 	let hoveredImage = null;
 	let navigationKey;
 	let taskState;
@@ -242,14 +258,19 @@ export function openProductImageEditor({
 		if (event.target === hoveredImage) hideHoverImage();
 	});
 	dialog.addEventListener("scroll", hideHoverImage, true);
+	dialog.addEventListener("scroll", event => {
+		if (!skuPicker.contains(event.target)) closeSkuPicker();
+	}, true);
+	window.addEventListener("resize", positionSkuPicker);
 
 	function updateControls() {
 		const canSwitch = !busy && !savingRedraws;
 		const cropLocked = !canEdit(active);
 		find("[data-crop-lock]").hidden = !cropLocked;
 		box.inert = cropLocked;
-		crop.disabled = widthInput.disabled = heightInput.disabled = busy || loadingImage || !area || cropLocked;
-		next.disabled = crop.disabled;
+		crop.disabled = busy || loadingImage || !area || cropLocked;
+		widthInput.disabled = heightInput.disabled = crop.disabled || freeCrop.checked;
+		next.disabled = followImage.disabled = freeCrop.disabled = resetCrop.disabled = crop.disabled;
 		for (const button of rotateButtons) button.disabled = crop.disabled;
 		const working = busy || activeRedraws.size > 0 || savingRedraws;
 		closeButton.disabled = groupSelect.disabled = newTaskButton.disabled = !canSwitch;
@@ -264,6 +285,10 @@ export function openProductImageEditor({
 		for (const control of aiProducts.querySelectorAll("input, select, textarea, button")) {
 			control.disabled = working || control.hasAttribute("data-prompt-unchanged");
 		}
+		for (const control of newResults.querySelectorAll("button")) {
+			control.disabled = working || control.hasAttribute("data-no-sku");
+		}
+		if (working) closeSkuPicker();
 		for (const [entry, tile] of aiSelections) {
 			const action = tile.querySelector("[data-redraw-again], [data-retry-redraw]");
 			if (action) action.disabled = busy || savingRedraws || activeRedraws.has(entry) || !canEdit(entry);
@@ -418,6 +443,165 @@ export function openProductImageEditor({
 		return [...aiSelections.keys()].filter(entry => !redrawResults.get(entry)?.file);
 	}
 
+	function positionSkuPicker() {
+		if (!skuPickerTrigger || !skuPicker.matches(":popover-open")) return;
+		const anchor = skuPickerTrigger.getBoundingClientRect();
+		const width = Math.min(580, innerWidth - 24);
+		const below = innerHeight - anchor.bottom - 18;
+		const above = anchor.top - 18;
+		const openAbove = below < 180 && above > below;
+		skuPicker.style.width = `${width}px`;
+		skuPicker.style.maxHeight = `${Math.max(0, openAbove ? above : below)}px`;
+		skuPicker.style.left = `${Math.max(12, Math.min(anchor.left, innerWidth - width - 12))}px`;
+		skuPicker.style.top = `${openAbove ? anchor.top - 6 - skuPicker.offsetHeight : anchor.bottom + 6}px`;
+	}
+
+	function closeSkuPicker() {
+		if (skuPicker.matches(":popover-open")) skuPicker.hidePopover();
+		skuPickerTrigger?.setAttribute("aria-expanded", "false");
+		skuPickerTrigger = undefined;
+	}
+
+	skuPicker.addEventListener("toggle", () => {
+		if (!skuPicker.matches(":popover-open")) closeSkuPicker();
+	});
+
+	function openSkuPicker(trigger, product, result) {
+		if (trigger.disabled) return;
+		const alreadyOpen = skuPickerTrigger === trigger && skuPicker.matches(":popover-open");
+		closeSkuPicker();
+		if (alreadyOpen) return;
+		hideHoverImage();
+		const cards = product.skus.map(sku => {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.dataset.replaceSkuGroup = sku.group;
+			button.title = sku.label;
+			const media = document.createElement("span");
+			media.className = "pcap-new-sku-media";
+			const file = product.entries.find(entry => entry.group === sku.group)?.image;
+			if (file?.file_url) {
+				const photo = new Image();
+				photo.src = file.file_url;
+				photo.alt = "";
+				photo.loading = "lazy";
+				media.append(photo);
+			} else media.textContent = "无图片";
+			const name = document.createElement("strong");
+			name.textContent = sku.label;
+			button.append(media, name);
+			button.addEventListener("click", async () => {
+				closeSkuPicker();
+				await placeNewImage(product, result, sku.group);
+				if (trigger.isConnected && dialog.open) trigger.focus({ preventScroll: true });
+			});
+			return button;
+		});
+		skuPicker.replaceChildren(...cards);
+		skuPickerTrigger = trigger;
+		trigger.setAttribute("aria-expanded", "true");
+		skuPicker.showPopover({ source: trigger });
+		positionSkuPicker();
+		cards[0]?.focus({ preventScroll: true });
+	}
+
+	function renderNewImages() {
+		closeSkuPicker();
+		const ordered = [...newImages.values()].sort((a, b) =>
+			String(b.modified).localeCompare(String(a.modified)) || b.name.localeCompare(a.name));
+		newResults.replaceChildren(...ordered.flatMap(result => {
+			const product = products.find(item => item.capture === result.capture);
+			if (!product) return [];
+			const card = document.createElement("figure");
+			card.dataset.newImage = result.name;
+			const preview = new Image();
+			preview.src = newImageUrl(result.name);
+			preview.alt = `${product.title} · 新图片`;
+			preview.dataset.photoHover = preview.alt;
+			preview.loading = "lazy";
+			const caption = document.createElement("figcaption");
+			caption.textContent = product.title;
+			caption.title = product.title;
+			const actions = document.createElement("div");
+			actions.className = "pcap-ai-new-result-actions";
+			for (const [label, gallery] of [["添加到主图", "main"], ["添加到详情图", "detail"], ["替换 SKU 图", ""]]) {
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "btn btn-default btn-xs";
+				button.textContent = label;
+				if (gallery) {
+					button.addEventListener("click", () => void placeNewImage(product, result, gallery));
+				} else {
+					button.dataset.newReplaceSku = "";
+					button.setAttribute("aria-expanded", "false");
+					button.setAttribute("aria-controls", skuPicker.id);
+					button.setAttribute("popovertarget", skuPicker.id);
+					if (!product.skus?.length) {
+						button.dataset.noSku = "";
+						button.title = "当前商品没有 SKU";
+					}
+					button.addEventListener("click", event => {
+						event.preventDefault();
+						openSkuPicker(button, product, result);
+					});
+				}
+				actions.append(button);
+			}
+			card.append(preview, caption, actions);
+			return [card];
+		}));
+		newResults.hidden = !newResults.childElementCount;
+	}
+
+	async function refreshNewImages() {
+		if (!loadNewImages) return;
+		try {
+			const rows = await loadNewImages();
+			if (!dialog.isConnected) return;
+			const additions = (rows || []).filter(row => !newImages.has(row.name));
+			if (!additions.length) return;
+			for (const row of additions) newImages.set(row.name, row);
+			renderNewImages();
+			updateControls();
+		} catch {
+			if (dialog.isConnected && !redrawStatus.textContent) redrawStatus.textContent = "新图片读取失败，重新打开窗口可重试。";
+		}
+	}
+
+	async function placeNewImage(product, result, gallery) {
+		if (!gallery || busy || activeRedraws.size || savingRedraws) return;
+		busy = true;
+		updateControls();
+		try {
+			const { index, image } = await addNewImage(result, gallery);
+			let entry = product.entries.find(item => item.group === gallery && item.index === index);
+			const label = gallery === "main" ? "主图" : gallery === "detail" ? "详情图" : "SKU 图";
+			if (entry) {
+				if (entry === active && entry.image !== image) area = undefined;
+				entry.image = image;
+				thumbs.get(entry).image.src = image.file_url;
+				const selection = aiSelections.get(entry)?.querySelector("[data-redraw-source]");
+				if (selection) selection.src = image.file_url;
+			} else {
+				const sku = product.skus?.find(item => item.group === gallery);
+				entry = { id: product.id, group: gallery, index, image, label: sku?.label || `${label} ${index + 1}` };
+				const order = ["main", ...(product.skus || []).map(item => item.group), "detail", "review"];
+				const after = product.entries.findIndex(item => order.indexOf(item.group) > order.indexOf(gallery));
+				const next = product.entries[after];
+				product.entries.splice(next ? after : product.entries.length, 0, entry);
+				appendThumbnail(entry, thumbnailGroups.get(product));
+				if (next) thumbs.get(next).button.before(thumbs.get(entry).button);
+			}
+			updateThumbs();
+			redrawStatus.textContent = `${gallery.startsWith("sku_") ? "已替换" : "已添加到"}${label} · ${product.title}`;
+		} catch (error) {
+			redrawStatus.textContent = error?.message || "新图片保存失败，请重试。";
+		} finally {
+			busy = false;
+			updateControls();
+		}
+	}
+
 	function updateRedrawProgress() {
 		if (activeRedraws.size) {
 			redrawStatus.textContent = `${activeRedraws.size} 张图片正在排队、重绘或读取结果…`;
@@ -427,20 +611,27 @@ export function openProductImageEditor({
 		const failures = missing.filter(entry => aiSelections.get(entry).querySelector("[data-retry-redraw]")).length;
 		redrawStatus.textContent = missing.length
 			? `${missing.length} 张选中图片缺少结果${failures ? `（${failures} 张可重试）` : ""}。请继续重绘，或取消选中这些图片后保存。`
-			: "重绘结果已齐，请检查图片后保存。";
+			: aiSelections.size ? "重绘结果已齐，请检查图片后保存。" : newImages.size ? "新图片已保存在顶部。" : "";
 	}
 
 	async function trackRedraws(jobs) {
 		await Promise.all(jobs.map(async ({ entry, job }) => {
 			try {
 				showRedrawResult(entry, { message: "等待后台绘图…" });
-				const file = await waitRedraw(job, state => {
+				const result = await waitRedraw(job, state => {
 					job.status = state.status;
 					const message = state.status === "ready" ? "正在读取重绘结果…" : state.status === "queued" ? "正在排队…" : state.attempt > 1
 						? `正在重试 ${state.attempt - 1} / 3…` : "正在重绘…";
 					showRedrawResult(entry, { message });
 				});
-				showRedrawResult(entry, { file });
+				if (result.newImage) {
+					newImages.set(result.newImage.name, result.newImage);
+					renderNewImages();
+					newResults.scrollLeft = 0;
+					toggleAiImage(entry);
+				} else {
+					showRedrawResult(entry, result);
+				}
 			} catch (error) {
 				showRedrawResult(entry, { message: error?.message || "重绘失败。", failed: true });
 			} finally {
@@ -462,6 +653,7 @@ export function openProductImageEditor({
 				use_source_size: aiSelections.get(entry).querySelector("[data-ai-source-size]").checked,
 				width: card.querySelector("[data-ai-width]").valueAsNumber,
 				height: card.querySelector("[data-ai-height]").valueAsNumber,
+				new_image: card.querySelector("[data-ai-new-image]").checked,
 			};
 			return { entry, options };
 		});
@@ -543,23 +735,27 @@ export function openProductImageEditor({
 
 	function cropLimits() {
 		const { width, height } = orientedSize();
+		if (followImage.checked) return { left: 0, top: 0, width, height };
 		const size = Math.max(width, height);
-		return { left: Math.floor((width - size) / 2), top: Math.floor((height - size) / 2), size };
+		return { left: Math.floor((width - size) / 2), top: Math.floor((height - size) / 2), width: size, height: size };
 	}
 
 	function draw() {
 		if (!area) return;
-		widthInput.value = area.outputW;
-		heightInput.value = area.outputH;
+		widthInput.value = freeCrop.checked ? area.w : area.outputW;
+		heightInput.value = freeCrop.checked ? area.h : area.outputH;
 		if (!stage.clientWidth || !stage.clientHeight) return;
 		const { width, height } = orientedSize();
 		const { x, y, w, h, rotation } = area;
 		const limits = cropLimits();
 		if (!gesture) {
-			const scale = Math.max(1, Math.min(stage.clientWidth, stage.clientHeight) - 64) / limits.size;
+			const scale = Math.min(
+				Math.max(1, stage.clientWidth - 64) / limits.width,
+				Math.max(1, stage.clientHeight - 64) / limits.height,
+			);
 			projection = {
-				scale, left: (stage.clientWidth - limits.size * scale) / 2 - limits.left * scale,
-				top: (stage.clientHeight - limits.size * scale) / 2 - limits.top * scale,
+				scale, left: (stage.clientWidth - limits.width * scale) / 2 - limits.left * scale,
+				top: (stage.clientHeight - limits.height * scale) / 2 - limits.top * scale,
 			};
 		}
 		const { scale, left, top } = projection;
@@ -570,7 +766,7 @@ export function openProductImageEditor({
 		});
 		Object.assign(boundary.style, {
 			left: `${left + limits.left * scale}px`, top: `${top + limits.top * scale}px`,
-			width: `${limits.size * scale}px`, height: `${limits.size * scale}px`,
+			width: `${limits.width * scale}px`, height: `${limits.height * scale}px`,
 		});
 		Object.assign(box.style, {
 			left: `${left + x * scale}px`, top: `${top + y * scale}px`,
@@ -671,6 +867,7 @@ export function openProductImageEditor({
 			else void select(entry);
 		});
 		grid.append(button);
+		section.hidden = false;
 		thumbs.set(entry, { button, image, section, aiProduct, aiImages });
 	}
 
@@ -703,6 +900,11 @@ export function openProductImageEditor({
 		},
 	});
 
+	function showDetailCrop() {
+		detailCrop.show(nextDetailProductId);
+		nextDetailProductId = undefined;
+	}
+
 	for (const group of groups) {
 		const aiProduct = document.createElement("article");
 		aiProduct.className = "pcap-ai-product";
@@ -720,6 +922,7 @@ export function openProductImageEditor({
 						<input class="form-control" type="number" min="1" step="1" data-ai-width aria-label="生成宽度（像素）">
 						<span aria-hidden="true">×</span>
 						<input class="form-control" type="number" min="1" step="1" data-ai-height aria-label="生成高度（像素）">
+						<label class="pcap-ai-new-image"><input type="checkbox" data-ai-new-image>新图片</label>
 					</div>
 				</div>
 					<label>提示词方案<select class="form-control" data-ai-draw-prompt-choice></select></label>
@@ -746,7 +949,7 @@ export function openProductImageEditor({
 		let originalChoice = "";
 		const updatePromptChoice = () => {
 			const changed = aiPrompt.value !== originalPrompt;
-			promptChoice.value = changed ? "" : originalChoice;
+			promptChoice.value = originalChoice;
 			restorePrompt.toggleAttribute("data-prompt-unchanged", !changed);
 			restorePrompt.disabled = !changed;
 		};
@@ -759,8 +962,8 @@ export function openProductImageEditor({
 		const applyPreset = () => {
 			const preset = drawingPresets[aiPreset.value];
 			const prompts = preset?.prompts || [];
-			promptChoice.replaceChildren(new Option("自定义", ""),
-				...prompts.map((prompt, index) => new Option(prompt.prompt_name, String(index))));
+			promptChoice.replaceChildren(...prompts.map((prompt, index) => new Option(prompt.prompt_name, String(index))));
+			promptChoice.closest("label").hidden = !prompts.length;
 			if (!preset) {
 				loadPrompt(aiPrompt.value);
 				return;
@@ -785,6 +988,7 @@ export function openProductImageEditor({
 		aiProducts.append(aiProduct);
 
 		const section = document.createElement("section");
+		section.hidden = !group.entries.length;
 		const title = document.createElement("h4");
 		title.textContent = group.title;
 		section.append(title);
@@ -800,6 +1004,7 @@ export function openProductImageEditor({
 	for (const button of dialog.querySelectorAll("[data-photo-tab]")) {
 		button.addEventListener("click", () => {
 			hideHoverImage();
+			closeSkuPicker();
 			const tab = button.dataset.photoTab;
 			dialog.dataset.photoMode = tab;
 			library.hidden = tab === "detail";
@@ -810,7 +1015,7 @@ export function openProductImageEditor({
 			updateControls();
 			library.style.setProperty("--pcap-thumb-size", tab === "ai" ? "112px" : "84px");
 			if (tab === "ai") revealAiProduct();
-			if (tab === "detail") detailCrop.show();
+			if (tab === "detail") showDetailCrop();
 			if (tab === "crop") {
 				revealThumbnail(active);
 				draw();
@@ -820,7 +1025,7 @@ export function openProductImageEditor({
 	}
 
 	function applySize() {
-		if (!area || loadingImage) return;
+		if (!area || loadingImage || freeCrop.checked) return;
 		const outputW = Math.max(1, Math.round(widthInput.valueAsNumber) || area.outputW);
 		const outputH = Math.max(1, Math.round(heightInput.valueAsNumber) || area.outputH);
 		if (outputW !== area.outputW || outputH !== area.outputH) {
@@ -834,6 +1039,37 @@ export function openProductImageEditor({
 		}
 		draw();
 	}
+	followImage.addEventListener("change", () => {
+		if (!area) return;
+		gesture = undefined;
+		area = limitCrop(area, cropLimits());
+		draw();
+	});
+	freeCrop.addEventListener("change", () => {
+		if (!area) return;
+		gesture = undefined;
+		if (!freeCrop.checked) {
+			const { w, h, outputW, outputH } = area;
+			const scale = Math.min(w / outputW, h / outputH);
+			const width = Math.max(1, Math.round(outputW * scale));
+			const height = Math.max(1, Math.round(outputH * scale));
+			area = { ...area, w: width, h: height,
+				x: area.x + Math.floor((w - width) / 2), y: area.y + Math.floor((h - height) / 2) };
+		}
+		updateControls();
+		draw();
+	});
+	resetCrop.addEventListener("click", () => {
+		const { width, height } = orientedSize();
+		const rotation = area.rotation;
+		const sideways = rotation % 180;
+		gesture = undefined;
+		area = limitCrop({
+			...fitCrop(width, height, sideways ? defaultHeight : defaultWidth, sideways ? defaultWidth : defaultHeight),
+			rotation,
+		}, cropLimits());
+		draw();
+	});
 	for (const field of [widthInput, heightInput]) {
 		field.addEventListener("change", applySize);
 		field.addEventListener("keydown", event => {
@@ -856,6 +1092,28 @@ export function openProductImageEditor({
 		area = limitCrop(area, cropLimits());
 		draw();
 	}
+
+	function resizeCropEdge({ area: start, handle }, dx, dy, limits) {
+		const horizontal = handle === "w" || handle === "e";
+		const backward = handle === "w" || handle === "n";
+		const along = horizontal ? ["x", "w", limits.left, limits.width] : ["y", "h", limits.top, limits.height];
+		const across = horizontal ? ["y", "h", limits.top, limits.height] : ["x", "w", limits.left, limits.width];
+		const [position, size, min, span] = along;
+		const [crossPosition, crossSize, crossMin, crossSpan] = across;
+		const anchor = start[position] + (backward ? start[size] : 0);
+		const center = start[crossPosition] + start[crossSize] / 2;
+		const maxCross = 2 * Math.min(center - crossMin, crossMin + crossSpan - center);
+		const maxAlong = backward ? anchor - min : min + span - anchor;
+		const proportion = horizontal ? start.outputH / start.outputW : start.outputW / start.outputH;
+		const maxSize = freeCrop.checked ? maxAlong : Math.min(maxAlong, Math.floor(maxCross / proportion));
+		const next = clamp(start[size] + (horizontal ? dx : dy) * (backward ? -1 : 1), 1, Math.max(1, maxSize));
+		const cross = freeCrop.checked ? start[crossSize] : clamp(Math.round(next * proportion), 1, maxCross);
+		return {
+			...start,
+			[position]: backward ? anchor - next : anchor, [size]: next,
+			[crossPosition]: Math.round(center - cross / 2), [crossSize]: cross,
+		};
+	}
 	for (const button of rotateButtons) {
 		button.addEventListener("click", () => rotateCrop(Number(button.dataset.cropRotate)));
 	}
@@ -866,26 +1124,32 @@ export function openProductImageEditor({
 		gesture = { area, pointerId: event.pointerId, x: event.clientX, y: event.clientY, handle: event.target.dataset.cropHandle };
 		box.setPointerCapture(event.pointerId);
 	});
-	dialog.addEventListener("pointermove", event => {
+	function updateCropGesture(event) {
 		if (gesture?.pointerId !== event.pointerId || busy) return;
 		const dx = Math.round((event.clientX - gesture.x) / projection.scale);
 		const dy = Math.round((event.clientY - gesture.y) / projection.scale);
+		if (dx === gesture.dx && dy === gesture.dy) return;
+		if (!dx && !dy && gesture.dx === undefined) return;
+		gesture.dx = dx;
+		gesture.dy = dy;
 		const limits = cropLimits();
 		const { x, y, w, h } = gesture.area;
 		const { handle } = gesture;
-		if (handle) {
+		if (handle?.length === 1) {
+			area = resizeCropEdge(gesture, dx, dy, limits);
+		} else if (handle) {
 			const west = handle.endsWith("w");
 			const north = handle.startsWith("n");
 			const anchorX = west ? x + w : x;
 			const anchorY = north ? y + h : y;
-			const maxW = west ? anchorX - limits.left : limits.left + limits.size - anchorX;
-			const maxH = north ? anchorY - limits.top : limits.top + limits.size - anchorY;
+			const maxW = west ? anchorX - limits.left : limits.left + limits.width - anchorX;
+			const maxH = north ? anchorY - limits.top : limits.top + limits.height - anchorY;
 			const aspect = gesture.area.outputW / gesture.area.outputH;
 			const desiredW = w + (west ? -dx : dx);
 			const desiredH = h + (north ? -dy : dy);
 			const projectedH = (desiredW * aspect + desiredH) / (aspect * aspect + 1);
-			const nextH = clamp(Math.round(Math.min(projectedH, maxW / aspect)), 1, maxH);
-			const nextW = clamp(Math.round(nextH * aspect), 1, maxW);
+			const nextH = clamp(freeCrop.checked ? desiredH : Math.round(Math.min(projectedH, maxW / aspect)), 1, maxH);
+			const nextW = clamp(freeCrop.checked ? desiredW : Math.round(nextH * aspect), 1, maxW);
 			area = {
 				...gesture.area,
 				x: west ? anchorX - nextW : anchorX, y: north ? anchorY - nextH : anchorY,
@@ -895,10 +1159,12 @@ export function openProductImageEditor({
 			area = limitCrop({ ...gesture.area, x: x + dx, y: y + dy }, limits);
 		}
 		draw();
-	});
+	}
+	dialog.addEventListener("pointermove", updateCropGesture);
 	for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
 		dialog.addEventListener(type, event => {
 			if (gesture?.pointerId === event.pointerId) {
+				if (type === "pointerup") updateCropGesture(event);
 				gesture = undefined;
 				draw();
 			}
@@ -930,7 +1196,7 @@ export function openProductImageEditor({
 		if (crop.disabled) return;
 		applySize();
 		const entry = active;
-		const selection = area;
+		const selection = freeCrop.checked ? { ...area, outputW: area.w, outputH: area.h } : area;
 		const { x, y, w, h, outputW, outputH, rotation } = selection;
 		const { width, height } = orientedSize();
 		const originalFile = cropSourceFile;
@@ -940,7 +1206,9 @@ export function openProductImageEditor({
 		try {
 			let file = originalFile;
 			const scaling = w !== outputW || h !== outputH;
-			if (rotation || scaling || x || y || w !== width || h !== height) {
+			const originalFrame = x === 0 && y === 0 && w === width && h === height;
+			const coversOriginal = x <= 0 && y <= 0 && x + w >= width && y + h >= height;
+			if (rotation || scaling || !originalFrame) {
 				if (outputW > 32767 || outputH > 32767 || outputW * outputH > 32 * 1024 * 1024) {
 					throw new Error("输出尺寸过大，请调小裁切宽高后重试。");
 				}
@@ -964,16 +1232,17 @@ export function openProductImageEditor({
 			thumbs.get(entry).image.src = entry.image.file_url;
 			const aiImage = aiSelections.get(entry)?.querySelector("[data-redraw-source]");
 			if (aiImage) aiImage.src = entry.image.file_url;
+			const message = `${coversOriginal ? "已保留整张原图" : "已裁切"} · ${entry.label} · ${outputW} × ${outputH}`;
 			const entries = groups.flatMap(group => group.entries);
 			const upcoming = advance && entries[entries.indexOf(entry) + 1];
 			if (upcoming) {
 				if (!(await select(upcoming))) {
-					status.textContent = "当前图片已保存，下一张读取失败。";
+					status.textContent = `${message} · 下一张读取失败`;
 					return;
 				}
 				revealThumbnail(upcoming);
 			}
-			status.textContent = advance && !upcoming ? "已保存 · 已到最后一张" : "已保存到商品草稿";
+			status.textContent = advance && !upcoming ? `${message} · 已到最后一张` : message;
 		} catch (error) {
 			status.textContent = error.message || "图片保存失败，请重试。";
 		} finally {
@@ -988,6 +1257,7 @@ export function openProductImageEditor({
 	saveButton.addEventListener("click", acceptRedraws);
 	function closeDialog() {
 		if (busy || savingRedraws) return;
+		closeSkuPicker();
 		dialog.close();
 		hideHoverImage();
 		focusBack();
@@ -998,8 +1268,10 @@ export function openProductImageEditor({
 		if (dialog.open) dialog.close();
 		hideHoverImage();
 		resizeStage.disconnect();
+		closeSkuPicker();
 		document.removeEventListener("keydown", handleCropShortcut);
 		window.removeEventListener("resize", positionHoverImage);
+		window.removeEventListener("resize", positionSkuPicker);
 		++version;
 		for (const entry of redrawResults.keys()) clearRedrawResult(entry);
 		URL.revokeObjectURL(originalUrl || "");
@@ -1027,16 +1299,29 @@ export function openProductImageEditor({
 	dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 	dialog.showModal();
 	locateAiProduct(selected);
+	void refreshNewImages();
 	if (initialRedraw.length) {
 		for (const { entry, job } of initialRedraw) {
 			if (!aiSelections.has(entry)) toggleAiImage(entry);
 			jobsByEntry.set(entry, job);
 			const controls = thumbs.get(entry).aiProduct;
-			controls.querySelector("[data-ai-draw-model]").value = drawingModel(job.options.model);
 			const prompt = controls.querySelector("[data-ai-draw-prompt]");
-			prompt.value = job.options.prompt;
-			prompt.dispatchEvent(new Event("input"));
+			const presetIndex = drawingPresets.findIndex(preset =>
+				preset.prompts?.some(option => option.instructions === job.options.prompt));
+			if (presetIndex >= 0) {
+				const preset = controls.querySelector("[data-ai-draw-preset]");
+				preset.value = String(presetIndex);
+				preset.dispatchEvent(new Event("change"));
+				const choice = controls.querySelector("[data-ai-draw-prompt-choice]");
+				choice.value = String(drawingPresets[presetIndex].prompts.findIndex(option => option.instructions === job.options.prompt));
+				choice.dispatchEvent(new Event("change"));
+			} else {
+				prompt.value = job.options.prompt;
+				prompt.dispatchEvent(new Event("input"));
+			}
+			controls.querySelector("[data-ai-draw-model]").value = drawingModel(job.options.model);
 			const sourceSize = job.options.use_source_size === true;
+			controls.querySelector("[data-ai-new-image]").checked = job.options.new_image === true;
 			aiSelections.get(entry).querySelector("[data-ai-source-size]").checked = sourceSize;
 			if (!sourceSize) {
 				controls.querySelector("[data-ai-width]").value = job.options.width;
@@ -1066,12 +1351,15 @@ export function openProductImageEditor({
 		},
 		hide() {
 			if (busy || savingRedraws) return false;
+			closeSkuPicker();
 			hideHoverImage();
 			if (dialog.open) dialog.close();
 			return true;
 		},
 		show(preferred) {
 			if (!dialog.open) dialog.showModal();
+			void refreshNewImages();
+			if (preferred) nextDetailProductId = preferred.id;
 			const entry = preferred && groups.find(group => group.id === preferred.id)?.entries
 				.find(item => item.group === preferred.group && item.index === preferred.index);
 			if (entry) locateAiProduct(entry);
@@ -1083,6 +1371,7 @@ export function openProductImageEditor({
 				area = undefined;
 				loadingImage = false;
 			}
+			if (dialog.dataset.photoMode === "detail") showDetailCrop();
 			updateControls();
 		},
 	};

@@ -28,10 +28,25 @@ OZON_FIELD_DEFAULTS = (
 	("review_promo", "加速评价收集", ("否", "No", "Нет")),
 	("attr_23536", "需要标记代码", ("Нет",)),
 )
+WARRANTY_LABELS = {"担保", "保修", "гарантия", "warranty"}
+NO_WARRANTY_OPTIONS = (
+	"无担保", "无保修", "没有担保", "без гарантии", "нет гарантии", "гарантия отсутствует", "no warranty", "no guarantee",
+	"无", "нет", "no",
+)
+PACKAGE_QUANTITY_LABEL = re.compile(r"(?:每包数量|количество в упаковке|quantity per pack)(?:\s*[,，]\s*(?:pcs\.?|件|шт\.?))?")
 
 
 def _label(value):
 	return " ".join(str(value or "").strip().rstrip("*＊").split())
+
+
+def ozon_pack_or_warranty_field(field):
+	label = _label(field["label"]).casefold()
+	if field["key"] == "attr_8513" or PACKAGE_QUANTITY_LABEL.fullmatch(label):
+		return "package_quantity"
+	if label in WARRANTY_LABELS:
+		return "warranty"
+	return ""
 
 
 def _standard_field(fields, key, label):
@@ -65,6 +80,15 @@ def with_ozon_field_defaults(fields):
 			r"链接|ссылк|\b(?:link|url)\b", field["label"], re.I,
 		):
 			field = {**field, "video_kind": "cover" if re.search(r"封面|обложк|cover", context, re.I) else "video"}
+		options = field.get("options") or []
+		preset = ozon_pack_or_warranty_field(field)
+		if preset == "package_quantity":
+			field = {**field, "default_value": "1"}
+		elif preset == "warranty" and field.get("kind") not in {"integer", "number"}:
+			choices = {_label(option).casefold(): option for option in options}
+			value = next((choices[option] for option in NO_WARRANTY_OPTIONS if option in choices), None) if choices else "无担保"
+			if value is not None:
+				field = {**field, "default_value": value}
 		if field.get("sheet"):
 			result.append(field)
 			continue
@@ -72,7 +96,6 @@ def with_ozon_field_defaults(fields):
 			field = {**field, "source_key": price["key"], "price_multiplier": 2}
 		if role := ozon_template_media_role(field):
 			field = {**field, "media_role": role}
-		options = field.get("options", [])
 		for key, label, defaults in OZON_FIELD_DEFAULTS:
 			if field["key"] == key or field["label"] == label:
 				value = next((value for value in defaults if value in options), defaults[0])
