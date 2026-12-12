@@ -91,7 +91,7 @@ class OzonProductCaptureWorkspace {
 			this.taskPage = 1;
 			void this.refreshTasks();
 		});
-		this.root.on("click", "[data-task-retry], [data-task-dismiss]", event => void this.changeTask(event.currentTarget));
+		this.root.on("click", "[data-task-retry], [data-task-dismiss], [data-task-cancel]", event => void this.changeTask(event.currentTarget));
 		this.root.on("keydown", "[data-product-title]", event => {
 			if (event.key !== "Enter" || event.originalEvent?.isComposing) return;
 			event.preventDefault();
@@ -426,8 +426,9 @@ class OzonProductCaptureWorkspace {
 			const previous = new Map(this.captureTasks.map(task => [task.name, task]));
 			this.captureTasks = result.capture_tasks || [];
 			this.taskRecordNeedsReload ||= this.captureTasks.some(task => this.taskIsActive(previous.get(task.name)) && !this.taskIsActive(task));
-			this.editorResultsNeedReload ||= this.captureTasks.some(task => task.task_type === "redraw" &&
-				task.succeeded > (previous.get(task.name)?.succeeded || 0));
+			this.editorResultsNeedReload ||= this.captureTasks.some(task => task.task_type === "redraw" && (
+				task.succeeded > (previous.get(task.name)?.succeeded || 0) ||
+				(task.status === "cancelled" && previous.get(task.name)?.status !== "cancelled")));
 			this.renderProductAiProgress();
 			if (this.pictureEditor && !result.rows.length && result.page > 1) {
 				this.taskPage = result.page - 1;
@@ -506,15 +507,15 @@ class OzonProductCaptureWorkspace {
 	}
 
 	async changeTask(button) {
-		const retry = Boolean(button.dataset.taskRetry);
-		const task = button.dataset.taskRetry || button.dataset.taskDismiss;
+		const { taskRetry, taskDismiss, taskCancel } = button.dataset;
+		const task = taskRetry || taskDismiss || taskCancel;
 		if (!task || this.pendingTaskActions.has(task)) return;
 		this.pendingTaskActions.add(task);
 		button.disabled = true;
 		try {
-			const method = retry ? "retry_ozon_ai_task" : "dismiss_ozon_ai_task";
+			const method = taskCancel ? "cancel_ozon_ai_task" : taskRetry ? "retry_ozon_ai_task" : "dismiss_ozon_ai_task";
 			await frappe.xcall(this.tasksApi + method, { task });
-			if (retry) this.taskPage = 1;
+			if (taskRetry) this.taskPage = 1;
 		} catch (error) {
 			frappe.show_alert({ message: this.errorText(error, "任务操作失败，请重试。"), indicator: "orange" });
 		} finally {
@@ -528,23 +529,30 @@ class OzonProductCaptureWorkspace {
 		const snapshot = JSON.stringify([rows, page, more, [...this.pendingTaskActions]]);
 		if (snapshot === this.renderedTaskList) return;
 		this.renderedTaskList = snapshot;
-		const labels = { queued: "排队中", running: "进行中", partial: "部分失败", failed: "失败" };
+		const labels = { queued: "排队中", running: "进行中", partial: "部分失败", failed: "失败", cancelled: "已取消" };
 		const panel = this.root.find(".ozon-picture-editor[open] [data-ozon-task-list]");
 		const scrollTop = panel.find(".ozon-picture-task-rows").scrollTop();
 		panel.html(rows.length ? `
 			<div class="ozon-picture-task-rows">${rows.map(task => {
 				const failed = task.status === "failed" || task.status === "partial";
+				const dismissible = failed || task.status === "cancelled";
+				const cancellable = this.taskIsActive(task) || (task.task_type === "redraw" && failed && task.can_retry);
 				const pending = this.pendingTaskActions.has(task.name);
 				const id = this.esc(task.name);
+				const footer = [
+					cancellable ? `<button type="button" class="btn btn-default btn-xs" data-task-cancel="${id}"
+						${pending ? "disabled" : ""}>取消</button>` : "",
+					failed ? `<button type="button" class="btn btn-default btn-xs" data-task-retry="${id}" ${pending || !task.can_retry ? "disabled" : ""}
+						${!task.can_retry ? 'title="旧任务没有保存重试参数，请重新提交"' : ""}>重试</button>` : "",
+					dismissible ? `<button type="button" class="btn btn-default btn-xs" data-task-dismiss="${id}" ${pending ? "disabled" : ""}>关闭</button>` : "",
+				].join("");
 				return `<article class="ozon-picture-task-row">
 					<div><strong title="${this.esc(task.product_title || task.capture)}">${this.esc(task.product_title || task.capture)}</strong>
 						<span class="ozon-task-state" data-task-state="${this.esc(task.status)}">${this.esc(labels[task.status] || task.status)}</span></div>
 					<small>${task.task_type === "redraw" ? "AI 绘图" : "商品 AI"}${task.preset_name ? ` · ${this.esc(task.preset_name)}` : ""}
 						${task.task_type === "redraw" ? ` · ${Number(task.succeeded || 0) + Number(task.failed_count || 0)}/${Number(task.total || 0)} 张` : ""}</small>
 					${task.message ? `<p>${this.esc(task.message)}</p>` : ""}
-					${failed ? `<footer><button type="button" class="btn btn-default btn-xs" data-task-retry="${id}" ${pending || !task.can_retry ? "disabled" : ""}
-						${!task.can_retry ? 'title="旧任务没有保存重试参数，请重新提交"' : ""}>重试</button>
-						<button type="button" class="btn btn-default btn-xs" data-task-dismiss="${id}" ${pending ? "disabled" : ""}>关闭</button></footer>` : ""}
+					${footer ? `<footer>${footer}</footer>` : ""}
 				</article>`;
 			}).join("")}</div>
 			<nav class="ozon-task-pages" aria-label="任务分页" ${page === 1 && !more ? "hidden" : ""}>

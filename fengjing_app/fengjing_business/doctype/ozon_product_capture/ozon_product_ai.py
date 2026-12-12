@@ -16,7 +16,9 @@ from ..fengjing_product_capture_settings.fengjing_product_capture_settings impor
 from .ozon_ai_temp_assets import OzonProductAiError, temporary_image_session, temporary_site_config, upload_temporary_images
 from .ozon_product_capture import DOCTYPE, _capture, _check_modified, _save_template_values, _text, get_ozon_capture
 from .ozon_template import ozon_pack_or_warranty_field
-from ..ozon_capture_ai_task.ozon_capture_ai_task import active_task, create_task, enqueue_task, start_task, task_status, update_task
+from ..ozon_capture_ai_task.ozon_capture_ai_task import (
+	OzonAITaskCancelled, active_task, create_task, enqueue_task, ensure_task_active, start_task, task_status, update_task,
+)
 
 
 MODEL_NAME = re.compile(r"[a-zA-Z0-9_.:/-]{1,128}")
@@ -400,13 +402,15 @@ def run_ozon_product_ai(name, task, modified, model, row, shop=None, revision=No
 
 	def update_status(status, message):
 		if revision:
-			update_task(task, status=status, message=message, succeeded=int(status == "ready"),
+			return update_task(task, status=status, message=message, succeeded=int(status == "ready"),
 				failed_count=int(status == "failed"))
 		else:
 			_set_job(name, {**state, "status": status, "message": message})
+			return True
 
 	def progress(message):
-		update_status("running", message)
+		if not update_status("running", message):
+			raise OzonAITaskCancelled
 
 	def finish(status, message):
 		cleanup_warning = getattr(temporary, "cleanup_warning", "")
@@ -457,12 +461,16 @@ def run_ozon_product_ai(name, task, modified, model, row, shop=None, revision=No
 			raise OzonProductAiError("AI 没有识别到可回填的字段。")
 		_finish_updates(capture, skus, updates, products, translated, shared_model, model_field)
 		progress("正在校验并回填 SKU…")
+		if revision:
+			ensure_task_active(task, for_update=True)
 		doc = _capture(name, "write", for_update=True)
 		check_revision(doc)
 		_save_template_values(doc, updates, products, translated)
 		if not revision:
 			frappe.db.commit()
 		finish("ready", f"已回填 {len(skus)} 个 SKU。")
+	except OzonAITaskCancelled:
+		frappe.db.rollback()
 	except (OzonProductAiError, TeamorouterRequestError, frappe.ValidationError, frappe.TimestampMismatchError) as exc:
 		frappe.db.rollback()
 		finish("failed", str(exc))

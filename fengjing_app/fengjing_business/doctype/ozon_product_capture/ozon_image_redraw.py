@@ -23,7 +23,8 @@ from ..fengjing_product_capture_settings.fengjing_product_capture_settings impor
 )
 from ..ozon_capture_ai_task.ozon_capture_ai_task import (
 	DOCTYPE as TASK_DOCTYPE,
-	REDRAW_RETRY_NOTICE, create_task, enqueue_task, schedule_redraw_retry, start_task, update_task,
+	REDRAW_RETRY_NOTICE, OzonAITaskCancelled, create_task, enqueue_task, ensure_task_active, schedule_redraw_retry,
+	start_task, update_task,
 )
 from .ozon_ai_temp_assets import (
 	OzonTemporaryImage, ShopifyTemporaryImageError, cleanup_temporary_images, shopify_domain, shopify_temporary_stores,
@@ -258,10 +259,15 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, res
 			frappe.connect()
 			frappe.set_user(user)
 			if operation.get("keep_original"):
+				ensure_task_active(task, for_update=True)
 				save_ozon_task_original(name, preset, operation["group"], operation["slot"], operation["source"], result_id=image_task)
 				frappe.db.commit()
 				return {"status": "ready"}
-			return run_ozon_redraw(task=image_task, name=name, preset=preset, managed=True, **{**options, **operation})
+			return run_ozon_redraw(task=image_task, name=name, preset=preset, managed=True, capture_task=task,
+				**{**options, **operation})
+		except OzonAITaskCancelled:
+			frappe.db.rollback()
+			return {"status": "cancelled"}
 		except (frappe.ValidationError, frappe.PermissionError) as error:
 			frappe.db.rollback()
 			return {"status": "failed", "error": str(error)}
@@ -288,6 +294,8 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, res
 		for future in as_completed(futures):
 			result = future.result()
 			operation = futures[future]
+			if result["status"] == "cancelled":
+				continue
 			if result["status"] == "ready":
 				succeeded += 1
 				kept += bool(operation.get("keep_original"))
@@ -297,8 +305,9 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, res
 				failed += 1
 				error = error or result.get("error") or "图片处理失败。"
 			warning = warning or result.get("warning") or ""
-			update_task(task, succeeded=succeeded, failed_count=failed, completed_operations=json.dumps(completed),
-				message=f"已处理 {succeeded + failed}/{total} 张。")
+			if not update_task(task, succeeded=succeeded, failed_count=failed, completed_operations=json.dumps(completed),
+				message=f"已处理 {succeeded + failed}/{total} 张。"):
+				return
 	message = f"重绘 {succeeded - kept} 张，保留原图 {kept} 张。"
 	if failed:
 		message += f"失败 {failed} 张。{error}"
@@ -306,9 +315,9 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, res
 		message += " " + warning
 	if failed:
 		message += " " + REDRAW_RETRY_NOTICE
-	update_task(task, status=("partial" if succeeded else "failed") if failed else "ready", message=message,
+	saved = update_task(task, status=("partial" if succeeded else "failed") if failed else "ready", message=message,
 		succeeded=succeeded, failed_count=failed, completed_operations=json.dumps(completed))
-	if failed:
+	if saved and failed:
 		schedule_redraw_retry(task)
 
 
@@ -392,13 +401,15 @@ def run_ozon_redraw_batch(name, preset, options, jobs):
 
 
 def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height, preset=None, group=None, slot=None,
-	reference_names=None, reference_groups=None, prompt_name=None, managed=False):
+	reference_names=None, reference_groups=None, prompt_name=None, managed=False, capture_task=None):
 	state = None if managed else _read(task, "state")
 	if not managed and not state:
 		return
 	final = {"status": "failed", "error": "重绘失败，请检查模型配置后重试。"}
 	warning = None
 	try:
+		if capture_task:
+			ensure_task_active(capture_task)
 		if state and time.time() - state["at"] > QUEUE_TIMEOUT:
 			raise OzonRedrawError("重绘任务排队超时，请重试。")
 		if state:
@@ -423,6 +434,8 @@ def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height,
 						raise OzonRedrawError("原图格式不支持重绘。")
 					url = temporary.upload(content, mime)
 					images.append({"image_url": url})
+				if capture_task:
+					ensure_task_active(capture_task)
 				response = _teamorouter_json("POST", f"{base_url}/images/edits", key, request_timeout=(10, 300),
 					json={"model": model, "prompt": prompt, "images": images,
 						"size": f"{width}x{height}", "output_format": "webp"})
@@ -436,6 +449,8 @@ def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height,
 		if buffer.tell() > get_max_file_size():
 			raise OzonRedrawError("重绘结果超过文件大小限制。")
 		if preset:
+			if capture_task:
+				ensure_task_active(capture_task, for_update=True)
 			stored = _save_redraw_result(name, task, preset, group, slot, source, buffer.getvalue(),
 				combined=reference_names is not None, reference_groups=reference_groups, prompt_name=prompt_name)
 			frappe.db.commit()

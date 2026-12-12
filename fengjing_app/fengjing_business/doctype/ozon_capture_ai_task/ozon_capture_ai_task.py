@@ -26,6 +26,10 @@ class OzonCaptureAITask(Document):
 	pass
 
 
+class OzonAITaskCancelled(Exception):
+	pass
+
+
 def create_task(capture, task_type, message, *, total=1, preset_name=None, retry_data=None):
 	return frappe.get_doc(
 		doctype=DOCTYPE, capture=capture.name, product_title=(capture.product_title or capture.source_title or "")[:140],
@@ -46,8 +50,17 @@ def task_status(task, capture):
 
 
 def update_task(task, **values):
+	if frappe.db.get_value(DOCTYPE, task, "status", for_update=True) == "cancelled":
+		frappe.db.rollback()
+		return False
 	frappe.db.set_value(DOCTYPE, task, values)
 	frappe.db.commit()
+	return True
+
+
+def ensure_task_active(task, *, for_update=False):
+	if frappe.db.get_value(DOCTYPE, task, "status", for_update=for_update) not in ACTIVE_STATUSES:
+		raise OzonAITaskCancelled
 
 
 def start_task(task, message):
@@ -169,8 +182,8 @@ def _failed_task(task):
 	row = frappe.db.get_value(DOCTYPE, {"name": task, "owner": frappe.session.user},
 		("name", "capture", "task_type", "status", "dismissed", "retry_data", "completed_operations"),
 		as_dict=True, for_update=True)
-	if not row or row.status not in FAILED_STATUSES:
-		frappe.throw("只能处理自己的失败任务。", frappe.PermissionError)
+	if not row or row.status not in (*FAILED_STATUSES, "cancelled"):
+		frappe.throw("只能处理自己已停止的任务。", frappe.PermissionError)
 	return row
 
 
@@ -182,11 +195,29 @@ def dismiss_ozon_ai_task(task: str):
 
 
 @frappe.whitelist(methods=["POST"])
+def cancel_ozon_ai_task(task: str):
+	frappe.has_permission("Ozon Product Capture", "read", throw=True)
+	row = frappe.db.get_value(DOCTYPE, {"name": task, "owner": frappe.session.user},
+		("status", "task_type", "dismissed", "retry_data"), as_dict=True, for_update=True)
+	if not row or row.dismissed:
+		frappe.throw("只能取消自己的任务。", frappe.PermissionError)
+	if row.status == "cancelled":
+		return {"status": row.status}
+	retrying = row.task_type == "redraw" and row.status in FAILED_STATUSES and row.retry_data
+	if row.status not in ACTIVE_STATUSES and not retrying:
+		frappe.throw("任务已结束，请刷新任务栏。")
+	frappe.db.set_value(DOCTYPE, task, {
+		"status": "cancelled", "retry_data": None, "message": "已取消。已保存的结果保留。",
+	})
+	return {"status": "cancelled"}
+
+
+@frappe.whitelist(methods=["POST"])
 def retry_ozon_ai_task(task: str):
 	from ..ozon_product_capture.ozon_product_capture import _capture
 
 	row = _failed_task(task)
-	if row.dismissed or not row.retry_data:
+	if row.status not in FAILED_STATUSES or row.dismissed or not row.retry_data:
 		frappe.throw("这条任务已关闭或没有保存重试参数，请重新提交。")
 	doc = _capture(row.capture, "write", for_update=True)
 	data = json.loads(row.retry_data)
