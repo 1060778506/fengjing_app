@@ -74,16 +74,12 @@ bench --site fjnb execute frappe.model.utils.user_settings.sync_user_settings
 
 			#升级包升级组件,必须使用frappe用户！
 			docker exec -u frappe neizhang-backend-1 bash -c '
-			set -e
-			cd /home/frappe/frappe-bench/apps/fengjing_app
+				set -e
+				cd /home/frappe/frappe-bench/apps/fengjing_app
 
-			yarn upgrade --latest
+				yarn upgrade --latest
 
-			yarn add --exact \
-				@univerjs/presets@alpha \
-				@univerjs/preset-sheets-core@alpha
-
-			yarn build
+				yarn build
 			'
 
 
