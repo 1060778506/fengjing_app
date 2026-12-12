@@ -1,0 +1,10 @@
+{
+ "doctype": "Page",
+ "module": "Fengjing Business",
+ "name": "fengjing_dashboard",
+ "page_name": "fengjing_dashboard",
+ "roles": [{"role":"Desk User"}],
+ "standard": "Yes",
+ "system_page": 0,
+ "title": "丰境经营总览"
+}

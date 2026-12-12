@@ -1,0 +1,19 @@
+{
+ "doctype": "DocType",
+ "name": "Fengjing Dashboard Settings",
+ "module": "Fengjing Business",
+ "engine": "InnoDB",
+ "autoname": "hash",
+ "field_order": ["user", "period", "layout_json"],
+ "fields": [
+  {"fieldname":"user","fieldtype":"Link","options":"User","label":"用户","reqd":1,"unique":1,"read_only":1,"in_list_view":1},
+  {"fieldname":"period","fieldtype":"Select","label":"平台统计时间","options":"今日\n近7天\n近30天\n本月\n上月","default":"近30天","reqd":1},
+  {"fieldname":"layout_json","fieldtype":"Long Text","label":"个人布局","hidden":1,"reqd":1}
+ ],
+ "permissions": [
+  {"role":"Desk User","if_owner":1,"read":1,"write":1,"create":1,"delete":1}
+ ],
+ "title_field":"user",
+ "sort_field":"modified",
+ "sort_order":"DESC"
+}
