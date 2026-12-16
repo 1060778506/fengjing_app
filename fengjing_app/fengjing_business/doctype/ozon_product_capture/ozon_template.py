@@ -115,8 +115,16 @@ def combine_ozon_rich_content(value, image_urls, sku_index, field_label):
 			if not isinstance(document, dict) or float(document.get("version", 0)) not in (0.2, 0.3):
 				raise ValueError
 			content = document["content"]
-			if not isinstance(content, list) or any(not isinstance(widget, dict) or not widget.get("widgetName") for widget in content):
+			if not isinstance(content, list):
 				raise ValueError
+			for widget in content:
+				if not isinstance(widget, dict):
+					raise ValueError
+				# Some AI responses use "widget" in place of "widgetName".
+				if "widgetName" not in widget and "widget" in widget:
+					widget["widgetName"] = widget.pop("widget")
+				if not isinstance(widget.get("widgetName"), str) or not widget["widgetName"].strip():
+					raise ValueError
 		except (KeyError, TypeError, ValueError):
 			frappe.throw(f"第 {sku_index} 个 SKU 的「{field_label}」需要填写有效的 Ozon 富内容 JSON。")
 	else:

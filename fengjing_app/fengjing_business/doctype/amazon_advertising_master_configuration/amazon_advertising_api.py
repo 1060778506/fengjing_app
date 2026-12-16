@@ -29,18 +29,19 @@ ADS_ENDPOINTS = {
 	"Europe": "https://advertising-api-eu.amazon.com",
 	"Far East": "https://advertising-api-fe.amazon.com",
 }
-RETRY_DELAYS = (2, 5, 15, 30, 60)
+RETRY_DELAYS = (2, 5)  # Longer retries are handled by the resumable site job.
 
 
 class AmazonAdvertisingAPIError(RuntimeError):
-	def __init__(self, message, *, status_code=None, response_text=""):
+	def __init__(self, message, *, status_code=None, response_text="", retry_after=0):
 		super().__init__(message)
 		self.status_code = status_code
 		self.response_text = response_text
+		self.retry_after = retry_after
 
 
 def _advertising_credentials(store):
-	"""优先读取广告专用凭证，三项未全部填写时完整回退到店铺凭证。"""
+	"""优先读取广告专用凭证，仅全部留空时回退到店铺凭证。"""
 	master = getattr(store, "_advertising_master", None)
 	if master:
 		client_id = str(master.advertising_client_id or "").strip()
@@ -48,7 +49,7 @@ def _advertising_credentials(store):
 		refresh_token = _get_password(master, "advertising_refresh_token", raise_exception=False)
 		provided = [bool(client_id), bool(client_secret), bool(refresh_token)]
 		if any(provided) and not all(provided):
-			raise ValueError("广告专用Client ID、Client Secret和Refresh Token必须同时填写。")
+			raise ValueError("广告授权尚未完成，请在广告总配置中点击「授权亚马逊广告」。")
 		if all(provided):
 			return client_id, client_secret, refresh_token, f"master:{master.name}"
 	return (
@@ -81,9 +82,8 @@ def get_advertising_access_token(store, force_refresh=False):
 	)
 	if response.status_code != 200:
 		raise AmazonAdvertisingAPIError(
-			f"Amazon Ads授权失败（HTTP {response.status_code}）：{response.text[:500]}",
+			f"Amazon Ads 授权失败（HTTP {response.status_code}），请检查广告凭证或重新授权。",
 			status_code=response.status_code,
-			response_text=response.text[:500],
 		)
 	payload = response.json() or {}
 	token = payload.get("access_token")
@@ -112,7 +112,7 @@ def advertising_request(
 	json_body=None,
 	params=None,
 	headers=None,
-	timeout=90,
+	timeout=(6, 35),
 	expected_statuses=(200,),
 ):
 	"""调用Amazon Ads API，并统一处理令牌刷新、限流及错误信息。"""
@@ -136,13 +136,18 @@ def advertising_request(
 			request_headers["Amazon-Ads-AccountId"] = str(advertiser_id)
 		request_headers.update(headers or {})
 		try:
-			response = requests.request(
+			# One worker slice can poll several reports from the same API host.
+			session = getattr(store, "_ads_session", None)
+			if session is None:
+				session = store._ads_session = requests.Session()
+			response = session.request(
 				method,
 				url,
 				headers=request_headers,
 				params=params,
 				json=json_body,
 				timeout=timeout,
+				allow_redirects=False,
 			)
 		except requests.RequestException:
 			if attempt == len(RETRY_DELAYS) - 1:
@@ -159,12 +164,17 @@ def advertising_request(
 				status_code=401,
 				response_text=(response.text or "")[:2000],
 			)
+		if response.status_code == 429:
+			raise AmazonAdvertisingAPIError(
+				"亚马逊广告接口限流，请稍后重试。", status_code=429,
+				retry_after=cint(response.headers.get("Retry-After")),
+			)
 		if response.status_code in RETRYABLE_STATUS_CODES and attempt < len(RETRY_DELAYS) - 1:
 			try:
 				wait = max(float(response.headers.get("Retry-After") or 0), delay)
 			except (TypeError, ValueError):
 				wait = delay
-			time.sleep(min(wait, 120))
+			time.sleep(min(wait, 6))
 			continue
 		if response.status_code not in set(expected_statuses):
 			text = (response.text or "")[:2000]
@@ -211,12 +221,12 @@ def _response_items(payload, plural_name):
 	return []
 
 
-def iter_unified_entities(store, site, resource, *, ad_product=None, extra_body=None):
+def iter_unified_entities(store, site, resource, *, ad_product=None, extra_body=None, cursor=None):
 	"""分页读取统一Campaign Management API中的结构对象。"""
-	next_token = None
+	next_token = cursor
 	seen_tokens = set()
 	while True:
-		body = {"maxResults": 1000}
+		body = {"maxResults": 100 if ad_product == "SPONSORED_BRANDS" else 500}
 		if ad_product:
 			body["adProductFilter"] = {"include": [ad_product]}
 		if resource in {"campaigns", "adGroups", "ads", "targets"}:
@@ -235,12 +245,12 @@ def iter_unified_entities(store, site, resource, *, ad_product=None, extra_body=
 			headers={"Content-Type": "application/json"},
 		)
 		items = _response_items(payload, resource)
-		yield items
 		next_token = None
 		if isinstance(payload, dict):
 			next_token = payload.get("nextToken")
 			if not next_token and isinstance(payload.get(resource), dict):
 				next_token = payload[resource].get("nextToken")
+		yield items, next_token
 		if not next_token:
 			break
 		if next_token in seen_tokens:
@@ -279,31 +289,22 @@ def create_v3_report(store, site, definition, start_date, end_date):
 	return str(report_id)
 
 
-def wait_for_v3_report(store, site, report_id, *, timeout_seconds=1200, poll_seconds=8):
-	deadline = time.monotonic() + timeout_seconds
-	while time.monotonic() < deadline:
-		payload = advertising_json(
-			store,
-			site.master_api_region,
-			"GET",
-			f"/reporting/reports/{report_id}",
-			profile_id=site.profile_id,
-		)
-		status = str(payload.get("status") or "").upper()
-		if status in {"COMPLETED", "SUCCESS"}:
-			url = payload.get("url") or payload.get("downloadUrl")
-			if not url:
-				raise AmazonAdvertisingAPIError(f"广告报告{report_id}完成但没有下载地址。")
-			return payload
-		if status in {"FAILURE", "FAILED", "CANCELLED"}:
-			reason = payload.get("failureReason") or payload.get("statusDetails") or status
-			raise AmazonAdvertisingAPIError(f"广告报告{report_id}生成失败：{reason}")
-		time.sleep(max(poll_seconds, 2))
-	raise AmazonAdvertisingAPIError(f"广告报告{report_id}等待超过{timeout_seconds}秒。")
+def check_v3_report(store, site, report_id):
+	"""Check once. A pending report must not occupy a worker while Amazon generates it."""
+	payload = advertising_json(
+		store, site.master_api_region, "GET", f"/reporting/reports/{report_id}",
+		profile_id=site.profile_id,
+	)
+	status = str(payload.get("status") or "").upper()
+	if status in {"COMPLETED", "SUCCESS"} and payload.get("url"):
+		return download_report_rows(payload["url"])
+	if status in {"PENDING", "PROCESSING", "IN_PROGRESS", "QUEUED"}:
+		return None
+	raise AmazonAdvertisingAPIError(f"广告报表生成失败（{status}）：{str(payload.get('failureReason') or '')[:160]}")
 
 
 def download_report_rows(url):
-	response = requests.get(url, timeout=180)
+	response = requests.get(url, timeout=(10, 90))
 	response.raise_for_status()
 	content = response.content
 	if content[:2] == b"\x1f\x8b":
@@ -321,13 +322,9 @@ def download_report_rows(url):
 					return [row for row in payload[key] if isinstance(row, dict)]
 			return [payload]
 	except json.JSONDecodeError:
+		if "date" not in text.splitlines()[0].lower():
+			raise AmazonAdvertisingAPIError("广告报表文件格式不符。") from None
 		return list(csv.DictReader(io.StringIO(text)))
-
-
-def fetch_v3_report(store, site, definition, start_date, end_date):
-	report_id = create_v3_report(store, site, definition, start_date, end_date)
-	status = wait_for_v3_report(store, site, report_id)
-	return report_id, download_report_rows(status.get("url") or status.get("downloadUrl"))
 
 
 def _date_text(value):

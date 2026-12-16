@@ -232,22 +232,34 @@ class ProductCaptureWorkspace {
 		});
 		this.root.on("click", "[data-update-sku-image]", event => this.chooseSkuImage(event.currentTarget));
 		this.root.on("click", "[data-pick-main-from-product]", event => this.chooseProductImages(event.currentTarget, "main"));
-		this.root.on("dragenter dragover", "[data-drop-images]", (event) => {
+		const mediaDropTargets = "[data-drop-images], [data-shopify-video-card]";
+		this.root.on("dragenter dragover", mediaDropTargets, (event) => {
 			const transfer = event.originalEvent.dataTransfer;
 			if (!Array.from(transfer.types).includes("Files")) return;
 			event.preventDefault();
+			if (event.currentTarget.hasAttribute("data-shopify-video-card")) event.stopPropagation();
 			const blocked = !BATCH_IMAGE_GROUPS.has(event.currentTarget.dataset.dropImages) &&
 				(this.working || this.readonlyCapture(this.editorFor(event.currentTarget)));
 			transfer.dropEffect = blocked ? "none" : "copy";
 			if (!blocked) event.currentTarget.classList.add("is-dragging");
 		});
-		this.root.on("dragleave drop", "[data-drop-images]", (event) => {
+		this.root.on("dragleave drop", mediaDropTargets, (event) => {
 			const target = event.currentTarget;
 			if (event.type === "dragleave" && target.contains(event.relatedTarget)) return;
 			target.classList.remove("is-dragging");
 			if (event.type === "drop") {
 				if (!event.originalEvent.dataTransfer.types.includes("Files")) return;
 				event.preventDefault();
+				if (target.hasAttribute("data-shopify-video-card")) {
+					event.stopPropagation();
+					const editor = this.editorFor(target);
+					if (this.working || this.readonlyCapture(editor)) return;
+					const files = event.originalEvent.dataTransfer.files;
+					if (files.length !== 1 || !/\.(mp4|mov|webm)$/i.test(files[0].name)) {
+						return frappe.show_alert({ message: "请一次拖入一个 MP4、MOV 或 WebM 视频。", indicator: "orange" });
+					}
+					return void this.updateShopifyVideo(editor, files[0]);
+				}
 				const { dropImages, replaceImage } = target.dataset;
 				this.addImageFiles(dropImages, Array.from(event.originalEvent.dataTransfer.files), this.editorFor(target),
 					replaceImage == null ? null : Number(replaceImage));
@@ -2899,6 +2911,7 @@ class ProductCaptureWorkspace {
 				${shopifyUrl ? videoPreview(shopifyUrl, "独立站视频") : `
 					<button type="button" class="pcap-shopify-video-upload" data-pick-shopify-video>
 						<span aria-hidden="true">＋</span>上传独立站视频
+						<small>或拖拽视频到这里</small>
 					</button>`}
 				<input type="file" data-shopify-video-file accept=".mp4,.mov,.webm" hidden>
 				${shopifyUrl ? `<figcaption>独立站视频</figcaption><div class="pcap-image-actions">
@@ -2906,7 +2919,7 @@ class ProductCaptureWorkspace {
 					<button type="button" class="btn btn-default btn-xs" data-remove-shopify-video>移除</button>
 				</div>` : ""}
 				<small class="pcap-shopify-video-hint pcap-shopify-video-tooltip" role="tooltip">
-					1080 × 1080（1:1）<br>1920 × 1080（16:9）<br>1080 × 1920（9:16）<br>单个最大 1 GB
+					${shopifyUrl ? "拖拽视频到此卡片即可替换<br>" : ""}1080 × 1080（1:1）<br>1920 × 1080（16:9）<br>1080 × 1920（9:16）<br>单个最大 1 GB
 				</small>
 				<small class="pcap-shopify-video-hint" data-shopify-video-status role="status"></small>
 			</figure>` : "";

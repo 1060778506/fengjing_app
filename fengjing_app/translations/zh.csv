@@ -13088,7 +13088,7 @@ Amazon Advertising Site Configuration,亚马逊广告站点配置
 Amazon Advertising Structure,亚马逊广告活动、广告组、广告及投放结构
 Amazon Advertising Campaign Daily,亚马逊广告活动日报
 Amazon Advertising Product Daily,亚马逊广告商品SKU/ASIN日报
-Amazon Advertising Targeting Daily,亚马逊关键词、搜索词和商品定向日报
+Amazon Advertising Targeting Daily,亚马逊关键词和商品定向日报
 Amazon Advertising Placement Daily,亚马逊广告位置日报
 Amazon Advertising Purchased Product Daily,亚马逊实际购买商品日报
 " Enable this if you want the bot to be able to process files like Excel sheets or data from Insights.
@@ -15000,3 +15000,7 @@ TikTok Shop Performance Record,TikTok店铺表现记录,
 Fengjing Product Capture,商品采集记录,
 Ozon Product Capture,Ozon 商品采集记录,
 Fengjing Product Capture Settings,商品采集工作台设置,
+Amazon Advertising Search Term Daily,亚马逊广告搜索词日报
+Amazon Advertising Invoice,亚马逊广告发票
+Amazon Advertising Billing Detail,亚马逊广告账单明细
+Amazon Advertising Hourly,亚马逊广告小时数据

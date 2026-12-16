@@ -407,3 +407,6 @@ body.pc-fullscreen-open { overflow: hidden; }
 [data-theme="dark"] .pc-form-slot .form-control, [data-theme="dark"] .pc-form-slot .input-with-feedback, [data-theme="dark"] .pc-form-slot select { color: #e3e9f1; border-color: #354151; background: #121922; }
 [data-theme="dark"] .pc-button-secondary, [data-theme="dark"] .pc-task-ghost { color: #bdc7d4; border-color: #394555; background: #222b37; }
 [data-theme="dark"] .pc-empty-state { background: radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--pc-accent) 10%, transparent), transparent 260px), #1a222d; }
+
+.pc-amazon .pc-ad-periods { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.pc-amazon .pc-notice:has(.pc-ad-periods) :is(span, b) { font-size: 12px; }

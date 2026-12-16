@@ -15,7 +15,7 @@ from ..fengjing_product_capture_settings.fengjing_product_capture_settings impor
 )
 from .ozon_ai_temp_assets import OzonProductAiError, temporary_image_session, temporary_site_config, upload_temporary_images
 from .ozon_product_capture import DOCTYPE, _capture, _check_modified, _save_template_values, _text, get_ozon_capture
-from .ozon_template import ozon_pack_or_warranty_field
+from .ozon_template import combine_ozon_rich_content, ozon_pack_or_warranty_field
 from ..ozon_capture_ai_task.ozon_capture_ai_task import (
 	OzonAITaskCancelled, active_task, create_task, enqueue_task, ensure_task_active, start_task, task_status, update_task,
 )
@@ -191,7 +191,7 @@ def _numeric(value, *, integer=False, positive=False):
 	return format(number.normalize(), "f")
 
 
-def _field_value(key, field, value):
+def _field_value(key, field, value, sku_index=1):
 	if field["options"]:
 		choices = value if field["multiple"] and isinstance(value, list) else [value]
 		if (not field["multiple"] and len(choices) != 1) or any(
@@ -203,10 +203,10 @@ def _field_value(key, field, value):
 		return _numeric(value, integer=field["kind"] == "integer" or key in {"width", "height", "depth", "weight"},
 			positive=key in {"width", "height", "depth", "weight"})
 	if key == "attr_11254" or RICH_LABEL.search(field["label"]):
-		rich = json.loads(value) if isinstance(value, str) else value
-		if not isinstance(rich, dict) or not isinstance(rich.get("content"), list) or not rich["content"] or not rich.get("version"):
-			raise OzonProductAiError("AI 返回的 Ozon 富内容格式不正确。")
-		value = json.dumps(rich, ensure_ascii=False, separators=(",", ":"))
+		raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+		value = combine_ozon_rich_content(raw, [], sku_index, field["label"])
+		if not value:
+			raise OzonProductAiError("AI 返回的 Ozon 富内容为空。")
 	if not isinstance(value, str) or len(value) > 32767:
 		raise OzonProductAiError(f"AI 返回的「{field['label']}」内容不是有效文本。")
 	if TAG_LABEL.search(field["label"]):
@@ -229,7 +229,7 @@ def _validate_result(answer, skus, fields):
 	if not isinstance(rows, list) or len(rows) != len(expected):
 		raise OzonProductAiError("AI 返回的 SKU 数量与本次提交不一致。")
 	updates, measurements, translations = {}, {}, {}
-	for row in rows:
+	for sku_index, row in enumerate(rows, 1):
 		group = row.get("sku") if isinstance(row, dict) else None
 		if not isinstance(group, str) or group not in expected or group in updates:
 			raise OzonProductAiError("AI 返回了重复或无效的 SKU 编号。")
@@ -240,7 +240,7 @@ def _validate_result(answer, skus, fields):
 			or not isinstance(dimensions, dict) or dimensions.keys() - MEASUREMENTS.keys()
 			or not isinstance(chinese, dict) or chinese.keys() - values.keys()):
 			raise OzonProductAiError("AI 返回了本次模板未允许填写的字段。")
-		updates[group] = {key: _field_value(key, fields[key], value) for key, value in values.items()
+		updates[group] = {key: _field_value(key, fields[key], value, sku_index) for key, value in values.items()
 			if value not in (None, "", [], {})}
 		measurements[group] = {key: _numeric(value, positive=True) for key, value in dimensions.items()
 			if value not in (None, "")}
@@ -372,7 +372,8 @@ def _request_content(capture, fields, skus, main, links, model_field, shared_mod
 		"不要把长宽高拼成一个字符串写入合并尺寸字段。"
 		"values 中的包装宽、高、长和毛重只返回明确的包装标注。包装字段留空时，程序会用"
 		" product_measurements 的商品尺寸和重量预填，供用户核对。"
-		"富内容用 Ozon raTextBlock JSON 对象，包含 version、content，标题和正文的 content 为字符串数组。"
+		"富内容用 Ozon JSON 对象，包含 version、content，文本区块使用 \"widgetName\":\"raTextBlock\"，"
+		"标题和正文的 content 为字符串数组。"
 		"translations 用 values 中相同的字段键保存俄语自然语言值的完整中文对照，值为中文纯文本。"
 		"富内容的中文标题和段落可以用换行分隔。数值、选项 ID 和没有填写的字段省略对应翻译。"
 	)

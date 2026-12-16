@@ -1,0 +1,327 @@
+{
+ "actions": [],
+ "allow_bulk_edit": 1,
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-14 22:19:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "identity_section",
+  "unique_key",
+  "master_configuration",
+  "site_configuration",
+  "amazon_store",
+  "identity_column",
+  "company",
+  "cost_center",
+  "country",
+  "marketplace_id",
+  "profile_id",
+  "invoice_section",
+  "invoice_id",
+  "invoice_number",
+  "invoice_date",
+  "currency_code",
+  "from_date",
+  "to_date",
+  "due_date",
+  "invoice_status",
+  "payment_method",
+  "amount_due",
+  "remaining_due",
+  "tax_amount",
+  "exchange_rate",
+  "target_currency",
+  "target_amount",
+  "detail_count",
+  "sync_section",
+  "sync_batch_id",
+  "sync_type",
+  "fetched_at",
+  "source_updated_at",
+  "sync_column",
+  "raw_json_hash",
+  "raw_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "identity_section",
+   "fieldtype": "Section Break",
+   "label": "记录身份与归属"
+  },
+  {
+   "fieldname": "unique_key",
+   "fieldtype": "Data",
+   "label": "广告发票唯一键",
+   "hidden": 1,
+   "read_only": 1,
+   "unique": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "master_configuration",
+   "fieldtype": "Link",
+   "label": "广告总配置",
+   "options": "Amazon Advertising Master Configuration",
+   "read_only": 1,
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "site_configuration",
+   "fieldtype": "Link",
+   "label": "广告站点配置",
+   "options": "Amazon Advertising Site Configuration",
+   "read_only": 1,
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "amazon_store",
+   "fieldtype": "Link",
+   "label": "亚马逊店铺",
+   "options": "Amazon Store Configuration",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "identity_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "公司",
+   "options": "Company",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cost_center",
+   "fieldtype": "Link",
+   "label": "成本中心",
+   "options": "Cost Center",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "country",
+   "fieldtype": "Link",
+   "label": "国家",
+   "options": "Country",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "marketplace_id",
+   "fieldtype": "Data",
+   "label": "Marketplace ID",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "profile_id",
+   "fieldtype": "Data",
+   "label": "广告Profile ID",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "invoice_section",
+   "fieldtype": "Section Break",
+   "label": "发票归属"
+  },
+  {
+   "fieldname": "invoice_id",
+   "fieldtype": "Data",
+   "label": "发票 ID",
+   "reqd": 1,
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_number",
+   "fieldtype": "Data",
+   "label": "发票号码",
+   "in_list_view": 1,
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_date",
+   "fieldtype": "Date",
+   "label": "开票日期",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency_code",
+   "fieldtype": "Link",
+   "label": "币种",
+   "options": "Currency",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "from_date",
+   "fieldtype": "Date",
+   "label": "账期开始",
+   "read_only": 1
+  },
+  {
+   "fieldname": "to_date",
+   "fieldtype": "Date",
+   "label": "账期结束",
+   "read_only": 1
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "到期日",
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_status",
+   "fieldtype": "Data",
+   "label": "发票状态",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "payment_method",
+   "fieldtype": "Data",
+   "label": "付款方式",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amount_due",
+   "fieldtype": "Currency",
+   "label": "发票金额",
+   "options": "currency_code",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "remaining_due",
+   "fieldtype": "Currency",
+   "label": "未付金额",
+   "options": "currency_code",
+   "read_only": 1
+  },
+  {
+   "fieldname": "tax_amount",
+   "fieldtype": "Currency",
+   "label": "税额",
+   "options": "currency_code",
+   "read_only": 1
+  },
+  {
+   "fieldname": "exchange_rate",
+   "fieldtype": "Float",
+   "label": "换汇汇率",
+   "precision": "9",
+   "read_only": 1
+  },
+  {
+   "fieldname": "target_currency",
+   "fieldtype": "Data",
+   "label": "换汇币种",
+   "read_only": 1
+  },
+  {
+   "fieldname": "target_amount",
+   "fieldtype": "Currency",
+   "label": "换汇后金额",
+   "options": "target_currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "detail_count",
+   "fieldtype": "Int",
+   "label": "账单行数",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sync_section",
+   "fieldtype": "Section Break",
+   "label": "同步与原始数据"
+  },
+  {
+   "fieldname": "sync_batch_id",
+   "fieldtype": "Data",
+   "label": "同步批次编号",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "sync_type",
+   "fieldtype": "Select",
+   "label": "同步类型",
+   "options": "\n历史同步\n日常同步\n近期核对\n手动同步",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "fetched_at",
+   "fieldtype": "Datetime",
+   "label": "抓取时间",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_updated_at",
+   "fieldtype": "Datetime",
+   "label": "亚马逊更新时间",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sync_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "raw_json_hash",
+   "fieldtype": "Data",
+   "label": "原始JSON哈希",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "raw_json",
+   "fieldtype": "Code",
+   "label": "原始JSON",
+   "options": "JSON",
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-14 22:19:00.000000",
+ "modified_by": "Administrator",
+ "module": "Fengjing Business",
+ "name": "Amazon Advertising Invoice",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "invoice_date",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "title_field": "invoice_number"
+}

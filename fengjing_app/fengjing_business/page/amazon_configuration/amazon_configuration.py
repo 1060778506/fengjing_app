@@ -103,9 +103,25 @@ SECTIONS = {
 			{"key": "recheck_180", "label": "核对180天", "style": "ghost", "confirm": True},
 		],
 	},
+	"advertising_master": {
+		"title": "广告总配置",
+		"description": "同一卖家在同一 API 区域内共用授权、同步周期和报告范围。",
+		"doctype": "Amazon Advertising Master Configuration",
+		"primary_field": "credential_store",
+		"enabled_field": "enabled",
+		"status_field": "sync_status",
+		"last_field": "last_success_at",
+		"next_field": "next_sync_at",
+		"error_field": "last_error",
+		"actions": [
+			{"key": "copy_callback", "label": "复制回调地址", "style": "ghost"},
+			{"key": "authorize", "label": "授权亚马逊广告", "style": "primary"},
+			{"key": "discover", "label": "发现广告站点", "style": "soft"},
+		],
+	},
 	"advertising": {
-		"title": "广告配置",
-		"description": "管理广告Profile、广告结构，以及活动、商品、定向、位置和购买商品日报。",
+		"title": "广告站点配置",
+		"description": "统一日报覆盖活动、商品、定向、搜索词、广告位置和购买商品。最多回溯 24 个月，每段最多 120 天。",
 		"doctype": "Amazon Advertising Site Configuration",
 		"primary_field": "amazon_store",
 		"enabled_field": "enabled",
@@ -318,6 +334,8 @@ ACTION_METHODS = {
 	("orders", "history"): "fengjing_app.fengjing_business.doctype.amazon_order_configuration.amazon_order_configuration.start_history_sync",
 	("finances", "latest"): "fengjing_app.fengjing_business.doctype.amazon_financial_configuration.amazon_financial_configuration.start_incremental_sync",
 	("finances", "history"): "fengjing_app.fengjing_business.doctype.amazon_financial_configuration.amazon_financial_configuration.start_history_sync",
+	("advertising_master", "authorize"): "fengjing_app.api.amazon_ads.start_authorization",
+	("advertising_master", "discover"): "fengjing_app.fengjing_business.doctype.amazon_advertising_master_configuration.amazon_advertising_master_configuration.discover_advertising_profiles",
 	("advertising", "test"): "fengjing_app.fengjing_business.doctype.amazon_advertising_site_configuration.amazon_advertising_site_configuration.test_advertising_access",
 	("advertising", "structure"): "fengjing_app.fengjing_business.doctype.amazon_advertising_site_configuration.amazon_advertising_site_configuration.start_structure_sync",
 	("advertising", "latest"): "fengjing_app.fengjing_business.doctype.amazon_advertising_site_configuration.amazon_advertising_site_configuration.start_latest_sync",
@@ -986,7 +1004,7 @@ def get_dashboard():
 	return {
 		"platform": "amazon",
 		"title": "亚马逊配置中心",
-		"subtitle": "集中管理店铺、排名、订单、财务与库存自动化",
+		"subtitle": "集中管理店铺、排名、订单、财务、广告与库存自动化",
 		"generated_at": str(frappe.utils.now_datetime()),
 		"sections": [
 			_section_payload(section_key, section)

@@ -28,6 +28,7 @@ FIELDS = """
 	name enabled master_configuration sync_started last_error history_status history_last_error
 	current_execution_type current_job task_id task_mode started_at current_task_started_at task_started_at
 	task_requested_at last_success_at current_task_completed_at completed_at permission_status
+	integrity_status integrity_checked_at integrity_next_at integrity_result integrity_expired hourly_error hourly_last_at hourly_result
 	summary_status detail_status pending_performance_dates active_start_hour active_end_hour last_fetch_result last_record_result
 """.split()
 PRIORITY = ("failed", "warning", "unknown", "running", "idle", "ok", "off")
@@ -78,7 +79,10 @@ def _job_id(platform, key, row):
 	if prefix:
 		return f"amazon-{prefix}-{name}-{mode}"
 	if key == "advertising":
-		return "amazon-ads-" + hashlib.sha1(f"{name}:{mode}:".encode()).hexdigest()[:16]
+		plan = json.loads(row.get("sync_plan") or "{}")
+		if plan.get("id"):
+			return f"amazon-ads-{plan['id']}-{plan.get('step', 0)}"
+		return None
 	if key in {"balances", "fba_inbound", "awd_inbound"} and row.get("master_configuration"):
 		digest = hashlib.sha256(row.master_configuration.encode()).hexdigest()[:16]
 		group = "balance" if key == "balances" else key.replace("_", "-")
@@ -156,6 +160,8 @@ def _rows(platform, key, section, now):
 	meta = frappe.get_meta(dt)
 	fields = list(dict.fromkeys(f for f in FIELDS + [section["primary_field"], section["status_field"],
 		section["last_field"], section["next_field"]] if f and (f == "name" or meta.has_field(f))))
+	if key == "advertising":
+		fields.append("sync_plan")
 	records = frappe.get_list(dt, fields=fields, order_by="name asc", limit_page_length=0)
 	if not records:
 		return [{"label": label, "level": "idle", "status": "无可见配置"}]
@@ -186,6 +192,16 @@ def _rows(platform, key, section, now):
 				note = f"{_stamp(at)} · {note}"
 		result.append({"label": label, "store": row.get(section["primary_field"]) or row.name, "level": level,
 			"status": state, "last": _stamp(last), "next": _stamp(due), "note": note})
+		if key == "advertising" and level != "off":
+			check = row.integrity_status or "待检查"
+			severity = {"历史任务异常": "failed", "待人工核对": "warning", "待补抓": "warning",
+				"补抓中": "running", "待检查": "idle"}.get(check, "ok")
+			result.append(dict(label="广告历史完整性", store=row.get(section["primary_field"]) or row.name,
+				level=severity, status=check, last=_stamp(row.integrity_checked_at) if severity == "ok" else "",
+				next=_stamp(row.integrity_next_at), note=" · ".join(filter(None, [row.integrity_result, row.integrity_expired]))))
+			if row.hourly_error:
+				result.append(dict(label="广告小时报表", store=row.get(section["primary_field"]) or row.name,
+					level="warning", status="小时同步异常", last=_stamp(row.hourly_last_at), note=_reason(row.hourly_error)))
 	return result
 
 

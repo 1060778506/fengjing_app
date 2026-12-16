@@ -4,12 +4,14 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import chain
 from math import ceil
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import frappe
 import requests
+from frappe.utils import now_datetime
 from frappe.utils.file_manager import get_max_file_size
 from PIL import Image, ImageOps
 
@@ -210,10 +212,14 @@ def queue_ozon_redraw(name, preset, jobs, model=None, shop=None, prompt=None, wi
 		prompt_name = str(job.get("prompt_name") or "").strip()[:160]
 		for _ in range(count):
 			operations.append({**sources, "prompt": instructions, "prompt_name": prompt_name, "result_id": uuid4().hex})
-	return {"task": _queue_redraw_operations(doc, preset, options, operations)}
+	task = _queue_redraw_operations(doc, preset, options, operations)
+	return {"task": task, "result_ids": [operation["result_id"] for operation in operations]}
 
 
 def _queue_redraw_operations(doc, preset, options, operations):
+	batch = f"{now_datetime()}|{uuid4().hex}"
+	for position, operation in enumerate(operations):
+		operation.setdefault("result_order", [batch, position])
 	retry_data = {"preset": preset["id"], "options": {key: value for key, value in options.items() if key != "row"},
 		"operations": operations}
 	task = create_task(doc, "redraw", "AI 绘图已加入队列。", total=len(operations), preset_name=preset["preset_name"],
@@ -260,7 +266,8 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, res
 			frappe.set_user(user)
 			if operation.get("keep_original"):
 				ensure_task_active(task, for_update=True)
-				save_ozon_task_original(name, preset, operation["group"], operation["slot"], operation["source"], result_id=image_task)
+				save_ozon_task_original(name, preset, operation["group"], operation["slot"], operation["source"],
+					result_id=image_task, result_order=operation.get("result_order"))
 				frappe.db.commit()
 				return {"status": "ready"}
 			return run_ozon_redraw(task=image_task, name=name, preset=preset, managed=True, capture_task=task,
@@ -290,10 +297,12 @@ def run_ozon_capture_redraw_task(task, name, preset, options, operations, *, res
 	kept = sum(bool(op.get("keep_original")) for op in operations if op.get("result_id") in previous)
 	error = warning = ""
 	with ThreadPoolExecutor(max_workers=REDRAW_PARALLEL) as pool:
-		futures = {pool.submit(process, operation): operation for operation in pending}
-		for future in as_completed(futures):
-			result = future.result()
-			operation = futures[future]
+		futures = {pool.submit(process, operation): operation for operation in pending if not operation.get("keep_original")}
+		generated = ((futures[future], future.result()) for future in as_completed(futures))
+		# Keep originals after the AI requests finish, so they cannot jump ahead while the batch is processing.
+		originals = ((operation, pool.submit(process, operation).result())
+			for operation in pending if operation.get("keep_original"))
+		for operation, result in chain(generated, originals):
 			if result["status"] == "cancelled":
 				continue
 			if result["status"] == "ready":
@@ -401,7 +410,7 @@ def run_ozon_redraw_batch(name, preset, options, jobs):
 
 
 def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height, preset=None, group=None, slot=None,
-	reference_names=None, reference_groups=None, prompt_name=None, managed=False, capture_task=None):
+	reference_names=None, reference_groups=None, prompt_name=None, managed=False, capture_task=None, result_order=None):
 	state = None if managed else _read(task, "state")
 	if not managed and not state:
 		return
@@ -452,7 +461,8 @@ def run_ozon_redraw(task, name, source, shop, model, row, prompt, width, height,
 			if capture_task:
 				ensure_task_active(capture_task, for_update=True)
 			stored = _save_redraw_result(name, task, preset, group, slot, source, buffer.getvalue(),
-				combined=reference_names is not None, reference_groups=reference_groups, prompt_name=prompt_name)
+				combined=reference_names is not None, reference_groups=reference_groups, prompt_name=prompt_name,
+				result_order=result_order)
 			frappe.db.commit()
 			final = {"status": "ready", **stored}
 		else:

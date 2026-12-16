@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import cint, get_datetime, get_url, nowdate
+from frappe.utils import cint, get_datetime, get_url, now_datetime, nowdate
 from frappe.utils.file_manager import check_max_file_size, get_content_hash, get_max_file_size
 from PIL import Image, UnidentifiedImageError
 
@@ -412,14 +412,28 @@ def list_ozon_captures(search="", page=1):
 		order_by="creation desc, name desc", limit_start=(page - 1) * 30, limit_page_length=31)
 	visible = rows[:30]
 	thumbnail_ids = {}
+	legacy_templates = {}
 	for row in visible:
 		edits = frappe.parse_json(row.pop("workbench_edits") or "{}")
 		groups = _visible_image_slots(frappe.parse_json(row.pop("image_groups") or "{}"), edits)
-		row.has_template = bool((edits.get("template") or {}).get("file"))
+		template = edits.get("template") or {}
+		row.has_template = bool(template.get("file"))
+		row.template_uploaded_at = template.get("uploaded_at")
+		if row.has_template and not row.template_uploaded_at:
+			legacy_templates[row.name] = template["file"]
 		sku_images = next((images for group, images in groups.items() if group.startswith("sku_") and images), [])
 		images = groups.get("main") or sku_images or groups.get("detail") or groups.get("review") or []
 		if images:
 			thumbnail_ids[row.name] = images[0][1]
+	# Older captures only stored the attachment ID. Resolve the page in one query.
+	legacy_times = {}
+	if legacy_templates:
+		for file in frappe.get_all("File", filters={
+			"attached_to_doctype": DOCTYPE, "attached_to_name": ["in", list(legacy_templates)],
+			"name": ["in", list(legacy_templates.values())], "is_private": 1,
+		}, fields=["name", "creation", "attached_to_name"]):
+			if legacy_templates.get(file.attached_to_name) == file.name:
+				legacy_times[file.attached_to_name] = str(file.creation)[:19]
 	thumbnails = {}
 	if thumbnail_ids:
 		for file in _image_files({"name": ["in", list(thumbnail_ids.values())],
@@ -428,6 +442,8 @@ def list_ozon_captures(search="", page=1):
 				thumbnails[file.attached_to_name] = file.file_url
 	for row in visible:
 		row.thumbnail = thumbnails.get(row.name)
+		if row.name in legacy_times:
+			row.template_uploaded_at = legacy_times[row.name]
 	return {"rows": visible, "more": len(rows) > 30, "page": page}
 
 
@@ -733,9 +749,11 @@ def _visible_redraw_result(row, edits):
 
 
 def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, original=False, combined=False,
-	reference_groups=None, prompt_name=None):
+	reference_groups=None, prompt_name=None, result_order=None):
 	results = edits.setdefault("redraw_results", {})
 	row = results[result_id] = {"name": file.name, "preset": preset["id"], "preset_name": preset["preset_name"]}
+	if result_order:
+		row["result_order"] = result_order
 	if prompt_name:
 		row["prompt_name"] = prompt_name
 	if combined:
@@ -753,7 +771,7 @@ def _add_redraw_result(edits, result_id, preset, group, slot, source, file, *, o
 
 
 def _save_redraw_result(name, task, preset, group, slot, source, content, *, combined=False, reference_groups=None,
-	prompt_name=None):
+	prompt_name=None, result_order=None):
 	doc = _capture(name, "write", for_update=True)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
 	existing = edits.get("redraw_results", {}).get(task)
@@ -764,7 +782,7 @@ def _save_redraw_result(name, task, preset, group, slot, source, content, *, com
 				"modified": str(doc.modified)}
 	file = _store_image(doc, content, get_content_hash(content), "webp")
 	row = _add_redraw_result(edits, task, preset, group, slot, source, file, combined=combined,
-		reference_groups=reference_groups, prompt_name=prompt_name)
+		reference_groups=reference_groups, prompt_name=prompt_name, result_order=result_order)
 	if sku := row.get("source_sku"):
 		sources = reference_groups or [group]
 		gallery = "detail" if all(source_group.startswith("sku_detail_") for source_group in sources) else "main"
@@ -780,20 +798,21 @@ def _save_redraw_result(name, task, preset, group, slot, source, content, *, com
 	return {"result": row, "modified": str(doc.modified)}
 
 
-def _keep_redraw_original(doc, edits, preset, source_group, slot, source, *, result_id=None):
+def _keep_redraw_original(doc, edits, preset, source_group, slot, source, *, result_id=None, result_order=None):
 	_editable_image(doc, source_group, slot, source)
 	if source_group.startswith("redraw_ref_") and source_group != "redraw_ref_" + preset["id"]:
 		frappe.throw("这张参考图不属于当前绘图预设。")
 	file = next(iter(_image_files({"attached_to_name": doc.name, "name": source})), None)
 	if not file:
 		frappe.throw("原图附件已不存在，请重新打开。")
-	return _add_redraw_result(edits, result_id or uuid4().hex, preset, source_group, slot, source, file, original=True)
+	return _add_redraw_result(edits, result_id or uuid4().hex, preset, source_group, slot, source, file,
+		original=True, result_order=result_order)
 
 
-def save_ozon_task_original(name, preset, group, slot, source, *, result_id=None):
+def save_ozon_task_original(name, preset, group, slot, source, *, result_id=None, result_order=None):
 	doc = _capture(name, "write", for_update=True)
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
-	_keep_redraw_original(doc, edits, preset, group, slot, source, result_id=result_id)
+	_keep_redraw_original(doc, edits, preset, group, slot, source, result_id=result_id, result_order=result_order)
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()
 
@@ -922,6 +941,8 @@ def upload_ozon_sku_template(name, modified):
 			attached_to_doctype=DOCTYPE, attached_to_name=doc.name, folder=doc.image_folder,
 		).insert(ignore_permissions=True).name
 	edits = frappe.parse_json(doc.workbench_edits or "{}")
+	# Re-uploading the same workbook reuses its File but is still a new upload.
+	template["uploaded_at"] = now_datetime().strftime("%Y-%m-%d %H:%M:%S")
 	edits["template"] = template
 	doc.workbench_edits = json.dumps(edits, ensure_ascii=False)
 	doc.save()

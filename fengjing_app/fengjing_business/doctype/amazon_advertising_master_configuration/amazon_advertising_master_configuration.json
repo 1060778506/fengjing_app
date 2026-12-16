@@ -32,8 +32,26 @@
   "sync_product_daily",
   "report_column",
   "sync_targeting_daily",
+  "sync_search_term_daily",
   "sync_placement_daily",
   "sync_purchased_product_daily",
+  "sync_invoices",
+  "sync_billing_details",
+  "recheck_section",
+  "recheck_7_interval_days",
+  "recheck_14_interval_days",
+  "recheck_30_interval_days",
+  "recheck_60_interval_days",
+  "recheck_90_interval_days",
+  "hourly_section",
+  "sync_hourly",
+  "hourly_plan",
+  "hourly_next_at",
+  "hourly_last_at",
+  "hourly_checked_at",
+  "hourly_column",
+  "hourly_result",
+  "hourly_error",
   "runtime_section",
   "sync_status",
   "current_job",
@@ -80,19 +98,19 @@
    "fieldname": "advertising_client_id",
    "fieldtype": "Data",
    "label": "广告API Client ID",
-   "description": "可选。广告API使用独立LWA应用时填写；留空则复用请求凭证店铺。"
+   "description": "填写已获 Amazon Ads API 权限的 LWA 应用 Client ID。广告凭证全部留空时才复用店铺凭证。"
   },
   {
    "fieldname": "advertising_client_secret",
    "fieldtype": "Password",
    "label": "广告API Client Secret",
-   "description": "可选。必须与广告API Client ID属于同一个LWA应用。"
+   "description": "填写同一应用的 Client Secret，保存后点击「授权亚马逊广告」。"
   },
   {
    "fieldname": "advertising_refresh_token",
    "fieldtype": "Password",
    "label": "广告API Refresh Token",
-   "description": "可选。必须由已获Amazon Ads API授权的账户生成。"
+   "description": "首次配置留空。授权成功后自动加密保存，不需要粘贴授权码。"
   },
   {
    "fieldname": "basic_column",
@@ -138,8 +156,8 @@
    "fieldname": "history_segment_days",
    "fieldtype": "Int",
    "label": "历史分段天数",
-   "default": "30",
-   "description": "单个广告报告任务覆盖的最大天数。"
+   "default": "120",
+   "description": "统一日报最多回溯 24 个月，每段不超过 120 天。超出可查询范围的日期自动跳过，不删除已保存数据。"
   },
   {
    "fieldname": "history_column",
@@ -195,7 +213,13 @@
   {
    "fieldname": "sync_targeting_daily",
    "fieldtype": "Check",
-   "label": "同步关键词与定向日报",
+   "label": "同步关键词和商品定向日报",
+   "default": "1"
+  },
+  {
+   "fieldname": "sync_search_term_daily",
+   "fieldtype": "Check",
+   "label": "同步搜索词日报",
    "default": "1"
   },
   {
@@ -209,6 +233,118 @@
    "fieldtype": "Check",
    "label": "同步实际购买商品日报",
    "default": "1"
+  },
+  {
+   "fieldname": "sync_invoices",
+   "fieldtype": "Check",
+   "label": "同步广告发票",
+   "default": "1"
+  },
+  {
+   "fieldname": "sync_billing_details",
+   "fieldtype": "Check",
+   "label": "同步广告账单明细",
+   "default": "1"
+  },
+  {
+   "fieldname": "recheck_section",
+   "fieldtype": "Section Break",
+   "label": "自动核对"
+  },
+  {
+   "fieldname": "recheck_7_interval_days",
+   "fieldtype": "Int",
+   "label": "近 7 天核对间隔（天）",
+   "default": "1",
+   "description": "填 0 关闭自动核对。到期重叠的窗口合并抓取。"
+  },
+  {
+   "fieldname": "recheck_14_interval_days",
+   "fieldtype": "Int",
+   "label": "近 14 天核对间隔（天）",
+   "default": "7",
+   "description": "填 0 关闭自动核对。到期重叠的窗口合并抓取。"
+  },
+  {
+   "fieldname": "recheck_30_interval_days",
+   "fieldtype": "Int",
+   "label": "近 30 天核对间隔（天）",
+   "default": "14",
+   "description": "填 0 关闭自动核对。到期重叠的窗口合并抓取。"
+  },
+  {
+   "fieldname": "recheck_60_interval_days",
+   "fieldtype": "Int",
+   "label": "近 60 天核对间隔（天）",
+   "default": "30",
+   "description": "填 0 关闭自动核对。到期重叠的窗口合并抓取。"
+  },
+  {
+   "fieldname": "recheck_90_interval_days",
+   "fieldtype": "Int",
+   "label": "近 90 天核对间隔（天）",
+   "default": "30",
+   "description": "填 0 关闭自动核对。到期重叠的窗口合并抓取。"
+  },
+  {
+   "fieldname": "hourly_section",
+   "fieldtype": "Section Break",
+   "label": "广告小时数据"
+  },
+  {
+   "fieldname": "sync_hourly",
+   "fieldtype": "Check",
+   "label": "每小时抓取广告数据",
+   "default": "0",
+   "description": "每小时刷新最近两天，每天合并核对最近 14 天的逐小时数据，独立于日报。"
+  },
+  {
+   "fieldname": "hourly_plan",
+   "fieldtype": "Long Text",
+   "label": "小时报表进度",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "hourly_next_at",
+   "fieldtype": "Datetime",
+   "label": "下次小时任务检查",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "hourly_last_at",
+   "fieldtype": "Datetime",
+   "label": "上次小时同步完成时间",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "hourly_checked_at",
+   "fieldtype": "Datetime",
+   "label": "上次逐小时核对完成时间（14 天）",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "hourly_column",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "hourly_result",
+   "fieldtype": "Small Text",
+   "label": "小时同步进度",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "hourly_error",
+   "fieldtype": "Small Text",
+   "label": "小时同步异常",
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "runtime_section",
@@ -274,7 +410,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-11 00:00:00.000000",
+ "modified": "2026-12-14 22:19:00.000000",
  "modified_by": "Administrator",
  "module": "Fengjing Business",
  "name": "Amazon Advertising Master Configuration",

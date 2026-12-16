@@ -3,10 +3,11 @@
  "autoname": "hash",
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": ["title", "details", "category", "status", "priority", "target_date", "sort_order"],
+ "field_order": ["title", "details", "detail_images", "category", "status", "priority", "target_date", "sort_order"],
  "fields": [
   {"fieldname": "title", "fieldtype": "Data", "label": "想法", "reqd": 1, "in_list_view": 1},
   {"fieldname": "details", "fieldtype": "Small Text", "label": "说明"},
+  {"fieldname": "detail_images", "fieldtype": "Long Text", "label": "说明图片位置", "hidden": 1, "no_copy": 1, "read_only": 1},
   {"fieldname": "category", "fieldtype": "Data", "label": "分类"},
   {"fieldname": "status", "fieldtype": "Select", "label": "状态", "options": "收集箱\n待评估\n待做\n进行中\n已完成", "default": "收集箱", "reqd": 1, "in_list_view": 1},
   {"fieldname": "priority", "fieldtype": "Select", "label": "优先级", "options": "普通\n重要\n紧急", "default": "普通"},

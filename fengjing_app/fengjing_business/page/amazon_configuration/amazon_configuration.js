@@ -29,6 +29,7 @@ class AmazonConfigurationCenter {
 		Object.assign(this, options);
 		this.activeSection = "stores";
 		this.selectedStoreName = null;
+		this.selectedAdMaster = null;
 		this.creatingStore = false;
 		this.storeSearch = "";
 		this.rankingProductSearch = "";
@@ -52,6 +53,11 @@ class AmazonConfigurationCenter {
 
 	bindEvents() {
 		this.root.on("click", "[data-action]", (event) => this.handleAction(event));
+		this.root.on("change", "[data-role='ad-master']", (event) => {
+			const next = event.currentTarget.value;
+			event.currentTarget.value = this.currentDocument().name;
+			this.navigate(() => { this.selectedAdMaster = next; this.render(); });
+		});
 		this.root.on("input", "[data-role='store-search']", (event) => {
 			this.storeSearch = event.currentTarget.value || "";
 			this.renderStoreList();
@@ -99,7 +105,37 @@ class AmazonConfigurationCenter {
 		if (section.key === "stores") return this.currentStore();
 		const store = this.currentStore();
 		if (!store) return null;
+		if (section.key === "advertising_master") {
+			const masters = this.adMasters(section, store);
+			const site = this.data.sections.find((item) => item.key === "advertising");
+			const linked = site?.documents.find((item) => item.values.amazon_store === store.name);
+			return masters.find((item) => item.name === this.selectedAdMaster)
+				|| masters.find((item) => item.name === linked?.values.master_configuration)
+				|| masters.find((item) => item.values.credential_store === store.name)
+				|| masters[0] || null;
+		}
 		return (section.documents || []).find((document) => String(document.values?.[section.primary_field] || "") === String(store.name)) || null;
+	}
+
+	adMasters(section, store) {
+		const seller = (row) => String(row?.values.seller_id || "").trim().toUpperCase();
+		return section.documents.filter(({ values }) => {
+			if (values.credential_store === store.name) return true;
+			const owner = this.stores().find((item) => item.name === values.credential_store);
+			return seller(store) && seller(owner) === seller(store) && values.api_region === store.values.api_region;
+		});
+	}
+
+	adMasterNotice(section, store, doc) {
+		const masters = this.adMasters(section, store);
+		const selector = masters.length > 1
+			? `<select class="form-control" data-role="ad-master" aria-label="${__("选择广告总配置")}">${masters.map((item) => `<option value="${this.escape(item.name)}" ${item === doc ? "selected" : ""}>${this.escape(item.name)}</option>`).join("")}</select>`
+			: "";
+		const saved = doc?.password_set.advertising_refresh_token;
+		return `<div class="pc-notice">${this.icon("info")}<div>${selector}
+			<b>${saved ? __("已保存广告授权凭证") : __("首次授权时请留空 Refresh Token")}</b>
+			<span>${saved ? __("新增站点后可点击「发现广告站点」更新配置。") : __("将回调地址添加到亚马逊应用的 Allowed Return URLs，保存 Client ID 和 Client Secret 后，点击「授权亚马逊广告」。")}</span>
+		</div></div>`;
 	}
 
 	renderLoading() {
@@ -166,6 +202,7 @@ class AmazonConfigurationCenter {
 	menuSubtitle(section, document) {
 		if (section.key === "stores") return this.creatingStore ? __("正在新建") : __("身份与API凭证");
 		if (!document) return __("尚未建立配置");
+		if (section.key === "advertising_master") return document.password_set.advertising_refresh_token ? __("已保存广告凭证") : __("设置凭证与授权");
 		return !section.enabled_field || Number(document.values?.[section.enabled_field]) ? __("已配置并启用") : __("已配置但停用");
 	}
 
@@ -214,11 +251,36 @@ class AmazonConfigurationCenter {
 		return `
 			<div class="pc-editor-head"><div class="pc-editor-title"><span class="pc-editor-icon">${this.icon(section.key)}</span><div><small>${this.escape(context)}</small><h3>${this.escape(title)}</h3><p>${this.escape(section.description || "")}</p></div></div><div class="pc-editor-status">${this.statusHtml(section, document)}</div></div>
 			<div class="pc-editor-scroll">
-				${isNew && section.key !== "stores" ? `<div class="pc-notice">${this.icon("info")}<div><b>${__("尚未建立这项配置")}</b><span>${__("下面已经关联当前店铺，填写后保存即可创建。")}</span></div></div>` : ""}
+				${section.key === "advertising_master" ? this.adMasterNotice(section, store, document) : ""}
+				${section.key === "advertising" && document ? this.adProgressHtml(document.values) : ""}
+				${isNew && section.key === "advertising" ? `<div class="pc-notice">${this.icon("info")}<div><b>${__("尚未发现本站的广告账户")}</b><span>${__("请先在广告总配置中授权，匹配成功后会自动创建站点配置。")}</span></div><button type="button" class="pc-button pc-button-secondary" data-action="select-section" data-section="advertising_master">${__("打开广告总配置")}</button></div>` :
+					isNew && !["stores", "advertising_master"].includes(section.key) ? `<div class="pc-notice">${this.icon("info")}<div><b>${__("尚未建立这项配置")}</b><span>${__("下面已经关联当前店铺，填写后保存即可创建。")}</span></div></div>` : ""}
 				${this.errorHtml(section, document)}
 				<div class="pc-form-sections">${this.formSectionsHtml(section)}</div>
 			</div>
 			<footer class="pc-editor-footer"><div>${document && section.permissions.delete ? `<button type="button" class="pc-button pc-button-danger" data-action="delete">${this.icon("trash")}${__("删除此配置")}</button>` : ""}</div><div class="pc-save-actions"><button type="button" class="pc-button pc-button-secondary" data-action="reset">${__("撤销修改")}</button>${(isNew ? section.permissions.create : section.permissions.write) ? `<button type="button" class="pc-button pc-button-primary" data-action="save">${this.icon("save")}${isNew ? __("创建并保存") : __("保存配置")}</button>` : ""}</div></footer>`;
+	}
+
+	adProgressHtml(values) {
+		const stamp = (field) => values[field] ? this.escape(this.formatTime(values[field])) : __("未完成");
+		const periods = [7, 14, 30, 60, 90].map((days) =>
+			`<span>${days} 天核对 · ${stamp("recheck_" + days + "_last_at")}</span>`
+		).join("");
+		return `<div class="pc-notice">${this.icon("info")}<div>
+			<b>${this.escape(values.last_sync_result || __("等待首次同步"))}</b>
+			<b>${__("日常同步")} · ${stamp("last_daily_at")}</b>
+			${values.daily_sync_result ? `<span>${this.escape(values.daily_sync_result)}</span>` : ""}
+			<b>${__("历史完整性")} · ${this.escape(values.integrity_status || __("待检查"))}</b>
+			<span class="${["待补抓","待人工核对","历史任务异常"].includes(values.integrity_status) ? "text-danger" : ""}">${this.escape(values.integrity_result || "")}</span>
+			${values.integrity_expired ? `<span class="text-warning">${this.escape(values.integrity_expired)}</span>` : ""}
+			<span>${__("上次检查")} · ${stamp("integrity_checked_at")}　${__("下次检查")} · ${values.integrity_status === "补抓中" ? __("本次任务结束后") : stamp("integrity_next_at")}</span>
+			<span>${__("整批历史同步上次成功")} · ${stamp("history_completed_at")}</span>
+			${values.history_sync_result ? `<span>${this.escape(values.history_sync_result)}</span>` : ""}
+			<div class="pc-ad-periods">${periods}</div>
+			<b>${__("广告小时数据")} · ${this.escape(values.hourly_result || __("尚未同步"))}</b>
+			<span>${__("小时同步")} · ${stamp("hourly_last_at")}　${__("14 天逐小时核对")} · ${stamp("hourly_checked_at")}</span>
+			${values.hourly_error ? `<span class="text-danger">${this.escape(values.hourly_error)}</span>` : ""}
+		</div></div>`;
 	}
 
 	balanceGroupEditorHtml(section) {
@@ -414,7 +476,8 @@ class AmazonConfigurationCenter {
 		const values = document.values || {};
 		const enabled = !section.enabled_field || Number(values[section.enabled_field]);
 		const rawStatus = values[section.status_field] || (enabled ? "Enabled" : "Disabled");
-		const status = this.translateStatus(rawStatus);
+		const check = section.key === "advertising" && enabled ? values.integrity_status : "";
+		const status = [this.translateStatus(rawStatus), check && ("历史 · " + check)].filter(Boolean).join(" / ");
 		const tone = this.isFailed(section, document) ? "danger" : /running|waiting|运行|等待/i.test(rawStatus) ? "running" : enabled ? "success" : "neutral";
 		return `<span class="pc-status ${tone}"><i></i>${this.escape(status)}</span>${section.last_field ? `<span class="pc-runtime"><small>${__("最近执行")}</small><b>${this.formatTime(values[section.last_field])}</b></span>` : ""}${section.next_field ? `<span class="pc-runtime"><small>${__("下次执行")}</small><b>${this.formatTime(values[section.next_field])}</b></span>` : ""}`;
 	}
@@ -457,8 +520,19 @@ class AmazonConfigurationCenter {
 	}
 
 	actionsForGroup(section, group) {
+		if (section.key === "advertising_master") {
+			if (group.key !== "basic_section") return [];
+			return section.actions.filter((action) => action.key === "copy_callback" || this.currentDocument(section));
+		}
 		if (!this.currentDocument(section)) return [];
 		const groupKey = String(group.key || "").toLowerCase();
+		if (section.key === "advertising") {
+			return section.actions.filter(({ key }) => {
+				if (key === "test") return groupKey === "profile_section";
+				if (key.startsWith("recheck_")) return groupKey === "runtime_section";
+				return groupKey === "scope_section";
+			});
+		}
 		if (section.key === "ranking" && this.platform === "amazon") {
 			const targets = { discover: "discovery_schedule_section", latest: "schedule_section", full: "schedule_section" };
 			return (section.actions || []).filter((action) => targets[action.key] === groupKey);
@@ -552,6 +626,7 @@ class AmazonConfigurationCenter {
 		if (!section || (!this.currentStore() && !this.creatingStore)) return;
 		const document = this.currentDocument(section);
 		const prefill = section.key !== "stores" && this.currentStore() ? { [section.primary_field]: this.currentStore().name } : {};
+		if (section.key === "advertising_master") prefill.api_region = this.currentStore().values.api_region;
 		this.mountingControls = true;
 		this.fieldGroups(section).flatMap((group) => group.fields).forEach((field) => {
 			const parent = this.root.find(`[data-fieldname="${this.selectorEscape(field.fieldname)}"]`);
@@ -565,6 +640,7 @@ class AmazonConfigurationCenter {
 				return;
 			}
 			const control = frappe.ui.form.make_control({ parent, df, render_input: true });
+			if (field.sensitive) control.disable_password_checks?.();
 			pendingValues.push(Promise.resolve(control.set_value(value)));
 			if (isStoredSecret && control.$input) control.$input.attr("placeholder", __("已保存，留空保持不变"));
 			control.$wrapper.off(".pc-editor").on("input.pc-editor change.pc-editor", ":input", () => this.markDirty());
@@ -626,6 +702,7 @@ class AmazonConfigurationCenter {
 		}
 		const result = await this.call("save_configuration", { section_key: section.key, name: document?.name || null, values: JSON.stringify(values) }, true, __("正在保存配置…"));
 		if (section.key === "stores") this.selectedStoreName = result.name;
+		if (section.key === "advertising_master") this.selectedAdMaster = result.name;
 		this.creatingStore = false;
 		this.dirty = false;
 		frappe.show_alert({ message: result?.message || __("配置已保存"), indicator: "green" }, 5);
@@ -635,7 +712,7 @@ class AmazonConfigurationCenter {
 	async handleAction(event) {
 		const button = event.currentTarget;
 		const action = button.dataset.action;
-		if (action === "select-store") return this.navigate(() => { this.creatingStore = false; this.selectedStoreName = button.dataset.name; this.rankingProductSearch = ""; this.render(); });
+		if (action === "select-store") return this.navigate(() => { this.creatingStore = false; this.selectedStoreName = button.dataset.name; this.selectedAdMaster = null; this.rankingProductSearch = ""; this.render(); });
 		if (action === "select-section") return this.navigate(() => { this.activeSection = button.dataset.section; this.rankingProductSearch = ""; this.render(); });
 		if (action === "new-store") return this.startNewStore();
 		if (action === "refresh") return this.refreshWithGuard();
@@ -663,7 +740,10 @@ class AmazonConfigurationCenter {
 	deleteCurrent() {
 		const document = this.currentDocument();
 		if (!document) return;
-		frappe.confirm(__("确定删除“{0}”吗？如果其他配置仍在引用，系统会阻止删除。", [document.name]), async () => {
+		const prompt = this.activeSection === "advertising_master"
+			? __("同一卖家和区域的多个站点可能共用这份广告总配置。确定删除“{0}”吗？", [this.escape(document.name)])
+			: __("确定删除“{0}”吗？如果其他配置仍在引用，系统会阻止删除。", [this.escape(document.name)]);
+		frappe.confirm(prompt, async () => {
 			const result = await this.call("delete_configuration", { section_key: this.activeSection, name: document.name }, true, __("正在删除配置…"));
 			if (this.activeSection === "stores") this.selectedStoreName = null;
 			frappe.show_alert({ message: result?.message || __("配置已删除"), indicator: "orange" }, 5);
@@ -671,16 +751,41 @@ class AmazonConfigurationCenter {
 		});
 	}
 
+	async copyAdCallback() {
+		const { message: url } = await frappe.call({ method: "fengjing_app.api.amazon_ads.callback_url", type: "GET" });
+		if (!url) return;
+		try {
+			await navigator.clipboard.writeText(url);
+			frappe.show_alert({ message: __("已复制回调地址"), indicator: "green" });
+		} catch {
+			frappe.msgprint({ title: __("请手动复制回调地址"), message: `<input class="form-control" readonly value="${this.escape(url)}">` });
+		}
+	}
+
 	runTask(taskKey, button) {
 		const section = this.active;
 		const document = this.currentDocument(section);
 		const task = section?.actions?.find((item) => item.key === taskKey);
+		const master = section.key === "advertising_master";
+		if (master && taskKey === "copy_callback") return this.copyAdCallback();
 		if (!document || !task) return;
+		if (master && this.dirty) return frappe.msgprint(__("请先保存广告总配置，再继续操作。"));
+		if (master && taskKey === "discover" && document.values.advertising_client_id && !document.password_set.advertising_refresh_token) {
+			return frappe.msgprint(__("请先点击「授权亚马逊广告」。"));
+		}
 		const execute = async () => {
 			button.disabled = true;
 			button.classList.add("working");
 			try {
-				const result = await this.call("run_action", { section_key: section.key, name: document.name, action_key: taskKey }, true, __("正在提交后台任务…"));
+				const message = master ? (taskKey === "authorize" ? __("正在打开亚马逊授权页面…") : __("正在读取广告站点…")) : __("正在提交后台任务…");
+				const result = await this.call("run_action", { section_key: section.key, name: document.name, action_key: taskKey }, true, message);
+				if (master) {
+					if (taskKey === "authorize") return window.location.assign(result.url);
+					frappe.msgprint(__("读取到 {0} 个广告账户，匹配后新建 {1} 个、更新 {2} 个站点配置。", [
+						result.profiles.length, result.created.length, result.updated.length,
+					]));
+					return this.load(true);
+				}
 				frappe.show_alert({ message: result?.message || __("任务已提交"), indicator: "green" }, 7);
 				window.setTimeout(() => { if (!this.dirty) this.load(true); }, 900);
 			} finally { button.disabled = false; button.classList.remove("working"); }
@@ -794,6 +899,8 @@ class AmazonConfigurationCenter {
 	isFailed(section, document) {
 		const values = document?.values || {};
 		const status = String(values[section.status_field] || "").toLowerCase();
+		if (section.key === "advertising" && (values.hourly_error ||
+			["待补抓", "待人工核对", "历史任务异常"].includes(values.integrity_status))) return true;
 		return Boolean(values[section.error_field] || values.history_last_error || ["failed", "unavailable"].includes(status));
 	}
 
@@ -861,7 +968,7 @@ class AmazonConfigurationCenter {
 	icon(name) {
 		const icons = {
 			stores: "shop-window", ranking: "bar-chart-line", orders: "box-seam", finances: "wallet2", advertising: "megaphone", balances: "cash-stack", fba_inventory: "boxes", fba_ledger: "journal-text", fba_inbound: "truck", awd_inventory: "building", awd_inbound: "truck-front", fba_returns: "arrow-return-left", fba_shipments: "box-arrow-up-right", fba_shipment_sales: "receipt-cutoff",
-			prices: "tags", settlements: "receipt",
+			prices: "tags", settlements: "receipt", advertising_master: "key", authorize: "box-arrow-up-right", copy_callback: "clipboard", structure: "diagram-3",
 			refresh: "arrow-clockwise", expand: "arrows-fullscreen", plus: "plus-lg", search: "search", chevron: "chevron-right",
 			info: "info-circle", warning: "exclamation-triangle", trash: "trash3", save: "check2-circle", check: "check-lg", settings: "gear",
 			test: "plug", latest: "arrow-repeat", history: "clock-history", discover: "search", full: "cloud-download", recheck: "calendar-check",

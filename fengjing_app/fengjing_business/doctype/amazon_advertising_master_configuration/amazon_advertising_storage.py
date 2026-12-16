@@ -18,7 +18,7 @@ REPORT_DOCTYPES = {
 	"campaign": "Amazon Advertising Campaign Daily",
 	"product": "Amazon Advertising Product Daily",
 	"targeting": "Amazon Advertising Targeting Daily",
-	"search_term": "Amazon Advertising Targeting Daily",
+	"search_term": "Amazon Advertising Search Term Daily",
 	"placement": "Amazon Advertising Placement Daily",
 	"purchased_product": "Amazon Advertising Purchased Product Daily",
 }
@@ -49,7 +49,7 @@ def row_json(row):
 
 
 def digest(*values):
-	return hashlib.sha256("|".join(text(value) for value in values).encode("utf-8")).hexdigest()
+	return hashlib.sha256(row_json([text(value) for value in values]).encode("utf-8")).hexdigest()
 
 
 def raw_hash(row):
@@ -95,16 +95,7 @@ def save_report_rows(site, report_key, rows, sync_batch_id, sync_type, *, ad_pro
 		values = _report_values(site, report_key, row, sync_batch_id, sync_type, ad_product)
 		result = _upsert(doctype, values["unique_key"], values)
 		stats[result] += 1
-	# 报告本身也能补全旧活动、广告组、广告、关键词和定向结构。
-	structure_stats = save_structure_entities(
-		site,
-		rows,
-		sync_batch_id,
-		ad_product=ad_product,
-		sync_type=sync_type,
-	)
-	stats["structure_created"] = structure_stats["created"]
-	stats["structure_updated"] = structure_stats["updated"]
+	# 结构来自独立接口，日报不覆盖当前竞价、状态或预算。
 	return stats
 
 
@@ -166,8 +157,8 @@ def _report_values(site, report_key, row, sync_batch_id, sync_type, ad_product):
 			"new_to_brand_units": number(row, "newToBrandUnitsSold14d", "newToBrandUnitsSold"),
 		}
 	if report_key == "product":
-		sku = text(pick(row, "advertisedSku", "sku"))
-		asin = text(pick(row, "advertisedAsin", "asin"))
+		sku = text(pick(row, "advertisedSku", "promotedSku", "sku"))
+		asin = text(pick(row, "advertisedAsin", "promotedAsin", "asin"))
 		item = _resolve_item(site, sku, asin)
 		identity = (site.name, report_key, report_date, ad_product, campaign_id, pick(row, "adGroupId"), pick(row, "adId"), sku, asin)
 		return {
@@ -193,8 +184,11 @@ def _report_values(site, report_key, row, sync_batch_id, sync_type, ad_product):
 		sku = text(pick(row, "advertisedSku"))
 		asin = text(pick(row, "advertisedAsin"))
 		item = _resolve_item(site, sku, asin)
-		identity_value = pick(row, "searchTerm", "keywordId", "targetingId", "keyword", "targeting", "targetingExpression")
-		identity = (site.name, report_key, report_date, ad_product, campaign_id, pick(row, "adGroupId"), identity_value, sku, asin)
+		identity_value = (
+			pick(row, "keywordId", "targetingId", "keyword", "keywordText", "targeting", "targetingExpression"),
+			pick(row, "searchTerm"), pick(row, "matchType"),
+		)
+		identity = (site.name, report_key, report_date, ad_product, campaign_id, pick(row, "adGroupId"), *identity_value, sku, asin)
 		return {
 			**base,
 			"unique_key": digest(*identity),
@@ -242,8 +236,7 @@ def _report_values(site, report_key, row, sync_batch_id, sync_type, ad_product):
 			campaign_name,
 			pick(row, "adGroupId"),
 			pick(row, "adGroupName"),
-			advertised_asin,
-			purchased_asin,
+			advertised_sku, advertised_asin, purchased_asin, pick(row, "attributionType"),
 		)
 		return {
 			**base,
@@ -307,8 +300,8 @@ def _structure_entities(row, ad_product):
 		"ad_group_id": text(pick(row, "adGroupId")),
 		"ad_group_name": text(pick(row, "adGroupName")),
 		"ad_id": text(pick(row, "adId")),
-		"seller_sku": text(pick(row, "advertisedSku", "sku")),
-		"asin": text(pick(row, "advertisedAsin", "asin")),
+		"seller_sku": text(pick(row, "advertisedSku", "promotedSku", "sku")),
+		"asin": text(pick(row, "advertisedAsin", "promotedAsin", "asin")),
 		"state": text(pick(row, "state", "campaignStatus", "adGroupStatus", "adStatus", "keywordStatus", "targetingStatus")),
 		"serving_status": text(pick(row, "servingStatus")),
 		"budget_type": text(pick(row, "campaignBudgetType", "budgetType")),
@@ -319,32 +312,32 @@ def _structure_entities(row, ad_product):
 		"end_date": _date_value(pick(row, "campaignEndDate", "endDate")),
 	}
 	definitions = []
-	if common["campaign_id"]:
+	if common["campaign_id"] and not common["ad_group_id"] and not row.get("targetId"):
 		definitions.append(("广告活动", common["campaign_id"], common["campaign_name"]))
-	if common["ad_group_id"]:
+	if common["ad_group_id"] and not common["ad_id"] and not row.get("targetId"):
 		definitions.append(("广告组", common["ad_group_id"], common["ad_group_name"]))
 	if common["ad_id"]:
 		definitions.append(("广告", common["ad_id"], common["seller_sku"] or common["asin"]))
-	keyword_id = text(pick(row, "keywordId"))
+	keyword_id = text(pick(row, "keywordId")) or (text(row.get("targetId")) if row.get("keyword") else "")
 	keyword_text = text(pick(row, "keyword", "keywordText"))
 	if keyword_id or keyword_text:
-		definitions.append(("关键词", keyword_id or digest(common["ad_group_id"], keyword_text), keyword_text))
+		definitions.append(("否定关键词" if row.get("negative") else "关键词", keyword_id or digest(common["ad_group_id"], keyword_text), keyword_text))
 	target_id = text(pick(row, "targetingId", "targetId"))
 	target_expression = text(pick(row, "targeting", "targetingExpression", "targetDetails"))
-	if target_id or target_expression:
-		definitions.append(("商品定向", target_id or digest(common["ad_group_id"], target_expression), target_expression))
+	if not definitions and (target_id or target_expression):
+		definitions.append(("否定商品定向" if row.get("negative") else "商品定向", target_id or digest(common["ad_group_id"], target_expression), target_expression))
 	for entity_type, entity_id, entity_name in definitions:
 		values = {
 			"unique_key": digest("structure", ad_product, entity_type, entity_id),
 			"entity_type": entity_type,
 			"entity_id": entity_id,
-			"entity_name": entity_name,
+			"entity_name": entity_name[:140],
 			**common,
-			"keyword_id": keyword_id if entity_type == "关键词" else None,
-			"keyword_text": keyword_text if entity_type == "关键词" else None,
+			"keyword_id": keyword_id if entity_type.endswith("关键词") else None,
+			"keyword_text": keyword_text if entity_type.endswith("关键词") else None,
 			"match_type": text(pick(row, "matchType", "keywordType")),
-			"target_id": target_id if entity_type == "商品定向" else None,
-			"targeting_expression": target_expression if entity_type == "商品定向" else None,
+			"target_id": target_id if entity_type.endswith("商品定向") else None,
+			"targeting_expression": target_expression if entity_type.endswith("商品定向") else None,
 			"raw_json_hash": raw_hash(row),
 			"raw_json": row_json(row),
 			"fetched_at": now_datetime(),
@@ -363,6 +356,7 @@ def enrich_structure_context(site, values, sync_batch_id, sync_type="日常同�
 		"country": site.country,
 		"marketplace_id": site.marketplace_id,
 		"profile_id": site.profile_id,
+		"currency_code": values.get("currency_code") or site.currency_code,
 		"sync_batch_id": sync_batch_id,
 		"sync_type": sync_type,
 	})

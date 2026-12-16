@@ -32,6 +32,7 @@ class OzonProductCaptureWorkspace {
 		this.taskPage = 1;
 		this.taskRequest = 0;
 		this.pendingTaskActions = new Set();
+		this.templateDownloads = new Set();
 		this.root.html(`
 			<aside class="ozon-capture-list">
 				<select data-ozon-store class="form-control" aria-label="Ozon 店铺" disabled>
@@ -199,8 +200,27 @@ class OzonProductCaptureWorkspace {
 			const button = event.currentTarget;
 			this.openMediaPreview(button, document.getElementById(button.dataset.previewSkuMedia)?.value, button.dataset.mediaKind);
 		});
-		this.root.on("click", "[data-select-sku-video]", event => {
+		this.root.on("click", "[data-select-sku-video], [data-drop-sku-video]", event => {
 			if (!this.working) event.currentTarget.closest("[data-sku-video]").querySelector("input[type=file]").click();
+		});
+		this.root.on("dragover", "[data-drop-sku-video]", event => {
+			const transfer = event.originalEvent.dataTransfer;
+			if (!transfer?.types.includes("Files")) return;
+			event.preventDefault();
+			transfer.dropEffect = this.working ? "none" : "copy";
+			event.currentTarget.toggleAttribute("data-drag-over", !this.working);
+		});
+		this.root.on("dragleave drop", "[data-drop-sku-video]", event => {
+			event.currentTarget.removeAttribute("data-drag-over");
+			if (event.type !== "drop") return;
+			event.preventDefault();
+			const files = event.originalEvent.dataTransfer?.files;
+			if (!files?.length) return;
+			if (files.length !== 1) {
+				frappe.show_alert({ message: "每个 SKU 视频字段一次只能上传一个视频。", indicator: "orange" });
+				return;
+			}
+			void this.saveSkuVideo(event.currentTarget.closest("[data-sku-video]"), files[0]);
 		});
 		this.root.on("change", "[data-sku-video] input[type=file]", event => {
 			const picker = event.currentTarget;
@@ -338,6 +358,14 @@ class OzonProductCaptureWorkspace {
 		}).catch(() => show(`${label} · 类目路径查询失败，请刷新重试`));
 	}
 
+	templateStatus(row) {
+		if (!row.has_template) return "";
+		const time = String(row.template_uploaded_at || "");
+		const match = time.match(/^\d{4}-(\d{2}-\d{2})[ T](\d{2})/);
+		const stamp = match ? ` · ${match[1]}-${match[2]}时` : "";
+		return `<small class="ozon-capture-template-status" title="${this.esc(time)}">已上传模版${stamp}</small>`;
+	}
+
 	async loadList() {
 		const request = ++this.listRequest;
 		try {
@@ -354,7 +382,7 @@ class OzonProductCaptureWorkspace {
 					<span class="ozon-capture-row-info">
 						<strong>${this.esc(row.product_title || row.source_title)}</strong>
 						<small>${this.esc(row.source_site)} · ${row.upload_complete ? "上传完成" : "上传未完成"}</small>
-						${row.has_template ? '<small class="ozon-capture-template-status">已上传模版</small>' : ""}
+						${this.templateStatus(row)}
 						<small class="ozon-capture-redraw-count" data-redraw-task-count hidden></small>
 					</span>
 				</button>`).join("") || '<p class="text-muted">没有符合条件的采集记录。</p>');
@@ -425,6 +453,7 @@ class OzonProductCaptureWorkspace {
 			this.renderRedrawTaskCounts();
 			const previous = new Map(this.captureTasks.map(task => [task.name, task]));
 			this.captureTasks = result.capture_tasks || [];
+			this.pictureEditor?.updateTasks(this.captureTasks);
 			this.taskRecordNeedsReload ||= this.captureTasks.some(task => this.taskIsActive(previous.get(task.name)) && !this.taskIsActive(task));
 			this.editorResultsNeedReload ||= this.captureTasks.some(task => task.task_type === "redraw" && (
 				task.succeeded > (previous.get(task.name)?.succeeded || 0) ||
@@ -618,6 +647,7 @@ class OzonProductCaptureWorkspace {
 			: '<button type="button" class="btn btn-default btn-sm" data-original-link title="暂无原始链接" disabled>原始链接</button>';
 		const skuScroll = this.root.find("[data-sku-scroll]").scrollLeft();
 		const title = this.dirty ? this.root.find("[data-product-title]").val() : record.product_title;
+		const downloadingTemplate = this.templateDownloads.has(record.name);
 		this.root.find("[data-detail]").html(`
 			<article class="ozon-capture-card">
 				<header class="ozon-capture-heading">
@@ -630,7 +660,8 @@ class OzonProductCaptureWorkspace {
 							${this.esc(template.filename)}</small>` : ""}
 						${template?.file_url ? `<a class="btn btn-default btn-sm" data-download-template href="${this.esc(template.file_url)}"
 							download="${this.esc(template.filename)}">下载原始模板</a>
-							<button type="button" class="btn btn-default btn-sm" data-download-filled-template>下载 Ozon 模板</button>` : ""}
+							<button type="button" class="btn btn-default btn-sm" data-download-filled-template
+								${downloadingTemplate ? "disabled" : ""}>${downloadingTemplate ? "正在生成…" : "下载 Ozon 模板"}</button>` : ""}
 						<div class="ozon-capture-ai-action">
 							<button type="button" class="btn btn-default btn-sm" data-open-product-prompt>商品提示词</button>
 							<select class="form-control input-sm" data-product-ai-model aria-label="商品 AI 模型" disabled>
@@ -639,6 +670,7 @@ class OzonProductCaptureWorkspace {
 							<button type="button" class="btn btn-default btn-sm" data-product-ai>商品 AI</button>
 						</div>
 					</div>
+					<small class="text-muted" data-template-download-status role="status"></small>
 					<small class="text-muted" data-product-ai-progress role="status"></small>
 				</header>
 				<div class="ozon-capture-product">
@@ -1109,7 +1141,9 @@ class OzonProductCaptureWorkspace {
 				? '<small class="text-muted">此视频是私有附件。请上传小于 89 MB 的视频生成公有链接。</small>' : ""}` : ""}
 			<div class="ozon-capture-sku-video-actions">
 				${editable ? `<input type="file" accept=".mp4,.webm,video/mp4,video/webm" hidden>
-					<button type="button" class="btn btn-default btn-xs" data-select-sku-video>${url ? "更换视频" : "选择视频"}</button>` : ""}
+					<button type="button" class="btn btn-default btn-xs" data-select-sku-video>${url ? "更换视频" : "选择视频"}</button>
+					<button type="button" class="ozon-sku-video-drop" data-drop-sku-video
+						title="拖入一个 MP4 或 WebM 视频，小于 89 MB">${url ? "拖拽更换视频" : "拖拽添加视频"}</button>` : ""}
 				${url ? `<a class="btn btn-default btn-xs" href="${url}" download>下载视频</a>
 					${editable ? '<button type="button" class="btn btn-default btn-xs" data-remove-sku-video>移除</button>' : ""}` : ""}
 				<span role="status" class="text-muted"></span>
@@ -1399,21 +1433,34 @@ class OzonProductCaptureWorkspace {
 
 	async downloadFilledTemplate(button) {
 		const current = this.data;
-		if (!current?.template?.file_url || button.disabled) return;
+		if (!current?.template?.file_url || button.disabled || this.templateDownloads.has(current.record.name)) return;
+		const name = current.record.name;
+		const status = (message, failed = false) => {
+			if (this.data?.record.name !== name) return;
+			this.root.find("[data-template-download-status]").toggleClass("text-danger", failed)
+				.toggleClass("text-muted", !failed).text(message);
+		};
+		this.templateDownloads.add(name);
 		button.disabled = true;
-		const status = this.root.find("[data-detail] > article > [data-save-status]").text("正在生成 Ozon 模板…");
+		button.textContent = "正在生成…";
+		status("正在保存 SKU 并准备导出…");
 		try {
 			do {
 				if (!await this.flushSkuEdits()) throw new Error("SKU 字段尚未保存，请重试下载。");
 			} while (this.data === current && this.skuDrafts.size);
 			if (this.data !== current) return;
-			const data = new URLSearchParams({ name: current.record.name });
+			status("正在准备图片链接并生成表格，首次下载可能需要几秒。");
+			const data = new URLSearchParams({ name });
 			const response = await fetch("/api/method/" + this.api + "download_filled_ozon_template" + (current.can_edit ? "" : "?" + data),
 				current.can_edit ? { method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: data } : {});
 			if (!response.ok || !response.headers.get("content-type")?.includes("spreadsheetml.sheet")) {
 				const body = await response.json().catch(() => ({}));
-				const messages = JSON.parse(body._server_messages || "[]");
-				throw new Error(JSON.parse(messages.at(-1) || "{}").message || "下载 Ozon 模板失败。");
+				let message = "下载 Ozon 模板失败，请重试。";
+				try {
+					const messages = JSON.parse(body._server_messages || "[]");
+					message = JSON.parse(messages.at(-1) || "{}").message || message;
+				} catch { /* The response may come from the proxy rather than ERPNext. */ }
+				throw new Error(message);
 			}
 			const url = URL.createObjectURL(await response.blob());
 			const link = Object.assign(document.createElement("a"), {
@@ -1423,14 +1470,19 @@ class OzonProductCaptureWorkspace {
 			link.click();
 			link.remove();
 			setTimeout(() => URL.revokeObjectURL(url), 1000);
-			status.empty();
+			const message = "已发起下载，请查看浏览器下载记录。";
+			status(message);
 			if (current.can_edit && this.data === current && !this.dirty && !this.skuDrafts.size && !this.working) {
-				void this.loadRecord(current.record.name);
+				frappe.show_alert({ message, indicator: "green" });
+				void this.loadRecord(name);
 			}
 		} catch (error) {
-			status.text(this.errorText(error, "下载 Ozon 模板失败。"));
+			status(this.errorText(error, "下载 Ozon 模板失败。"), true);
 		} finally {
-			button.disabled = false;
+			this.templateDownloads.delete(name);
+			if (this.data?.record.name === name) {
+				this.root.find("[data-download-filled-template]").prop("disabled", false).text("下载 Ozon 模板");
+			}
 		}
 	}
 
@@ -1486,7 +1538,7 @@ class OzonProductCaptureWorkspace {
 			await this.titleSave;
 			await this.skuSave;
 			if (this.working || this.data !== current || !button.isConnected) return;
-			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=42");
+			const { openOzonImageEditor } = await import("/assets/fengjing_app/js/ozon_capture_image_editor.js?v=44");
 			if (this.working || this.data !== current || !button.isConnected) return;
 			const cropLabels = new Map([["main", "主图"], ["detail", "详情图"], ["review", "评论图"]]);
 			const skuLabels = new Map();
@@ -1540,7 +1592,7 @@ class OzonProductCaptureWorkspace {
 
 	async queueRedraw(current, jobs, options) {
 		const { name } = current.record;
-		const { task } = await frappe.xcall(this.redrawApi + "queue_ozon_redraw", {
+		const { task, result_ids } = await frappe.xcall(this.redrawApi + "queue_ozon_redraw", {
 			...options, name,
 			jobs: JSON.stringify(jobs.map(({ file, references, prompt, promptName, keepOriginal, count }) => ({
 				group: file.group, slot: file.slot, source: file.name, references, prompt, prompt_name: promptName,
@@ -1552,6 +1604,7 @@ class OzonProductCaptureWorkspace {
 			this.captureTasks.unshift({ name: task, capture: name, task_type: "redraw", status: "queued" });
 		}
 		void this.refreshTasks();
+		return { task, resultIds: result_ids };
 	}
 
 	async editRedrawGallery(current, action, parameters, files = []) {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Kanban, Editor, Willow, registerEditorItem } from "@svar-ui/react-kanban";
 import "@svar-ui/react-kanban/all.css";
+import { DescriptionField, ImagePreview, saveIdea } from "./idea_description";
 import "./idea_board.css";
 
 const BASE = "fengjing_app.fengjing_business.page.fengjing_idea_board.fengjing_idea_board";
@@ -23,17 +24,18 @@ const EDITOR_BAR = { items: [
 	{ comp: "icon", icon: "wxi-close", id: "close", title: "关闭" },
 	{ comp: "spacer" },
 	{ comp: "button", id: "delete", text: "删除", type: "danger" },
-	{ comp: "button", id: "save", text: "保存", type: "primary" },
+	{ comp: "button", id: "save-idea", text: "保存", type: "primary" },
 ] };
 
 function TimeField({ value }) {
 	return <div className="fjib-time-value">{value || "保存后自动生成"}</div>;
 }
 registerEditorItem("fjib-time", TimeField);
+registerEditorItem("fjib-description", DescriptionField);
 
 const EDITOR_ITEMS = [
 	{ comp: "text", key: "label", label: "想法", required: true },
-	{ comp: "textarea", key: "description", label: "说明" },
+	{ comp: "fjib-description", key: "body", label: "说明" },
 	{ comp: "richselect", key: "column", label: "进展", options: COLUMNS.map(({ id, label }) => ({ id, label })) },
 	{ comp: "richselect", key: "priority", label: "优先级", options: ["普通", "重要", "紧急"].map((id) => ({ id, label: id })) },
 	{ comp: "fjib-time", key: "creation", label: "新建时间" },
@@ -57,7 +59,7 @@ function isDraft(id) {
 function toDocument(card) {
 	return {
 		title: String(card.label || "").trim(),
-		details: card.description || "",
+		body: card.body || [card.description || ""],
 		status: card.column || "收集箱",
 		priority: card.priority || "普通",
 	};
@@ -74,13 +76,25 @@ function confirmDelete(label) {
 }
 
 function IdeaCard({ card }) {
+	const [preview, setPreview] = useState(null);
+	const parts = card.body || [card.description || ""];
+	const images = parts.filter((part) => part.url);
+	const text = parts.filter((part) => typeof part === "string").join(" ").trim();
 	return <div className="fjib-card">
 		<button type="button" className="fjib-card-menu" data-action="menu" aria-label="卡片菜单">···</button>
 		{card.priority !== "普通" && <div className="fjib-card-top">
 			<span className={`fjib-priority ${card.priority === "紧急" ? "urgent" : ""}`}>{card.priority}</span>
 		</div>}
 		<div className="fjib-card-title">{card.label || "新想法"}</div>
-		{card.description && <div className="fjib-card-description">{card.description}</div>}
+		{text && <div className="fjib-card-description">{text}</div>}
+		{images.length > 0 && <div className="fjib-thumbnails" onPointerDown={(e) => e.stopPropagation()}
+			onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+			{images.slice(0, 3).map((image, i) => <button type="button" key={i} onClick={() => setPreview(image.url)}>
+				<img src={image.url} draggable={false} loading="lazy" alt={`查看说明图片 ${i + 1}`} />
+			</button>)}
+			{images.length > 3 && <span>+{images.length - 3}</span>}
+			{preview && <ImagePreview src={preview} onClose={() => setPreview(null)} />}
+		</div>}
 		<div className="fjib-card-footer">
 			<div className="fjib-card-dates">
 				{isDraft(card.id) ? <span>保存后记录时间</span> : <>
@@ -102,6 +116,7 @@ function Board() {
 	const moveQueue = useRef(Promise.resolve());
 	const draftNumber = useRef(0);
 	const statusById = useRef(new Map());
+	const saving = useRef(new Set());
 
 	const reload = useCallback(async () => {
 		try {
@@ -117,16 +132,19 @@ function Board() {
 
 	const handleUpdate = useCallback(async (payload, instance) => {
 		const current = instance.getCards().find((item) => item.id === payload.id);
-		if (!current) return false;
+		if (!current || saving.current.has(payload.id)) return false;
 		const merged = { ...current, ...payload.card };
 		const data = toDocument(merged);
 		if (!data.title) {
 			window.frappe.show_alert({ message: "请填写想法标题", indicator: "orange" }, 5);
 			return false;
 		}
+		saving.current.add(payload.id);
+		const uploading = data.body.some((part) => part.url && !part.name);
+		if (uploading) window.frappe.dom?.freeze("正在保存图文说明…");
 		try {
 			if (isDraft(payload.id)) {
-				const saved = await call("save_card", { data: JSON.stringify(data) });
+				const saved = await saveIdea(`${BASE}.save_card`, data);
 				setTimeout(async () => {
 					try {
 						await instance.exec("delete-card", { id: payload.id });
@@ -144,15 +162,17 @@ function Board() {
 			if (data.status !== (statusById.current.get(payload.id) || current.column)) {
 				await call("move_card", { name: payload.id, column: data.status });
 			}
-			const saved = await call("save_card", { name: payload.id, data: JSON.stringify(data) });
+			const saved = await saveIdea(`${BASE}.save_card`, data, payload.id);
 			statusById.current.set(payload.id, saved.column);
 			payload.card = saved;
 			window.frappe.show_alert({ message: "想法已保存", indicator: "green" });
 			return true;
 		} catch (error) {
-			showError("保存想法", error);
-			await reload();
+			window.frappe.show_alert({ message: error.message || "保存失败，请重试", indicator: "red" }, 6);
 			return false;
+		} finally {
+			saving.current.delete(payload.id);
+			if (uploading) window.frappe.dom?.unfreeze();
 		}
 	}, [reload]);
 
@@ -186,6 +206,7 @@ function Board() {
 	const handleEditorAction = useCallback(({ item, values }) => {
 		const instance = apiRef.current;
 		if (!instance) return;
+		if (item.id === "save-idea" && values?.id) instance.exec("update-card", { id: values.id, card: { ...values } });
 		if (item.id === "delete" && values?.id) instance.exec("delete-card", { id: values.id });
 		if (item.id === "close" && isDraft(values?.id)) instance.exec("delete-card", { id: values.id });
 	}, []);
@@ -197,7 +218,7 @@ function Board() {
 			if (allowStoredAdd.current) return true;
 			payload.id = `${DRAFT_PREFIX}${Date.now()}-${++draftNumber.current}`;
 			payload.card = {
-				label: "", description: "", priority: "普通",
+				label: "", description: "", body: [""], priority: "普通",
 				column: "收集箱", ...payload.card,
 			};
 			payload.edit = true;

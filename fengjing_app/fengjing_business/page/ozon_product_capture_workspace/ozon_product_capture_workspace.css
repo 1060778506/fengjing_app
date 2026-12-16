@@ -88,8 +88,8 @@
 @media (prefers-reduced-motion: reduce) {
 	.ozon-capture :is(.ozon-capture-heading, .ozon-picture-modes, .ozon-picture-task-panel) .btn:enabled:active { transform: none; }
 }
-.ozon-capture [data-product-ai-progress] { display: block; margin-top: 6px; }
-.ozon-capture [data-product-ai-progress]:empty { display: none; }
+.ozon-capture :is([data-product-ai-progress], [data-template-download-status]) { display: block; margin-top: 6px; }
+.ozon-capture :is([data-product-ai-progress], [data-template-download-status]):empty { display: none; }
 .ozon-capture-template-name { align-self: center; min-width: 0; overflow-wrap: anywhere; }
 .ozon-capture-product { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr);
 	grid-template-areas: "title main videos" "detail review videos"; gap: 12px 16px; align-items: start;
@@ -210,6 +210,11 @@
 .ozon-capture-sku-video video { display: block; width: 100%; max-width: 320px; aspect-ratio: 16 / 9; object-fit: contain;
 	border-radius: 4px; background: #151515; }
 .ozon-capture-sku-video-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ozon-sku-video-drop { padding: 4px 7px; border: 1px dashed var(--border-color); border-radius: 4px;
+	background: var(--bg-color); color: var(--text-muted); font: inherit; font-size: 12px; white-space: nowrap; }
+.ozon-sku-video-drop:hover, .ozon-sku-video-drop:focus-visible, .ozon-sku-video-drop[data-drag-over] {
+	border-color: var(--primary); color: var(--text-color); }
+.ozon-sku-video-drop[data-drag-over] { background: color-mix(in srgb, var(--primary) 12%, var(--bg-color)); }
 .ozon-capture-sku-video [role="status"]:empty { display: none; }
 .ozon-template-options { display: grid; gap: 5px; max-height: 45vh; overflow: auto; margin-block: 8px; }
 .ozon-template-options button { text-align: start; white-space: normal; overflow-wrap: anywhere; }
@@ -348,6 +353,7 @@
 .ozon-picture-prompt-options button { max-width: 100%; white-space: normal; text-align: start; }
 .ozon-picture-prompt-options button[aria-pressed="true"] { border-color: var(--primary); background: var(--control-bg, var(--bg-color)); }
 .ozon-picture-editor footer { justify-content: flex-end; }
+.ozon-picture-form [data-clear-references] { margin-inline-end: auto; }
 .ozon-picture-editor [data-crop-panel] { display: grid; grid-template-columns: clamp(108px, 17vw, 200px) minmax(0, 1fr);
 	gap: 12px; min-height: 0; }
 .ozon-picture-crop-library { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); align-content: start; gap: 6px;

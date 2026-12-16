@@ -27,6 +27,7 @@ function drawingGroupMarkup(number) {
 				<div class="ozon-picture-prompt ozon-picture-prompt-options" data-draw-prompt-options role="group" aria-label="提示词方案" hidden></div>
 				<label class="ozon-picture-prompt">提示词<textarea name="prompt" class="form-control" rows="3" maxlength="24000" required></textarea></label>
 				<footer>
+					<button type="button" class="btn btn-default btn-sm" data-clear-references disabled>全部移除</button>
 					<small class="text-muted" data-redraw-count></small>
 					<button type="submit" class="btn btn-default btn-sm" data-run disabled>进行重绘</button>
 				</footer>
@@ -133,6 +134,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 	const groups = [];
 	const results = new Map(savedResults.map(row => [row.id, row]));
 	const selectedResults = new Set();
+	let taskStates = null;
 	const skuTargets = new Map();
 	for (const [sku, title] of skuLabels) {
 		skuTargets.set(`sku_main_${sku.slice(4)}`, `${title} · 主图`);
@@ -193,6 +195,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			const remove = () => {
 				group.skipped.delete(file);
 				group.selected.delete(file);
+				group.pending.delete(file);
 				saveSelection(group);
 				renderSelection(group);
 				update();
@@ -214,6 +217,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			checkbox.checked = !group.skipped.has(file);
 			checkbox.disabled = busy;
 			checkbox.addEventListener("change", () => {
+				group.pending.delete(file);
 				if (checkbox.checked) group.skipped.delete(file);
 				else group.skipped.add(file);
 				saveSelection(group);
@@ -230,13 +234,38 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 	const saveSelection = group => {
 		try {
 			localStorage.setItem(`${selectionKey}:${group.preset.id}`, JSON.stringify([...group.selected].map(file =>
-				[sourceKey(file), group.skipped.has(file)])));
+				[sourceKey(file), group.skipped.has(file), group.pending.get(file)])));
 		} catch { /* Selection still works when browser storage is unavailable. */ }
+	};
+	// A task may finish after the user has opened another preset or added more images.
+	// Operation IDs survive retries, including a retry submitted under a new task ID.
+	const releaseCompleted = group => {
+		if (!taskStates || !group.pending.size) return;
+		let changed = false;
+		for (const [file, { task, ids }] of group.pending) {
+			const state = taskStates.get(task);
+			if (state === "running" || state === "queued" || state === "cancelled") continue;
+			if (state !== "ready" && !(ids.length && ids.every(id => results.has(id)))) continue;
+			group.pending.delete(file);
+			group.selected.delete(file);
+			group.skipped.delete(file);
+			changed = true;
+		}
+		if (changed) {
+			saveSelection(group);
+			renderSelection(group);
+			if (!group.pending.size) group.status = "任务已完成，已清除本次选图。";
+		}
 	};
 	const renderResults = () => {
 		hoverPreview.hideWithin(output);
-		// Results are stored in completion order; reverse only the display.
-		const cards = [...results.values()].reverse().map(result => {
+		// Newest batch first, with each batch in the order selected under its prompt.
+		const ordered = [...results.values()].reverse().sort((a, b) => {
+			const [batchA, positionA] = a.result_order || ["", 0];
+			const [batchB, positionB] = b.result_order || ["", 0];
+			return batchB.localeCompare(batchA) || positionA - positionB;
+		});
+		const cards = ordered.map(result => {
 			const label = groups.find(group => group.preset.id === result.preset)?.preset.preset_name || result.preset_name;
 			const caption = [label, result.prompt_name, result.original ? "保留原图" : result.combined ? "合并生成" : result.applied ? "已应用" : ""]
 				.filter(Boolean).join(" · ");
@@ -463,13 +492,6 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			else optionsStatus = message;
 		});
 	};
-	const latestResult = (group, file) => {
-		if (group.skipped.has(file)) return;
-		const result = Array.from(results.values()).findLast(result => result.preset === group.preset.id &&
-			result.group === file.group && result.slot === file.slot && result.source === file.name);
-		return result && !result.original && !result.applied ? result : undefined;
-	};
-
 	const update = () => {
 		find("[data-close]").disabled = busy;
 		for (const button of dialog.querySelectorAll("[data-mode]")) button.disabled = busy;
@@ -484,6 +506,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			const promptCount = group.prompts.length;
 			group.form.elements.result_count.disabled = busy || !combined || promptCount > 1;
 			group.upload.disabled = busy || !open;
+			group.clear.disabled = busy || !open || !group.selected.size;
 			const imageCount = group.selected.size - group.skipped.size;
 			const needsAI = imageCount > 0;
 			const generationCount = (combined ? 1 : imageCount) * promptCount;
@@ -528,6 +551,7 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			if (busy || !activeGroup) return;
 			if (checkbox.checked) activeGroup.selected.add(file);
 			else {
+				activeGroup.pending.delete(file);
 				activeGroup.selected.delete(file);
 				activeGroup.skipped.delete(file);
 			}
@@ -875,11 +899,13 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			previewCount: field("[data-redraw-count]"),
 			prompts,
 			start: field("[data-run]"),
+			clear: field("[data-clear-references]"),
 			selection: field("[data-image-selection]"),
 			count: field("[data-draw-count]"),
 			upload: field("[data-reference-add]"),
 			picker: field("[data-reference-input]"),
 			selected: new Set(),
+			pending: new Map(),
 			skipped: new Set(),
 			status: "",
 		};
@@ -915,31 +941,33 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 		promptOptions.replaceChildren(...buttons);
 		promptOptions.hidden = !buttons.length;
 		const referenceGroup = `redraw_ref_${preset.id}`;
-		const addReferences = references => {
-			const known = new Set(Array.from(selected).filter(file => file.group === referenceGroup).map(file => file.slot));
-			for (const file of references) {
-				if (!known.has(file.slot)) selected.add({ ...file, group: referenceGroup, label: "手动参考图" });
-			}
-		};
-		addReferences(referenceImages(preset.id));
+		const asReference = file => ({ ...file, group: referenceGroup, label: "手动参考图" });
 		let saved;
 		try {
 			saved = JSON.parse(localStorage.getItem(`${selectionKey}:${preset.id}`));
-		} catch { /* Fall back to existing references and results. */ }
+		} catch { /* Start with an empty selection if storage is unavailable. */ }
 		if (Array.isArray(saved)) {
-			const available = new Map([...images, ...selected].map(file => [sourceKey(file), file]));
-			selected.clear();
-			for (const [key, skipped] of saved) {
+			const sources = [...images, ...referenceImages(preset.id).map(asReference)];
+			const available = new Map(sources.map(file => [sourceKey(file), file]));
+			for (const [key, skipped, pending] of saved) {
 				const file = available.get(key);
 				if (!file) continue;
 				selected.add(file);
 				if (skipped) group.skipped.add(file);
+				if (pending?.task && Array.isArray(pending.ids)) group.pending.set(file, pending);
 			}
-		} else {
-			for (const file of images) {
-				if (latestResult(group, file)) selected.add(file);
-			}
+			releaseCompleted(group);
 		}
+		group.clear.addEventListener("click", () => {
+			if (group.clear.disabled) return;
+			selected.clear();
+			group.skipped.clear();
+			group.pending.clear();
+			group.status = "";
+			saveSelection(group);
+			renderSelection(group);
+			update();
+		});
 		groups.push(group);
 		activeGroup ||= group;
 		group.toggle.addEventListener("click", () => {
@@ -951,8 +979,11 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 		const uploadReferences = files => {
 			if (!files.length) return;
 			void changePictures(group, async () => {
+				const previous = new Set(referenceImages(preset.id).map(file => file.slot));
 				const result = await editRedraw("upload_reference", { preset: preset.id }, files);
-				addReferences(result.images);
+				for (const file of result.images) {
+					if (!previous.has(file.slot)) selected.add(asReference(file));
+				}
 				saveSelection(group);
 				renderSelection(group);
 			});
@@ -1014,7 +1045,20 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 				const total = requests.reduce((sum, request) => sum + (request.count ?? 1), 0);
 				group.status = "正在提交任务…";
 				update();
-				await redraw(requests, values);
+				const submission = await redraw(requests, values);
+				if (submission?.task) {
+					let offset = 0;
+					// For merged references every input depends on the same set of outputs.
+					for (const file of batch) group.pending.set(file, { task: submission.task, ids: [] });
+					for (const request of requests) {
+						const end = offset + (request.count ?? 1);
+						const ids = submission.resultIds?.slice(offset, end) || [];
+						const inputs = request.references ? participating : [request.file];
+						for (const file of inputs) group.pending.get(file).ids.push(...ids);
+						offset = end;
+					}
+					saveSelection(group);
+				}
 				group.status = `已提交 ${total} 张图片，可在左侧任务栏查看进度。`;
 			});
 		});
@@ -1058,7 +1102,11 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 			const sourcePreview = sourceControls.get(cropImage)?.parentElement.querySelector("img");
 			if (sourcePreview) sourcePreview.src = cropImage.url;
 			for (const group of groups) {
-				if (group.selected.has(cropImage)) renderSelection(group);
+				if (group.selected.has(cropImage)) {
+					group.pending.delete(cropImage);
+					saveSelection(group);
+					renderSelection(group);
+				}
 			}
 			if (cropImage.group === "detail") detailCrop.replaceImage(cropImage);
 			renderResults();
@@ -1099,11 +1147,18 @@ export function openOzonImageEditor({ root, image, images, cropImages = [image],
 		update();
 	});
 	return {
+		updateTasks(tasks) {
+			if (!dialog.open) return;
+			taskStates = new Map(tasks.map(task => [task.name, task.status]));
+			for (const group of groups) releaseCompleted(group);
+			update();
+		},
 		updateResults(rows) {
 			if (!dialog.open) return;
 			results.clear();
 			for (const row of rows) results.set(row.id, row);
 			for (const id of selectedResults) if (!results.has(id)) selectedResults.delete(id);
+			for (const group of groups) releaseCompleted(group);
 			renderResults();
 			update();
 		},
