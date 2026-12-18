@@ -1307,6 +1307,8 @@ class FengjingTeamCalendarPage {
 				day: "日",
 				list: "列表",
 			},
+			// FullCalendar 7.2's classic theme wraps sections by default. Our grid positions the map.
+			toolbarLayout: "none",
 			headerToolbar: {
 				left: "prev,next today weatherPreview",
 				center: "title",
