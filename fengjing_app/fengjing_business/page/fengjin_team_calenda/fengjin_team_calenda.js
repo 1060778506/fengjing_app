@@ -1,5 +1,6 @@
 const FENGJING_CALENDAR_METHOD =
 	"fengjing_app.fengjing_business.page.fengjin_team_calenda.fengjin_team_calenda";
+const FENGJING_CALENDAR_SETTINGS = "Fengjin Team Calendar Settings";
 const FENGJING_CALENDAR_COLOR_PRESETS = [
 	{ label: "重要", color: "#ce2c2c" },
 	{ label: "运营", color: "#268c5c" },
@@ -314,6 +315,7 @@ class FengjingTeamCalendarPage {
 
 	hide() {
 		this.pageVisible = false;
+		this.clearEventDrag();
 		this.closeWindyMap();
 		document.body.classList.remove("fjtc-full-height-page");
 		this.cancelMapSelectionPointer();
@@ -1289,6 +1291,14 @@ class FengjingTeamCalendarPage {
 			eventStartEditable: true,
 			eventDurationEditable: true,
 			dayMaxEvents: true,
+			eventOrder: "sortDay,sortRank",
+			eventOrderStrict: true,
+			dragRevertDuration: 0,
+			eventDragStart: (info) => this.startEventDrag(info),
+			eventDragStop: (info) => this.finishEventDrag(info),
+			// A personal reorder is allowed even for a fixed or recurring event.
+			eventAllow: (drop, event) => event.extendedProps.can_write ||
+				(drop.start.getTime() === event.start.getTime() && drop.allDay === event.allDay),
 			displayEventEnd: true,
 			buttonText: {
 				today: "今天",
@@ -1325,11 +1335,16 @@ class FengjingTeamCalendarPage {
 			eventClick: (info) => this.openEventDialog(
 				info.event.extendedProps.event_name, {}, this.dateOnly(info.event.start)
 			),
-			eventDrop: (info) => this.persistCalendarMove(info),
+			eventDrop: (info) => {
+				// FullCalendar fires eventDrop just after eventDragStop for a change of date.
+				this.clearEventDrag();
+				return this.persistCalendarMove(info);
+			},
 			eventResize: (info) => this.persistCalendarMove(info, true),
 			eventDidMount: (info) => {
 				const props = info.event.extendedProps;
 				info.el.classList.add("fjtc-calendar-event");
+				info.el.dataset.fjtcEvent = info.event.id;
 				info.el.title = props.repeat_this_event
 					? `${info.event.title} · 重复日程`
 					: info.event.title;
@@ -1702,17 +1717,136 @@ class FengjingTeamCalendarPage {
 	async loadEvents(info, success, failure) {
 		try {
 			const endInclusive = new Date(info.end.getTime() - 1);
-			const response = await frappe.call({
-				method: `${FENGJING_CALENDAR_METHOD}.get_calendar_events`,
-				args: {
-					start: this.dateOnly(info.start),
-					end: this.dateOnly(endInclusive),
-				},
-			});
-			success(response.message || []);
+			const [response, settings] = await Promise.all([
+				frappe.call({
+					method: `${FENGJING_CALENDAR_METHOD}.get_calendar_events`,
+					args: {
+						start: this.dateOnly(info.start),
+						end: this.dateOnly(endInclusive),
+					},
+				}),
+				frappe.model.user_settings.get(FENGJING_CALENDAR_SETTINGS).catch((error) => {
+					this.showError("日程排序读取失败", error);
+					return {};
+				}),
+			]);
+			success(this.orderCalendarEvents(response.message || [], settings));
 		} catch (error) {
 			failure(error);
 			this.showError("日程读取失败", error);
+		}
+	}
+
+	orderCalendarEvents(events, settings) {
+		const days = new Map();
+		for (const event of events) {
+			const day = event.start.slice(0, 10);
+			if (!days.has(day)) days.set(day, []);
+			days.get(day).push(event);
+		}
+		for (const [day, entries] of days) {
+			const saved = settings?.[`event_order_${day}`];
+			const ranks = new Map(Array.isArray(saved) ? saved.map((id, i) => [id, i]) : []);
+			// New events follow the saved ones in FullCalendar's usual order.
+			entries.sort((a, b) =>
+				(ranks.get(a.id) ?? ranks.size) - (ranks.get(b.id) ?? ranks.size) ||
+				a.start.localeCompare(b.start) || (b.end || "").localeCompare(a.end || "") ||
+				Number(a.allDay) - Number(b.allDay) || a.title.localeCompare(b.title) ||
+				a.id.localeCompare(b.id)
+			);
+			entries.forEach((event, index) => {
+				event.extendedProps.sortDay = day;
+				event.extendedProps.sortRank = index;
+				event.startEditable = true;
+			});
+		}
+		return events;
+	}
+
+	startEventDrag({ event, view }) {
+		this.clearEventDrag();
+		if (view.type !== "dayGridMonth" && !event.allDay) return;
+		const day = this.dateOnly(event.start);
+		const entries = this.calendar.getEvents()
+			.filter((item) => this.dateOnly(item.start) === day)
+			.sort((a, b) => a.extendedProps.sortRank - b.extendedProps.sortRank);
+		const ids = entries.map((item) => item.id);
+		const visible = entries.filter((item) => view.type === "dayGridMonth" || item.allDay)
+			.map((item) => item.id);
+		if (visible.length < 2) return;
+		const move = (ev) => this.markEventDrop(ev);
+		this.eventDrag = { day, ids, visible, source: event.id, move };
+		document.addEventListener("mousemove", move, true);
+		document.addEventListener("touchmove", move, true);
+	}
+
+	markEventDrop(ev) {
+		const drag = this.eventDrag;
+		drag.target?.classList.remove("fjtc-drop-before", "fjtc-drop-after");
+		drag.target = null;
+		const point = ev.changedTouches?.[0] || ev;
+		if (!Number.isFinite(point.clientX) || !Number.isFinite(point.clientY)) return;
+		const hits = document.elementsFromPoint(point.clientX, point.clientY);
+		const cell = hits.find((el) => el.dataset.date);
+		if (cell && cell.dataset.date !== drag.day) return;
+		const isCandidate = (el) => el.dataset.fjtcEvent !== drag.source &&
+			drag.visible.includes(el.dataset.fjtcEvent) && this.container.contains(el);
+		let target = hits.find(isCandidate);
+		// The gap between two rows is also a valid insertion point.
+		if (!target && cell && !hits.some((el) => el.dataset.fjtcEvent === drag.source)) {
+			target = Array.from(this.container.querySelectorAll("[data-fjtc-event]")).find((el) => {
+				if (!isCandidate(el)) return false;
+				const rect = el.getBoundingClientRect();
+				return point.clientX >= rect.left && point.clientX <= rect.right &&
+					point.clientY >= rect.top - 5 && point.clientY <= rect.bottom + 5;
+			});
+		}
+		if (!target) return;
+		const rect = target.getBoundingClientRect();
+		const fraction = (point.clientY - rect.top) / rect.height;
+		drag.target = target;
+		drag.before = fraction < 0.4 || (fraction < 0.6 &&
+			drag.ids.indexOf(drag.source) > drag.ids.indexOf(target.dataset.fjtcEvent));
+		target.classList.add(drag.before ? "fjtc-drop-before" : "fjtc-drop-after");
+	}
+
+	clearEventDrag() {
+		const drag = this.eventDrag;
+		if (!drag) return;
+		document.removeEventListener("mousemove", drag.move, true);
+		document.removeEventListener("touchmove", drag.move, true);
+		drag.target?.classList.remove("fjtc-drop-before", "fjtc-drop-after");
+		this.eventDrag = null;
+	}
+
+	async finishEventDrag({ jsEvent }) {
+		const drag = this.eventDrag;
+		if (!drag) return;
+		this.markEventDrop(jsEvent);
+		// Let a simultaneous date move take precedence over sorting.
+		await Promise.resolve();
+		if (this.eventDrag !== drag) return;
+		this.clearEventDrag();
+		if (!drag.target) return;
+		const reordered = drag.visible.filter((id) => id !== drag.source);
+		const index = reordered.indexOf(drag.target.dataset.fjtcEvent) + (drag.before ? 0 : 1);
+		if (index === drag.visible.indexOf(drag.source)) return;
+		reordered.splice(index, 0, drag.source);
+		// Keep timed events in their slots when sorting the week or day all-day row.
+		let next = 0;
+		const ids = drag.ids.map((id) => drag.visible.includes(id) ? reordered[next++] : id);
+		try {
+			await frappe.call({
+				method: "frappe.model.utils.user_settings.save",
+				args: {
+					doctype: FENGJING_CALENDAR_SETTINGS,
+					user_settings: { [`event_order_${drag.day}`]: ids },
+				},
+				freeze: true,
+			});
+			this.calendar.refetchEvents();
+		} catch (error) {
+			this.showError("日程排序保存失败", error);
 		}
 	}
 
@@ -1727,6 +1861,18 @@ class FengjingTeamCalendarPage {
 	}
 
 	async openEventDialog(name = null, defaults = {}, occurrenceDate = null) {
+		if (this.openingEventDialog || this.eventDialog) return;
+		this.openingEventDialog = true;
+		try {
+			await this.showEventDialog(name, defaults, occurrenceDate);
+		} catch (error) {
+			this.showError("日程打开失败", error);
+		} finally {
+			this.openingEventDialog = false;
+		}
+	}
+
+	async showEventDialog(name, defaults, occurrenceDate) {
 		const detailDoctype = "Fengjin Team Calendar Event Detail";
 		const detailField = "custom_calendar_event_details";
 		let event = {
@@ -1758,6 +1904,7 @@ class FengjingTeamCalendarPage {
 			return;
 		}
 
+		if (!this.pageVisible || this.viewMode !== "calendar") return;
 		const { [detailField]: details, ...dialogValues } = event;
 		const readOnly = Boolean(name && !event.can_write);
 		const updateDetailItemName = async (gridRow) => {
@@ -1916,7 +2063,12 @@ class FengjingTeamCalendarPage {
 				dialog.set_value("color", currentTarget.dataset.color)
 			);
 		}
+		dialog.$wrapper.one("hidden.bs.modal", () => {
+			this.eventDialog = null;
+			this.calendar?.unselect();
+		});
 		dialog.show();
+		this.eventDialog = dialog;
 		await dialog.set_values({ ...dialogValues, repeat_yearly: Number(yearlyEnabled) });
 		updatePresetSelection(dialog.get_value("color"));
 
@@ -1962,7 +2114,7 @@ class FengjingTeamCalendarPage {
 				freeze: true,
 				freeze_message: "正在更新日程时间…",
 			});
-			if (yearlyResize) this.calendar?.refetchEvents();
+			this.calendar?.refetchEvents();
 			frappe.show_alert({ message: "日程时间已更新", indicator: "green" });
 		} catch (error) {
 			info.revert();
