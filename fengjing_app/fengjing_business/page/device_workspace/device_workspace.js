@@ -1,9 +1,8 @@
 (() => {
 	const api = "/api/method/fengjing_app.fengjing_business.device_service.exchange";
 	const tabs = {
-		screenshot: "窗口截图",
-		text: "文字共享",
-		clipboard: "剪贴板",
+		screenshot: "整屏截图",
+		text: "文字草稿",
 		screen: "实时屏幕",
 		hardware: "电脑信息",
 		file: "文件传输",
@@ -32,8 +31,8 @@
 		revoke: "撤销授权",
 		release: "设备解绑",
 		request: "请求共享",
-		offer: "设备发起共享",
-		accept: "接受邀请",
+		offer: "历史设备请求",
+		accept: "历史接收确认",
 		share: "设备确认共享",
 		stop: "工作台停止",
 		withdraw: "设备停止",
@@ -57,6 +56,7 @@
 		OFFLINE: "设备离线",
 		BUSY: "已有共享请求或会话",
 		UNSUPPORTED: "设备未接入此功能",
+		STALE_DISPLAY: "显示器已变更，请刷新后重新选择",
 		VIEWER_ONLY: "请在发起请求的页面查看",
 		DENIED: "无权访问",
 		EXPIRED: "内容已过期，请重新申请",
@@ -67,7 +67,7 @@
 		cancelled: "用户已取消",
 		connection_failed: "直连失败",
 		transfer_failed: "文件传输失败",
-		capture_failed: "窗口共享失败",
+		capture_failed: "屏幕共享失败",
 	};
 	const esc = (v) =>
 		String(v ?? "").replace(
@@ -94,8 +94,6 @@
 		screenshot:
 			'<path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><rect x="7" y="8" width="10" height="8" rx="1"/>',
 		text: '<path d="M4 7V4h16v3m-8-3v16m-4 0h8"/>',
-		clipboard:
-			'<rect x="5" y="4" width="14" height="17" rx="2"/><rect fill="var(--card-bg)" x="9" y="2" width="6" height="4" rx="1"/><path d="M9 11h6m-6 4h5"/>',
 		screen: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/>',
 		hardware:
 			'<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/><rect x="9" y="9" width="6" height="6"/>',
@@ -195,6 +193,10 @@
 				this.el(s).replaceChildren();
 		}
 		clearContent() {
+			clearTimeout(this.messageExpiry);
+			for (const url of this.messageURLs || []) URL.revokeObjectURL(url);
+			this.messageURLs = [];
+			this.receivedMessage = null;
 			if (this.blobURL) URL.revokeObjectURL(this.blobURL);
 			this.blobURL = null;
 			this.text = null;
@@ -287,7 +289,7 @@
 					const y = d.features[k];
 					return btn(
 						"tab",
-						icon(k) + l + (y.error ? " !" : y.state === "offered" ? " •" : y.active ? " ●" : ""),
+						icon(k) + l + (y.error ? " !" : y.active ? " ●" : ""),
 						k === f ? "chosen" : "",
 						'data-tab="' + k + '"',
 					);
@@ -300,6 +302,8 @@
 				d.online,
 				f,
 				{ ...x, remaining: 0 },
+				d.screen_v2,
+				x.id ? null : d.displays,
 				d.hardware_at,
 				d.hardware,
 			]);
@@ -308,6 +312,8 @@
 			if (this.rtc && (x.id !== this.rtc.id || !x.mine || !["connecting", "active"].includes(x.state)))
 				this.disconnect(false);
 			if (this.contentId && this.contentId !== x.id) this.clearContent();
+			if (this.receivedMessage && (!active || f !== "text" || this.receivedMessage.uuid !== d.uuid ||
+				(x.id && this.receivedMessage.id !== x.id))) this.clearContent();
 			const pane = this.el(".fd-pane");
 			if (d.binding === "Pending") {
 				pane.innerHTML =
@@ -332,17 +338,15 @@
 				return;
 			}
 			const hints = {
-				screenshot: "由电脑端选择窗口并确认一次截图。共享 15 分钟后自动清除。",
-				text: "仅接收在电脑端确认发送的文字草稿，保留 15 分钟。",
-				clipboard: "仅接收手动选择的文字或图片，保留 15 分钟。",
-				screen: "由电脑端选择窗口并显示共享提示，画面通过 WebRTC 直连，不录制。",
+				screenshot: "指定显示器后，由电脑端预览并确认发送一张整屏截图。共享 15 分钟后自动清除。",
+				text: "文字可单独发送，也可与图片、文件一起直传。请在 15 分钟内保存附件，离开页面或切换功能后会清空。",
+				screen: "电脑端确认后直连。自动模式优先保留文字细节，默认包含系统声音，可暂停或静音，不含麦克风。",
 				hardware: "电脑端确认后更新，仅保留最新一次共享的资料。",
 				file: "由电脑端选择单个文件，确认下载后直连传输，最大 128 MiB。",
 			};
 			const current = {
 				idle: "未共享",
 				requested: "等待电脑确认",
-				offered: "电脑发来邀请",
 				shared: "已共享",
 				connecting: "等待直连",
 				active: "直连会话",
@@ -350,9 +354,18 @@
 			const canRequest = x.supported && d.online && !x.error;
 			let controls = "";
 			if (x.state === "idle") {
-				if (f === "screen")
-					controls +=
-						'<select class="fd-quality" aria-label="画质"><option value="low">流畅</option><option value="balanced" selected>均衡</option><option value="high">高清</option></select>';
+				if (["screen", "screenshot"].includes(f)) {
+					const options = (d.displays || []).map((m) =>
+						'<option value="' + esc(m.key) + '">' + esc("显示器 " + m.number + (m.primary ? " · 主屏" : "") + " · " + m.width + " × " + m.height) + "</option>",
+					);
+					controls += '<select class="fd-display" aria-label="目标显示器">' +
+						(options.join("") || '<option value="">本机选择显示器</option>') + "</select>";
+				}
+				if (f === "screen") {
+					controls += '<select class="fd-quality" aria-label="画质">' +
+						(d.screen_v2 ? '<option value="auto" selected>自动 · 文字优先</option>' : "") +
+						'<option value="high">高清 1080p</option><option value="balanced">均衡 720p</option><option value="low">流畅 480p</option></select>';
+				}
 				controls += btn(
 					"request",
 					f === "hardware" ? "请求更新" : "请求共享",
@@ -360,18 +373,23 @@
 					canRequest ? "" : "disabled",
 				);
 			} else {
-				if (x.state === "offered") controls += btn("accept", "接受邀请", "primary");
+
 				if (x.mine && x.state === "shared") controls += btn("read", "查看内容");
 				if (x.mine && x.state === "connecting" && !this.rtc)
-					controls += btn("connect", f === "file" ? "确认接收并下载" : "开始观看", "primary");
+					controls += btn("connect", f === "file" ? "确认接收并下载" : f === "text" ? "接收消息" : "开始观看", "primary");
 				controls += btn(
 					"stop",
-					x.state === "offered" ? "拒绝" : x.state === "shared" ? "清除" : "停止",
+					x.state === "shared" ? "清除" : "停止",
 					"danger",
 				);
 			}
 			if (f === "hardware" && d.hardware_at) controls += btn("clear_hardware", "清除资料", "danger");
-			const detail = x.filename
+			const target = [
+				x.display ? "显示器 " + x.display.number + " · " + x.display.width + " × " + x.display.height : "",
+				({auto:"自动 · 文字优先",low:"流畅 480p", balanced:"均衡 720p", high:"高清 1080p"})[x.quality],
+				f==="screen" && x.id ? (x.system_audio ? "含系统声音" : x.audio_requested && x.state==="requested" ? "已申请系统声音" : "仅画面") : "",
+			].filter(Boolean).join(" · ");
+			const detail = x.kind === "bundle" ? x.attachments + " 个附件 · " + size(x.bytes) : x.filename
 				? esc(x.filename) + " · " + size(x.bytes)
 				: x.bytes
 					? size(x.bytes)
@@ -382,9 +400,9 @@
 				<div class="fd-grow"></div>${controls}</div><p class="fd-sub">${hints[f]}</p>
 				${x.error ? '<div class="fd-alert">' + esc(errors[x.error] || x.error) + "</div>" : ""}
 				${x.id && !x.mine ? "<p>此共享属于另一个工作台窗口，仅该窗口可以接收。</p>" : ""}
-				<strong>${detail}</strong><div class="fd-content"></div>`;
+				<strong>${esc(target) || detail}</strong><div class="fd-content"></div>`;
 			const body = this.el(".fd-content");
-			if (this.rtc || (this.contentId && this.contentId === x.id)) {
+			if (this.receivedMessage || this.rtc || (this.contentId && this.contentId === x.id)) {
 				if (node) body.replaceWith(node);
 				return;
 			}
@@ -406,7 +424,7 @@
 						? "客户端需要先声明支持此功能。"
 						: !d.online
 							? "电脑重新连接后可以发起请求。"
-							: "可在此发起请求，也可由电脑端主动邀请。",
+							: "请从工作台发起请求，在对应电脑上确认。",
 				);
 		}
 		showInfo(q) {
@@ -492,6 +510,12 @@
 			}
 			if (op === "manage") return this.manage();
 			if (op === "audit") return this.audit();
+			if (op === "clear-message") {
+				this.clearContent();
+				this.lastRender = "";
+				this.render();
+				return;
+			}
 			if (op === "copy") {
 				await navigator.clipboard.writeText(this.text);
 				frappe.show_alert("已复制");
@@ -506,7 +530,14 @@
 				}
 				return;
 			}
-			if (op === "request" && f === "screen") args.quality = this.el(".fd-quality").value;
+			if (op === "request" && ["screen", "screenshot"].includes(f)) {
+				const key = this.el(".fd-display")?.value;
+				if (key) args.display_key = key;
+			}
+			if (op === "request" && f === "screen") {
+				args.quality = this.el(".fd-quality").value;
+				if (this.d.screen_v2) args.audio_requested = true;
+			}
 			if (op === "read") {
 				const data = await this.rpc("read", args);
 				if (this.id !== uuid || this.tab !== f || this.d?.features[f].id !== x.id) return;
@@ -634,11 +665,123 @@
 			});
 			dlg.show();
 		}
+		async receiveMessage(r, x, body) {
+			const packet = new Blob(r.chunks);
+			const requireValid = (ok) => { if (!ok) throw Error("消息格式不正确"); };
+			const length = new DataView(await packet.slice(0,4).arrayBuffer()).getUint32(0);
+			requireValid(length > 0 && length <= 262144 && length + 4 < packet.size);
+			const meta = JSON.parse(await packet.slice(4,4+length).text());
+			requireValid(meta.version === 1 && typeof meta.text === "string" && new TextEncoder().encode(meta.text).length <= 32768);
+			requireValid(Array.isArray(meta.files) && meta.files.length === x.attachments && meta.files.length > 0 && meta.files.length <= 20);
+			let offset = length + 4;
+			const items = meta.files.map((file) => {
+				requireValid(typeof file.name === "string" && file.name.length && file.name.length <= 255 &&
+					!/[\\/\x00-\x1f]/.test(file.name) && ![".", ".."].includes(file.name));
+				requireValid(Number.isSafeInteger(file.size) && file.size > 0 && offset + file.size <= packet.size);
+				const image = typeof file.type === "string" && /^image\/(jpeg|png|webp|gif)$/.test(file.type);
+				const blob = packet.slice(offset, offset + file.size, image ? file.type : "application/octet-stream");
+				offset += file.size;
+				return { name:file.name, blob, image };
+			});
+			requireValid(offset === packet.size);
+			if (this.rtc !== r || this.id !== r.args.uuid || this.tab !== "text") return;
+			this.disconnect(true, true);
+			this.clearContent();
+			this.receivedMessage = { id:r.id, uuid:r.args.uuid };
+			this.text = meta.text;
+			body.innerHTML = '<div class="fd-row"><strong>已接收 · 仅本页临时保留 15 分钟</strong><div class="fd-grow"></div>' +
+				(meta.text ? btn("copy","复制文字") : "") + btn("clear-message","清空") + "</div>";
+			if (meta.text) {
+				const text = document.createElement("pre");
+				text.textContent = meta.text;
+				body.append(text);
+			}
+			for (const file of items) {
+				const url = URL.createObjectURL(file.blob);
+				this.messageURLs.push(url);
+				const row = document.createElement("div");
+				row.className = "fd-row fd-attachment";
+				if (file.image && file.blob.size <= 20*1024*1024) {
+					const img = document.createElement("img");
+					img.src = url; img.alt = file.name; img.loading = "lazy";
+					row.append(img);
+				}
+				const title = document.createElement("span"), link = document.createElement("a");
+				title.className = "fd-grow";
+				title.textContent = file.name + " · " + size(file.blob.size);
+				link.className = "fd-btn"; link.textContent = "下载"; link.href = url; link.download = file.name;
+				row.append(title,link);
+				body.append(row);
+			}
+			this.messageExpiry = setTimeout(() => {
+				this.clearContent(); this.lastRender = "";
+				if (this.d) this.render();
+			}, 15*60*1000);
+		}
+		screenPlayer(body, r, withAudio) {
+			const player = document.createElement("div");
+			player.className = "fd-player";
+			player.innerHTML = '<div class="fd-video-frame"><video playsinline disablepictureinpicture></video></div>' +
+				'<div class="fd-row fd-controls"><span class="fd-dimensions">正在连接…</span><div class="fd-grow"></div>' +
+				'<button type="button" class="fd-btn fd-speaker" hidden>开启声音</button>' +
+				'<button type="button" class="fd-btn fd-size">原尺寸</button>' +
+				'<button type="button" class="fd-btn fd-full">全屏</button>' +
+				'<button type="button" class="fd-btn fd-end danger">停止</button></div>';
+			const find = (selector) => player.querySelector(selector);
+			const video = find("video"), speaker = find(".fd-speaker"), full = find(".fd-full");
+			const dimensions = find(".fd-dimensions"), size = find(".fd-size");
+			const stream = new MediaStream();
+			video.muted = !withAudio;
+			video.srcObject = stream;
+			video.autoplay = true;
+			body.replaceChildren(player);
+			const refresh = () => {
+				if (video.videoWidth) dimensions.textContent = video.videoWidth + " × " + video.videoHeight + " · " +
+					(player.classList.contains("actual") ? "原尺寸" : "适应窗口");
+				speaker.hidden = !withAudio || !stream.getAudioTracks().length;
+				speaker.textContent = video.muted ? "开启声音" : "静音";
+				full.textContent = document.fullscreenElement === player ? "退出全屏" : "全屏";
+			};
+			video.onresize = video.onplaying = video.onvolumechange = player.onfullscreenchange = refresh;
+			size.onclick = () => {
+				size.textContent = player.classList.toggle("actual") ? "适应窗口" : "原尺寸";
+				refresh();
+			};
+			full.onclick = async () => {
+				try {
+					if (document.fullscreenElement === player) await document.exitFullscreen();
+					else await player.requestFullscreen();
+				} catch { this.warn("浏览器未允许全屏，请使用原尺寸查看。"); }
+			};
+			find(".fd-end").onclick = () => { if (this.rtc === r) { this.disconnect(true); this.refresh(); } };
+			speaker.onclick = async () => {
+				video.muted = !video.muted;
+				try { await video.play(); } catch { video.muted = true; }
+				refresh();
+			};
+			r.cleanup = () => {
+				for (const track of stream.getTracks()) { track.onended = null; track.stop(); }
+				video.pause(); video.srcObject = null;
+			};
+			return (track) => {
+				stream.addTrack(track);
+				refresh();
+				if (stream.getVideoTracks().length && (!withAudio || stream.getAudioTracks().length)) {
+					video.play().catch(() => {
+						if (this.rtc !== r) return;
+						video.muted = true;
+						refresh();
+						video.play().catch(() => this.warn("播放被浏览器阻止，请重新连接。"));
+					});
+				}
+			};
+		}
 		disconnect(notify, complete = false) {
 			const r = this.rtc;
 			if (!r) return;
 			this.rtc = null;
 			clearTimeout(r.timer);
+			r.cleanup?.();
 			r.pc.close();
 			r.chunks = [];
 			this.el(".fd-content")?.replaceChildren();
@@ -659,7 +802,7 @@
 				this.disconnect(false);
 				this.rpc("stop", {
 					...args,
-					reason: f === "file" ? "transfer_failed" : "connection_failed",
+					reason: f === "screen" ? "connection_failed" : "transfer_failed",
 				}).catch(() => {});
 				this.warn("直连中断。请检查两台设备是否可互通，再重新发起。");
 			};
@@ -670,19 +813,17 @@
 				if (pc.connectionState === "connected") clearTimeout(r.timer);
 				if (["failed", "closed"].includes(pc.connectionState)) fail();
 			};
+			const expected = new Set(x.system_audio === true ? ["video", "audio"] : ["video"]);
+			const receive = f === "screen" ? this.screenPlayer(body, r, x.system_audio === true) : null;
 			pc.ontrack = (e) => {
-				if (f !== "screen" || e.track.kind !== "video" || this.rtc !== r) return fail();
-				const video = document.createElement("video");
-				video.autoplay = true;
-				video.muted = true;
-				video.playsInline = true;
-				video.srcObject = new MediaStream([e.track]);
+				if (!receive || this.rtc !== r || !expected.delete(e.track.kind)) return fail();
 				e.track.onended = fail;
-				body.replaceChildren(video);
+				receive(e.track);
 			};
 			pc.ondatachannel = (e) => {
 				const ch = e.channel;
-				if (f !== "file" || r.channel || ch.label !== "fj-file-v1" || !ch.ordered || this.rtc !== r)
+				const bundle = f === "text" && x.kind === "bundle";
+				if ((!bundle && f !== "file") || r.channel || ch.label !== (bundle ? "fj-message-v1" : "fj-file-v1") || !ch.ordered || this.rtc !== r)
 					return fail();
 				r.channel = ch;
 				ch.binaryType = "arraybuffer";
@@ -694,7 +835,13 @@
 				progress.value = 0;
 				ch.onmessage = (event) => {
 					if (this.rtc !== r) return;
+					if (r.finishing) return fail();
 					if (event.data === "end" && r.received === x.bytes) {
+						r.finishing = true;
+						if (bundle) {
+							this.receiveMessage(r, x, body).catch(fail);
+							return;
+						}
 						const a = document.createElement("a");
 						a.href = URL.createObjectURL(
 							new Blob(r.chunks, { type: "application/octet-stream" }),

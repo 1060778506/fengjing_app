@@ -90,11 +90,8 @@ class TestDeviceService(unittest.TestCase):
 
 	def test_consent(self):
 		self.bind()
-		for f in ("text", "clipboard"):
-			args = dict(feature=f, **self.call("offer", feature=f, confirmed=True))
-			with self.assertRaisesRegex(svc.Problem, "STATE"):
-				self.call("share", **args, kind="text", text="test", confirmed=True)
-			self.call("accept", **args)
+		for f in ("text",):
+			args = dict(feature=f, **self.call("request", feature=f))
 			with self.assertRaisesRegex(svc.Problem, "CONSENT_REQUIRED"):
 				self.call("share", **args, kind="text", text="test")
 			self.call("share", **args, kind="text", text="private draft", confirmed=True)
@@ -147,7 +144,7 @@ class TestDeviceService(unittest.TestCase):
 		self.bind()
 		buf = io.BytesIO()
 		Image.new("RGB", (5, 7)).save(buf, "PNG")
-		for feature in ("screenshot", "clipboard"):
+		for feature in ("screenshot",):
 			args = dict(feature=feature, **self.call("request", feature=feature))
 			with self.assertRaisesRegex(svc.Problem, "BAD_IMAGE"):
 				self.call("share", **args, confirmed=True, kind="image", image=b"not an image")
@@ -158,6 +155,20 @@ class TestDeviceService(unittest.TestCase):
 			self.assertEqual(svc.base64.b64decode(self.call("read", **args)["png"]), buf.getvalue())
 			self.call("withdraw", **args)
 			self.assertFalse(frappe.db.exists("File", file.name))
+
+	def test_screen_audio_negotiation(self):
+		head = "v=0\r\na=fingerprint:x\r\na=candidate:x\r\na=ice-ufrag:x\r\na=ice-pwd:x\r\n"
+		video = "m=video 9 RTP/AVP 96\r\na=sendonly\r\n"
+		audio = "m=audio 9 RTP/AVP 111\r\na=sendonly\r\n"
+		offer = head + video + audio
+		self.assertEqual(svc._sdp(offer, "screen", system_audio=True), offer)
+		answer = offer.replace("sendonly", "recvonly")
+		self.assertEqual(svc._sdp(answer, "screen", answer=True, system_audio=True), answer)
+		with self.assertRaisesRegex(svc.Problem, "BAD_SDP"):
+			svc._sdp(offer, "screen")
+		for invalid in [offer + audio, head + audio, head + video + audio.replace("sendonly", "sendrecv")]:
+			with self.assertRaisesRegex(svc.Problem, "BAD_SDP"):
+				svc._sdp(invalid, "screen", system_audio=True)
 
 	def test_expiry_and_reject(self):
 		self.bind()
@@ -170,7 +181,7 @@ class TestDeviceService(unittest.TestCase):
 		svc._expire(doc, svc._dict(doc.sessions_json), svc.now_datetime() + timedelta(seconds=125))
 		self.assertEqual(self.call("detail")["features"]["file"]["state"], "idle")
 		with self.assertRaisesRegex(svc.Problem, "TOO_LARGE"):
-			self.call("offer", feature="file", confirmed=True, filename="a", bytes=svc.MAX_FILE + 1)
+			svc._file_meta({"filename": "a", "bytes": svc.MAX_FILE + 1})
 
 	def test_same_account_devices(self):
 		self.bind()

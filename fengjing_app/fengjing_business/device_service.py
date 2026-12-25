@@ -16,7 +16,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 DEVICE = "Fengjing Device"
 LOG = "Fengjing Device Log"
-FEATURES = ("screenshot", "text", "clipboard", "screen", "hardware", "file")
+FEATURES = ("screenshot", "text", "screen", "hardware", "file")
 RTC = ("screen", "file")
 SECTIONS = ("system", "cpu", "board", "memory", "gpu", "disks", "displays", "network", "identifiers")
 DEVICE_CALLS = {
@@ -24,7 +24,6 @@ DEVICE_CALLS = {
 	"sign_in_device",
 	"confirm_binding",
 	"heartbeat",
-	"offer",
 	"share",
 	"decline",
 	"failure",
@@ -43,7 +42,6 @@ DESK_CALLS = {
 	"revoke",
 	"unbind",
 	"request",
-	"accept",
 	"stop",
 	"read",
 	"answer",
@@ -160,16 +158,37 @@ def _put(key, value, ttl):
 	frappe.db.after_rollback.add(lambda: frappe.cache.delete_value(key))
 
 
+def _displays(items):
+	"""Only transient references and display dimensions, never device names or hardware IDs."""
+	require(isinstance(items, list) and len(items) <= 16)
+	keys = set()
+	for number, row in enumerate(items, 1):
+		require(isinstance(row, dict) and set(row) == {"key", "number", "primary", "width", "height"})
+		key = row["key"]
+		require(isinstance(key, str) and re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", key))
+		require(key not in keys and type(row["number"]) is int and row["number"] == number)
+		require(type(row["primary"]) is bool)
+		require(all(type(row[k]) is int and 0 < row[k] <= 65536 for k in ("width", "height")))
+		keys.add(key)
+	return items
+
+
 def _capabilities(p):
 	supported = p.get("supported")
 	issues = p.get("issues", {})
+	# Ignore the retired capability in older clients' heartbeats only.
+	if isinstance(supported, list) and len(supported) <= len(FEATURES) + 1:
+		supported = [k for k in supported if k != "clipboard"]
+		if isinstance(issues, dict):
+			issues = {k: v for k, v in issues.items() if k != "clipboard"}
 	require(isinstance(supported, list) and len(supported) <= len(FEATURES))
 	require(all(isinstance(f, str) and f in FEATURES for f in supported))
 	require(
 		isinstance(issues, dict)
 		and all(k in supported and isinstance(v, str) and v in ISSUES for k, v in issues.items())
 	)
-	return {"supported": sorted(set(supported)), "issues": issues}
+	return {"supported": sorted(set(supported)), "issues": issues,
+		"displays": _displays(p.get("displays", [])), "screen_v2": p.get("screen_v2") is True}
 
 
 def _hardware(data):
@@ -339,13 +358,15 @@ def _summary(d, sessions, now, device=False):
 				{
 					k: v
 					for k, v in s.items()
-					if k in ("id", "state", "kind", "bytes", "quality", "filename", "origin")
+					if k in ("id", "state", "kind", "bytes", "attachments", "quality", "display", "filename", "origin", "audio_requested", "system_audio")
 				}
 			)
 			x.update(mine=mine, remaining=max(0, _deadline(s) - _clock(now)))
 		features[f] = x
 	summary["features"] = features
 	if not device:
+		summary["screen_v2"] = cap.get("screen_v2") is True
+		summary["displays"] = cap.get("displays", []) if summary["online"] else []
 		summary.update(hardware=_dict(d.hardware), hardware_at=_stamp(d.hardware_at))
 	return summary
 
@@ -395,14 +416,16 @@ def _file_meta(p):
 	return {"filename": name, "bytes": size}
 
 
-def _sdp(value, feature, answer=False):
-	# A single non-trickle media section. The browser receives, never captures.
+def _sdp(value, feature, answer=False, system_audio=False):
+	# Exactly one display and optionally one approved playback track. Desk receives only.
 	require(isinstance(value, str) and value.startswith("v=0") and len(value.encode()) <= 65536, "BAD_SDP")
-	media = [l for l in value.splitlines() if l.startswith("m=")]
-	kind = "video" if feature == "screen" else "application"
+	sections = re.split(r"(?m)^m=", value)[1:]
+	kinds = ["video"] if feature == "screen" else ["application"]
+	if system_audio:
+		require(feature == "screen", "BAD_SDP")
+		kinds.append("audio")
 	require(
-		len(media) == 1
-		and media[0].startswith("m=" + kind + " ")
+		[part.partition(" ")[0] for part in sections] == kinds
 		and "a=fingerprint:" in value
 		and "a=candidate:" in value
 		and "a=ice-ufrag:" in value
@@ -411,33 +434,44 @@ def _sdp(value, feature, answer=False):
 	)
 	if feature == "screen":
 		direction = "a=recvonly" if answer else "a=sendonly"
-		require(
-			[
-				line
-				for line in value.splitlines()
-				if line in ("a=recvonly", "a=sendonly", "a=sendrecv", "a=inactive")
-			]
-			== [direction],
-			"BAD_SDP",
-		)
+		directions = ("a=recvonly", "a=sendonly", "a=sendrecv", "a=inactive")
+		for part in sections:
+			require([line for line in part.splitlines() if line in directions] == [direction], "BAD_SDP")
+		require([line for line in value.splitlines() if line in directions] == [direction] * len(kinds), "BAD_SDP")
 	return value
 
 
+def _direct(f, s):
+	return f in RTC or (f == "text" and s.get("kind") == "bundle")
+
+
 def _payload(d, f, s, p, t):
-	if f in RTC:
+	if f == "text" and p.get("kind") == "bundle":
+		require(type(p.get("attachments")) is int and 1 <= p["attachments"] <= 20)
+		require(type(p.get("bytes")) is int and 4 < p["bytes"] <= MAX_FILE, "TOO_LARGE")
+		require("text" not in p and "filename" not in p)
+		s.update(kind="bundle", attachments=p["attachments"], bytes=p["bytes"])
+	if _direct(f, s):
 		require(p.get("visible") is True, "CONSENT_REQUIRED")
 		if f == "file":
 			meta = _file_meta(p)
 			if s.get("filename"):
 				require(all(meta[k] == s[k] for k in meta), "FILE_CHANGED")
 			s.update(meta)
+		with_audio = p.get("system_audio", False)
+		require(type(with_audio) is bool)
+		if with_audio:
+			require(f == "screen" and s.get("audio_requested") is True, "CONSENT_REQUIRED")
+		offer = _sdp(p.get("sdp"), f, system_audio=with_audio)
+		if f == "screen":
+			s["system_audio"] = with_audio
 		s.update(state="connecting", desk_seen=t, device_seen=t, expires=t + 1800)
-		_put(_cache_key(d.name, s["id"]), {"offer": _sdp(p.get("sdp"), f)}, 1800)
+		_put(_cache_key(d.name, s["id"]), {"offer": offer}, 1800)
 		return
 	kind = p.get("kind")
 	require(
-		(kind == "image" and f in ("clipboard", "screenshot"))
-		or (kind == "text" and f in ("text", "clipboard"))
+		(kind == "image" and f == "screenshot")
+		or (kind == "text" and f == "text")
 	)
 	if kind == "image":
 		payload = _store_picture(d, s, _image())
@@ -456,14 +490,14 @@ def _read(d, s, action, p, f, t):
 	data = _cached(key)
 	require(data, "EXPIRED")
 	if action == "answer":
-		require(f in RTC and s["state"] == "connecting", "STATE")
-		_put(key, {"answer": _sdp(p.get("sdp"), f, answer=True)}, s["expires"] - t)
+		require(_direct(f, s) and s["state"] == "connecting", "STATE")
+		_put(key, {"answer": _sdp(p.get("sdp"), f, answer=True, system_audio=s.get("system_audio", False))}, s["expires"] - t)
 		s.update(state="active", desk_seen=t)
 		return {"accepted": True}
 	if action == "receive_answer":
-		require(f in RTC and s["state"] == "active" and "answer" in data, "STATE")
+		require(_direct(f, s) and s["state"] == "active" and "answer" in data, "STATE")
 		return {"sdp": data["answer"]}
-	if f in RTC:
+	if _direct(f, s):
 		require(s["state"] == "connecting" and "offer" in data, "STATE")
 		return {"sdp": data["offer"]}
 	require(s["state"] == "shared", "STATE")
@@ -489,24 +523,29 @@ def _sharing(d, p, sessions, now, action, device):
 	extra = {}
 	changes = {}
 	cap = _dict(d.capabilities)
-	if action in ("request", "offer"):
+	if action == "request":
+		require(not device, "DENIED")
 		require(_online(d, now), "OFFLINE")
 		require(f in cap.get("supported", []), "UNSUPPORTED")
 		require(not s, "BUSY")
-		if device:
-			require(p.get("confirmed") is True, "CONSENT_REQUIRED")
 		s = dict(
 			id=uuid.uuid4().hex,
-			state="offered" if device else "requested",
+			state="requested",
 			expires=t + 120,
-			origin="device" if device else "desk",
-			viewer=None if device else _viewer(),
+			origin="desk",
+			viewer=_viewer(),
 		)
 		if f == "screen":
-			s["quality"] = p.get("quality", "balanced")
-			require(s["quality"] in ("low", "balanced", "high"))
-		if f == "file" and device:
-			s.update(_file_meta(p))
+			modern = cap.get("screen_v2") is True
+			s["quality"] = p.get("quality", "auto" if modern else "balanced")
+			require(s["quality"] in ("low", "balanced", "high", "auto"))
+			s["audio_requested"] = p.get("audio_requested", modern)
+			require(type(s["audio_requested"]) is bool)
+			require(modern or (s["quality"] != "auto" and not s["audio_requested"]), "UNSUPPORTED")
+		if f in ("screen", "screenshot") and p.get("display_key") is not None:
+			selected = next((row for row in cap.get("displays", []) if row["key"] == p["display_key"]), None)
+			require(selected, "STALE_DISPLAY")
+			s["display"] = selected
 		sessions[f] = s
 		auth = "pending"
 	elif action == "clear_hardware" or (action == "withdraw" and f == "hardware" and not p.get("session_id")):
@@ -517,11 +556,10 @@ def _sharing(d, p, sessions, now, action, device):
 		auth = "revoked"
 	else:
 		require(s and p.get("session_id") == s["id"], "STALE_SESSION")
-		if action == "accept":
-			require(s["state"] == "offered", "STATE")
-			s.update(state="requested", viewer=_viewer(), expires=t + 120)
-			auth = "accepted"
-		elif action == "share":
+		if action == "share":
+			require(device, "DENIED")
+			if s.get("display"):
+				require(s["display"] in cap.get("displays", []), "STALE_DISPLAY")
 			require(s["state"] == "requested", "STATE")
 			require(p.get("confirmed") is True, "CONSENT_REQUIRED")
 			require(f in cap.get("supported", []), "UNSUPPORTED")
@@ -537,8 +575,8 @@ def _sharing(d, p, sessions, now, action, device):
 			if action == "failure" or (action == "stop" and p.get("reason")):
 				reason = p.get("reason")
 				require(isinstance(reason, str) and reason in ISSUES)
-			auth = "denied" if action == "decline" or s["state"] == "offered" else "stopped"
-			if f == "file" and s["state"] == "active" and p.get("completed") is True and action == "stop":
+			auth = "denied" if action == "decline" else "stopped"
+			if (f == "file" or s.get("kind") == "bundle") and s["state"] == "active" and p.get("completed") is True and action == "stop":
 				auth = "received"
 			_erase(d, s)
 			del sessions[f]
@@ -750,7 +788,7 @@ def exchange(packet=None):
 			require(
 				action == "share"
 				and packet.get("kind") == "image"
-				and packet.get("feature") in ("screenshot", "clipboard"),
+				and packet.get("feature") == "screenshot",
 				"BAD_IMAGE",
 			)
 		data = _dispatch(user, action, packet, device, name)

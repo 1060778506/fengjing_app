@@ -308,6 +308,20 @@
 	max-height: 55vh;
 	object-fit: contain;
 }
+.fj-dev .fd-attachment {padding:10px;border:1px solid var(--fd-line);border-radius:10px;margin:8px 0}
+.fj-dev .fd-attachment span {overflow-wrap:anywhere;user-select:text}
+.fj-dev .fd-content .fd-attachment img {width:clamp(90px,30%,300px);max-height:200px;margin:0;border-radius:6px;object-fit:contain}
+.fj-dev .fd-player {display:flex;flex-direction:column;border-radius:10px;overflow:hidden;background:#111820;color:#eff5f7}
+.fj-dev .fd-video-frame {display:flex;overflow:auto;max-height:72vh;min-height:120px}
+.fj-dev .fd-player video {display:block;width:100%;max-width:100%;height:auto;max-height:72vh;margin:auto;object-fit:contain}
+.fj-dev .fd-player.actual video {width:auto;height:auto;flex:none;max-width:none;max-height:none}
+.fj-dev .fd-player:fullscreen {width:100%;height:100%;border-radius:0}
+.fj-dev .fd-player:fullscreen .fd-video-frame {flex:1;min-height:0;max-height:none}
+.fj-dev .fd-player:fullscreen:not(.actual) video {width:100%;height:100%;max-height:100%}
+.fj-dev .fd-controls {background:#17232e;padding:9px 12px;gap:7px;font-size:13px}
+.fj-dev .fd-controls .fd-btn {background:#273847;color:white;border-color:#455463}
+.fj-dev .fd-controls .fd-end {color:#ffbfbf}
+.fj-dev .fd-controls .fd-btn:hover {background:#43515f}
 .fj-dev .fd-content progress {
 	width: 100%;
 	accent-color: var(--fd-accent);
@@ -361,3 +375,5 @@
 		flex-basis: 100%;
 	}
 }
+
+.fj-dev .fd-ops select { max-width:100%; min-height:32px; padding:4px 8px; }
