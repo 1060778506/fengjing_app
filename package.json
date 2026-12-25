@@ -6,17 +6,17 @@
   },
   "dependencies": {
     "@antv/x6": "^3.1.8",
-    "@blocknote/core": "^0.58.0",
-    "@blocknote/mantine": "^0.58.0",
-    "@blocknote/react": "^0.58.0",
+    "@blocknote/core": "^0.59.0",
+    "@blocknote/mantine": "^0.59.0",
+    "@blocknote/react": "^0.59.0",
     "@excalidraw/excalidraw": "^0.18.1",
-    "@mantine/core": "^9.9.1",
-    "@mantine/hooks": "^9.9.1",
+    "@mantine/core": "^9.9.2",
+    "@mantine/hooks": "^9.9.2",
     "@mantine/utils": "^6.0.22",
     "@svar-ui/react-kanban": "^2.7.0",
-    "@tiptap/pm": "^3.31.3",
-    "@univerjs/preset-sheets-core": "1.7.0-alpha.0",
-    "@univerjs/presets": "1.7.0-alpha.0",
+    "@tiptap/pm": "^3.35.3",
+    "@univerjs/preset-sheets-core": "1.7.0",
+    "@univerjs/presets": "1.7.0",
     "bootstrap-icons": "^1.13.2",
     "d3-force": "^3.0.1",
     "echarts": "^6.1.0",
@@ -25,6 +25,6 @@
     "react-dom": "^19.3.1",
     "rxjs": "^7.8.2",
     "temporal-polyfill": "^1.0.9",
-    "three": "^0.187.0"
+    "three": "^0.188.0"
   }
 }

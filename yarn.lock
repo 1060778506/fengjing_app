@@ -25,10 +25,10 @@
   resolved "https://registry.npmmirror.com/@babel/runtime/-/runtime-7.29.20.tgz#76c66c3663ede8bdd57081980007a5938f78331c"
   integrity sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==
 
-"@blocknote/core@^0.58.0":
-  version "0.58.0"
-  resolved "https://registry.npmmirror.com/@blocknote/core/-/core-0.58.0.tgz#7360d0835f7700e66cac6039207b9d4b672bfe12"
-  integrity sha512-wGfNE4sgMq7UIZ0MNMihx1ioz1GrmpooOr6xv60F9In7MC/iVdMEpyDGGKjKjGDJfbMnxSLu76IOMqLS/+GUQQ==
+"@blocknote/core@^0.59.0":
+  version "0.59.0"
+  resolved "https://registry.npmmirror.com/@blocknote/core/-/core-0.59.0.tgz#0800ca7d7b55830e06ebb6e972426273806f3f46"
+  integrity sha512-noCGja+wmXSz+qmNlhCsGDZ4MDaglXjaJfTSxYjgXFhd2su+WwKOJ6H+ZFHa3DdN9b5aYuJTz/9adfXUQt0KUQ==
   dependencies:
     "@handlewithcare/prosemirror-inputrules" "^0.1.4"
     "@shikijs/types" "^4.4.3"
@@ -42,6 +42,7 @@
     "@tiptap/extensions" "^3.31.4"
     "@tiptap/pm" "^3.31.4"
     lib0 "1.0.0-rc.36"
+    prosemirror-gapcursor "^1.4.1"
     prosemirror-highlight "^0.15.3 || ^0.16"
     prosemirror-model "^1.25.11"
     prosemirror-state "^1.4.4"
@@ -50,25 +51,26 @@
     prosemirror-view "^1.42.5"
     react-fast-compare "^3.2.3"
 
-"@blocknote/mantine@^0.58.0":
-  version "0.58.0"
-  resolved "https://registry.npmmirror.com/@blocknote/mantine/-/mantine-0.58.0.tgz#35833a91ba4ecffda083d31fadfcc7b2c008f89f"
-  integrity sha512-YzNPC9JDckez7v0v34UPnfG7J1u1AVo8DMPPVUWbOvO2lcnXMHyzodGL7jS9fQtVa3K7v2MsJOxY4fvzyUMHoQ==
+"@blocknote/mantine@^0.59.0":
+  version "0.59.0"
+  resolved "https://registry.npmmirror.com/@blocknote/mantine/-/mantine-0.59.0.tgz#4f95ecf0358a8508c1dbcba176f06d2e452d0d13"
+  integrity sha512-u/hhhbIVlh/n+SsqaH9oaaj8FOP2uy7krUMrgK7BwwkKogXwDc3H1MTaO65x9gUr9CuLpjOYVZ3ZIb5kCfqR0Q==
   dependencies:
-    "@blocknote/core" "^0.58.0"
-    "@blocknote/react" "^0.58.0"
+    "@blocknote/core" "^0.59.0"
+    "@blocknote/react" "^0.59.0"
 
-"@blocknote/react@^0.58.0":
-  version "0.58.0"
-  resolved "https://registry.npmmirror.com/@blocknote/react/-/react-0.58.0.tgz#c60659337d9a7768a3249e0601dfbcfed09a4143"
-  integrity sha512-DRAezuNbigh/ui9A2YjQyC9lFPgACUHak32+JsycXSlH2hcsr1eWwdHeIuBcXagOctmPltiLp/tcosdyrFXRvA==
+"@blocknote/react@^0.59.0":
+  version "0.59.0"
+  resolved "https://registry.npmmirror.com/@blocknote/react/-/react-0.59.0.tgz#7c9b8ec83d20b7dbaa3b4ab34e7e6a085caf707b"
+  integrity sha512-HkVYAmJumzwvvfcPUzGVQqSnkoGGl6Z45fNO/sIZZEa4GqRTuD94YEpzXGCimwrzuGhfSNp0OgeeTBy80RPwXQ==
   dependencies:
-    "@blocknote/core" "^0.58.0"
+    "@blocknote/core" "^0.59.0"
     "@floating-ui/react" "^0.27.18"
     "@tiptap/core" "^3.31.4"
     "@tiptap/pm" "^3.31.4"
     "@tiptap/react" "^3.31.4"
     frimousse "^0.4.0"
+    prosemirror-gapcursor "^1.4.1"
     react-fast-compare "^3.2.3"
     use-sync-external-store "1.6.0"
   optionalDependencies:
@@ -183,11 +185,6 @@
   resolved "https://registry.npmmirror.com/@excalidraw/random-username/-/random-username-1.1.0.tgz#6f388d6a9708cf655b8c9c6aa3fa569ee71ecf0f"
   integrity sha512-nULYsQxkWHnbmHvcs+efMkJ4/9TtvNyFeLyHdeGxW0zHs6P+jYVqcRff9A6Vq9w9JXeDRnRh2VKvTtS19GW2qA==
 
-"@flatten-js/interval-tree@1.1.3":
-  version "1.1.3"
-  resolved "https://registry.npmmirror.com/@flatten-js/interval-tree/-/interval-tree-1.1.3.tgz#7d9b4bb92042c6bbcefae5bbb822b5ec3c073e88"
-  integrity sha512-xhFWUBoHJFF77cJO1D6REjdgJEMRf2Y2Z+eKEPav8evGKcLSnj1ud5pLXQSbGuxF3VSvT1rWhMfVpXEKJLTL+A==
-
 "@floating-ui/core@^1.8.1":
   version "1.8.1"
   resolved "https://registry.npmmirror.com/@floating-ui/core/-/core-1.8.1.tgz#280e4e669f5fb71b3e039801c29d8d3ef7c4c495"
@@ -279,10 +276,10 @@
   resolved "https://registry.npmmirror.com/@js-sdsl/ordered-map/-/ordered-map-4.4.2.tgz#9299f82874bab9e4c7f9c48d865becbfe8d6907c"
   integrity sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw==
 
-"@mantine/core@^9.9.1":
-  version "9.9.1"
-  resolved "https://registry.npmmirror.com/@mantine/core/-/core-9.9.1.tgz#d33beee7e0cd6b138d263db1f88a0deae02191e5"
-  integrity sha512-lYIznzrcdky/bdUKU4ThX7ixaMioqwNIVkSr11SAQZF6OSbHJO2N3IFttT4b+7RI4tAFAKF4AAQFt9rnvl35bw==
+"@mantine/core@^9.9.2":
+  version "9.9.2"
+  resolved "https://registry.npmmirror.com/@mantine/core/-/core-9.9.2.tgz#6c68c2c8f14af858b1b265519f43e42ff0fcb2de"
+  integrity sha512-DhzRQO9TJDHTAyfhWcMKufWrjl9hfGUibD7rVKSAezHzz65UZn/m0ZniFogYhMtRarQiGYK+WU1xTvBYM9XrWA==
   dependencies:
     "@floating-ui/react" "^0.27.20"
     clsx "^2.1.1"
@@ -290,10 +287,10 @@
     react-remove-scroll "^2.7.2"
     type-fest "^5.10.0"
 
-"@mantine/hooks@^9.9.1":
-  version "9.9.1"
-  resolved "https://registry.npmmirror.com/@mantine/hooks/-/hooks-9.9.1.tgz#fcc91718ec66c28e40f0b77eb73fed221facd5df"
-  integrity sha512-kugNec0Gd0Q5o0sRAQjPRHX+ItbYf42KkjaWS4b8WzQB9BCznpWaZvBjenOF6eTgwjnId0rjiI8GmSVE04yMMw==
+"@mantine/hooks@^9.9.2":
+  version "9.9.2"
+  resolved "https://registry.npmmirror.com/@mantine/hooks/-/hooks-9.9.2.tgz#4dcab9927b039d670bcc535a833b28b218378290"
+  integrity sha512-1CC1enLKlQ8n9x5lAV/ejhL+Wq8ie6Jtu8oSRiHuVJ0wjKRo+5I5y5ApRbuFVDImCkZBRsmKAMmcHw1d2Itg2w==
 
 "@mantine/utils@^6.0.22":
   version "6.0.22"
@@ -313,11 +310,6 @@
   integrity sha512-n12NohV3mrUyUL2o93IgG/ifeW9FTyeJn3zDxkhwa8MJ9Fxg3HQMlA3RiGmD/3UnJvheztkjjQAjA2T4LmUcpw==
   dependencies:
     "@chevrotain/types" "~11.1.2"
-
-"@noble/hashes@1.8.0":
-  version "1.8.0"
-  resolved "https://registry.npmmirror.com/@noble/hashes/-/hashes-1.8.0.tgz#cee43d801fcef9644b11b8194857695acd5f815a"
-  integrity sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==
 
 "@protobufjs/aspromise@^1.1.1", "@protobufjs/aspromise@^1.1.2":
   version "1.1.2"
@@ -929,9 +921,9 @@
   integrity sha512-gfiIWTTtCgsc9NdT89uJy7FVFpWQrmDUkhM1sPrT4t3EXuNTUzUH7g2HoLm3VH8IMOFoBCQ6E5bM8UMtIl+vzQ==
 
 "@shikijs/types@^4.4.3":
-  version "4.6.1"
-  resolved "https://registry.npmmirror.com/@shikijs/types/-/types-4.6.1.tgz#3296c839c59ecc3d4dea637439f906cd1a738fe7"
-  integrity sha512-0YTw9HSOBrPd+z8JzPr/z5HUWd8MqDDnud3zPtovcjtn+qxdEr03eWNRIN63PFDPZHfWeDEsi1J8r15LuENaPA==
+  version "4.8.2"
+  resolved "https://registry.npmmirror.com/@shikijs/types/-/types-4.8.2.tgz#fa69d9bfc957f4e5478777b1c35eec6160ec298b"
+  integrity sha512-j1C8J7ZlbQSzjye9hN28dYqO5NZw4D3ri8MQ8GdAThSqpk7Ib1QEKaV6s9LB3RZJfwFGeH4CGnaIWX8pBG90yA==
   dependencies:
     "@shikijs/vscode-textmate" "^10.1.0"
     "@types/hast" "^3.0.5"
@@ -1103,61 +1095,61 @@
     "@svar-ui/react-core" "2.6.1"
 
 "@tiptap/core@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/core/-/core-3.35.2.tgz#4fbd4aeee09a8966c4ad92d14887ff6137917eef"
-  integrity sha512-6Fndv0Pz1pEMneVUzwtf+RpwrU+6YzjR9Ic7JOdSJzHsI+Q6LJwT7Q/hTvkmYdYQLr9FnG4F4VSUO7Gznqalqw==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/core/-/core-3.35.3.tgz#6cf806d9de9a09320cd4810fb3b0c31f634c080e"
+  integrity sha512-19yPUOZOP9lw3Jyok97qTHFM4mFgan7RoNmT8HXo4aPiH66opOzTSPDMwKhCkUBnDuS5/GEH9kjD8E8AFThXRQ==
 
 "@tiptap/extension-bold@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-bold/-/extension-bold-3.35.2.tgz#aab1f83a83d2c6131b5809e7541ad798ca0df1ae"
-  integrity sha512-8rdYAdbIdG4PG0XlIidE55DahtFwQ+CXb3G4CEekxG0LE9+kalqqeZS25BLsp9PJFgZ9U/O3vTR8A1UdMjsZLA==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-bold/-/extension-bold-3.35.3.tgz#ae6ecfdd3e7800c3e01990cc9c34e09f8ec13f38"
+  integrity sha512-462Ltz2x7UarED5Zr+mKc4oa4Jk6UrPsPdjvv0RrnhGwvIc76cLULMojZFfuagPXeIGjAGV5boRWmeSVNr1ggA==
 
-"@tiptap/extension-bubble-menu@3.35.2":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-bubble-menu/-/extension-bubble-menu-3.35.2.tgz#a3f898beb5a4cc220b786cf0f8a45935471bdc44"
-  integrity sha512-1Prc19k75sNLUa7cJLTcsdKx1h2uH53DN3ycs3X72DtvyxSdeKZ1aTTG0zK4cCpflXoouU7yuV3wrmLwtSl2SA==
+"@tiptap/extension-bubble-menu@3.35.3":
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-bubble-menu/-/extension-bubble-menu-3.35.3.tgz#2bd83bc601463c93e90b6c9cea1bfe58e6f0ef41"
+  integrity sha512-U7PSIwF7g/S/IjaxffPixFXch5amy0vrusM8E8Mb4hjJeLbT/ONv0R3Q+rj+3Woql7wcD6DE3kAAM/gY1jwM3A==
   dependencies:
     "@floating-ui/dom" "^1.0.0"
 
 "@tiptap/extension-code@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-code/-/extension-code-3.35.2.tgz#083603fe9062662f4f2d3a193834542970a72f76"
-  integrity sha512-Sho3xUIXIisthI5IoGG03HaX1x0yHhKw4VjM5xW7CWogOWqrHA+2WKBSckgB9VT5nE93NCfeJINGfNrorg0iaA==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-code/-/extension-code-3.35.3.tgz#ddceb194355022876b382395b48ad46855df11c5"
+  integrity sha512-EHo7wJ0Jlzf/4pmBRtzB22F2cPshuzinZdIwPaezUq+em7JWLDjHewYH2tKg+nyph5QvrBLBrz1OjYt4SVMVjQ==
 
-"@tiptap/extension-floating-menu@3.35.2":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-floating-menu/-/extension-floating-menu-3.35.2.tgz#a519a85730dfd09ca0709bbec63fcb068dd578eb"
-  integrity sha512-FRsHNpRIiShDONXZVNY+nkbgW49l0Li4YtrCn4DjkKHS6LCA+6vMwisg97wELm62f+wkbr/9tON0OkIpefTnCg==
+"@tiptap/extension-floating-menu@3.35.3":
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-floating-menu/-/extension-floating-menu-3.35.3.tgz#50dbe3af55d38cfc2568e5b2f7732faa5b0cf623"
+  integrity sha512-Lu8Y91DPQ8VwuoGmyB3eNOFRQVKEBNoIN+oEjLtCgp/FwYbredTpWxYRFUYTpWP5gdyd2dSPBO9v5slE25Ly0w==
 
 "@tiptap/extension-italic@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-italic/-/extension-italic-3.35.2.tgz#959bff94d2ccc082fe4a4b5d551b0aa69d7f1226"
-  integrity sha512-YwYqP23v/5+vwvIqWndu50RiU/ICBSuR0J+UAi+U8PxthqVXxOgDwF4Bq6DoyfnRrP8ijHSD79ph7NgQ5NX1KQ==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-italic/-/extension-italic-3.35.3.tgz#668eb0aff9fad9e6cb4c3a05fbf51552c223d235"
+  integrity sha512-22dQ/mK6wa81lICPfJnd8XRXjZUix+uZDrOo7B6eg3G9enuPbwEhXVvKr97vcN25Fqa1XitV6L4KgpMnEsKkXQ==
 
 "@tiptap/extension-strike@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-strike/-/extension-strike-3.35.2.tgz#0d2ffeb16da373d2e629d46d75692bde0af5088a"
-  integrity sha512-lDdhjOIUuCEYbSEZp6O0IbqI7N0HXTlY4ttFCB93u8z1hEBdyv0AF0UIJ9YDYHecpgxT5g80nEdcpr4hF9vp1w==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-strike/-/extension-strike-3.35.3.tgz#2a6590719a6c13ca03286224971bce02832aab3a"
+  integrity sha512-w+sAF+0DKTTYpigcSysjCeZ6/aw6RLexIybp9NUJg/hKugOU5Xb05ZpeUyFCWl1OkZICsqkTPPnL/kTmNtKhnA==
 
 "@tiptap/extension-text@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-text/-/extension-text-3.35.2.tgz#ad1e2114838efdab164c25f71336b2bfbf6d3196"
-  integrity sha512-b9aehUvpjOidl0OmzIMmoGQt1NSEBCtfHE553b6t19Z0WWUI5UGhUyeVz7FSqK02w446nb+e5V9ukA4fd1QXew==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-text/-/extension-text-3.35.3.tgz#c8f8e2381b458e734ffd0216144d3d7d988145bd"
+  integrity sha512-WpF8yYta1vI1S7EooFEbfh1A+OMmxfnLBogVOg0oMpvdF7joxikUb0RdMQ7A20tiFTERvzdhPx9irPXMSFvr6g==
 
 "@tiptap/extension-underline@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extension-underline/-/extension-underline-3.35.2.tgz#0ae5493952ec99e32916f6e436bce02c0263191e"
-  integrity sha512-/3p6AKKRhUR2fm5QgfrdqQr9JlZXtelMmsa4LOLWue3HvHV41hHoffryTwgNvBD+e5C1tecOsJmYkSqK4+ptvQ==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extension-underline/-/extension-underline-3.35.3.tgz#696526d161ac8ac3fb1e702f78d213dbd5f83a33"
+  integrity sha512-1lP5TZil1Kbf4PmHYFKgKdCt0HguHUxaDtOot7IFJp5SY1iuyVowuamvx2EwAdSU+QYt3AzW6xK8JmaDFYPCMg==
 
 "@tiptap/extensions@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/extensions/-/extensions-3.35.2.tgz#fe3de89d20b5e6782196f3f837e0880fc4f5ff34"
-  integrity sha512-0xxjrKEPoSA6O7vzeSYQ8Li/+fephjdDDrtU9jj5OglcWx9MSk9fx6YlCeVE993C1Cj0RAtangP/eWrlwyYnRg==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/extensions/-/extensions-3.35.3.tgz#86b40ad97647f11c8e3d3fb2da833230048ca30b"
+  integrity sha512-BE1WnssGBAmpRmJjsigauAImV29TQu8Fm9ovZrQv9MFLCg894Tefc7kPanhCvHfKm/gAP1ulHh7erynynCYgsw==
 
-"@tiptap/pm@^3.31.3", "@tiptap/pm@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/pm/-/pm-3.35.2.tgz#c3b948fd01c4aaa3866cede3aee9b6f836917c88"
-  integrity sha512-7lCaZ79YKAOeRpIiVu6gboTNRsV3AMmD5y7z1WAwmudd7rup0bK7lo+gkRh5IBz1/MCRr8QLBlop5QllpKZ6Pw==
+"@tiptap/pm@^3.31.4", "@tiptap/pm@^3.35.3":
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/pm/-/pm-3.35.3.tgz#c1d895fc399b63038ea0349f6445986399a1aef3"
+  integrity sha512-4zKEl6cjLywBCx0cgoEIswka2DzSFJLdYITWdcuGFJGo+kgIt+FqVaNgN/IUesW9Qbfl669JNEdELKsbzFwaHg==
   dependencies:
     prosemirror-changeset "^2.4.4"
     prosemirror-commands "^1.7.2"
@@ -1174,16 +1166,16 @@
     prosemirror-view "^1.42.6"
 
 "@tiptap/react@^3.31.4":
-  version "3.35.2"
-  resolved "https://registry.npmmirror.com/@tiptap/react/-/react-3.35.2.tgz#febed044a59903717d34d05ae9dbd19afe9dcf4c"
-  integrity sha512-2YvmeSdsjK1qYeh86SDWoieeqmV6jxpUZzTf37xwHJu89thj3+V4EdiOeNzTN2g/ZxQpQK6JJFh5AxQQ5VtO+w==
+  version "3.35.3"
+  resolved "https://registry.npmmirror.com/@tiptap/react/-/react-3.35.3.tgz#e85accc10364174b9448c9d43047b5382f5fde8a"
+  integrity sha512-PQ8bCpfEddvU9rbJG24N9Pr0ijOV8vsh2Qm2qvOSO9Ppn8DxWrmLzCNI5HqYVv/anjPrOQZ5cCbnwHs7XTsbdA==
   dependencies:
     "@types/use-sync-external-store" "^0.0.6"
     fast-equals "^5.3.3"
     use-sync-external-store "^1.4.0"
   optionalDependencies:
-    "@tiptap/extension-bubble-menu" "3.35.2"
-    "@tiptap/extension-floating-menu" "3.35.2"
+    "@tiptap/extension-bubble-menu" "3.35.3"
+    "@tiptap/extension-floating-menu" "3.35.3"
 
 "@types/d3-array@*":
   version "3.2.2"
@@ -1434,22 +1426,22 @@
   resolved "https://registry.npmmirror.com/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz#60be8d21baab8c305132eb9cb912ed497852aadc"
   integrity sha512-zFDAD+tlpf2r4asuHEj0XH6pY6i0g5NeAHPn+15wk3BV6JA69eERFXC1gyGThDkVa1zCyKr5jox1+2LbV/AMLg==
 
-"@univerjs/core@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/core/-/core-1.7.0-alpha.0.tgz#dc73ad0d137e1b0ed981bd331f515ca88c22ae91"
-  integrity sha512-csax+bPKVLoOqbzjB5Xzbv7fhLScWTMD38UVLG6pTPM25t58whxMDa4Xvva9e8Trw3WwwV5SV2Co7Umnl0p9ig==
+"@univerjs/core@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/core/-/core-1.7.0.tgz#bdc9024c8ddc56faec47215da05ab2d41396193d"
+  integrity sha512-4z0f8j0JvYkJdQA0sTGH6+j1Qj05SEoXxikMwzhqWlqBIj9ZzB+sXASc509nL88maSScGbx4OJh1/Vnal0ssUw==
   dependencies:
-    "@univerjs/protocol" "1.7.0-alpha.0"
-    "@univerjs/themes" "1.7.0-alpha.0"
+    "@univerjs/protocol" "1.7.0"
+    "@univerjs/themes" "1.7.0"
     "@wendellhu/redi" "1.1.3"
     kdbush "^4.1.0"
     lodash-es "^4.18.1"
     ot-json1 "^1.0.2"
 
-"@univerjs/design@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/design/-/design-1.7.0-alpha.0.tgz#93e4fdfbc4bb2c9fee14c6aa19386fb5aad8228a"
-  integrity sha512-yi/S8pAbb4Q6WoLci4o1BTcLcj5E0rzuBDn/TTqXuM/2JGLnisxQtXkx9+1amQBmHMidxWURLaT2OYJlfwd1QQ==
+"@univerjs/design@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/design/-/design-1.7.0.tgz#56a705a1e15839ef86642b9289305a241030709e"
+  integrity sha512-qWFpYlDo0V+DkyyZYbSWkF7lk8LhRxgouV3S0Jg/G+Fn+jXkHZqP17uak59z/eZ7kBBpjrefalAFPYtJ+1zveQ==
   dependencies:
     "@radix-ui/react-dialog" "^1.3.1"
     "@radix-ui/react-direction" "^1.2.0"
@@ -1458,229 +1450,227 @@
     "@radix-ui/react-popover" "^1.3.1"
     "@radix-ui/react-separator" "^1.2.0"
     "@radix-ui/react-slot" "^1.5.0"
-    "@univerjs/icons" "1.51.0"
+    "@univerjs/icons" "1.53.0"
     class-variance-authority "^0.7.1"
 
-"@univerjs/docs-ui@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/docs-ui/-/docs-ui-1.7.0-alpha.0.tgz#ebb86f3a4ed7fa42e4f7a1dab469ecf7101d96b7"
-  integrity sha512-RZz6ymq02KIzRA9jOqFUsRiW5Lz9kNZ/8V6vksmmrx+YM6vhHdAPCBe29GqTSe5NOhYFOXOGTz41kemNQLm6AQ==
+"@univerjs/docs-ui@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/docs-ui/-/docs-ui-1.7.0.tgz#0810c1167326a12b2480c8d3edb672653c47bf5c"
+  integrity sha512-Npo992cjJDUqzR7zhjIo61ZUWmWUuQ0JXCefDlJwS6quvo9F0v30bbxxAcCZvL5G/QzMTFboqk4vWyWEQEK9Pg==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/design" "1.7.0-alpha.0"
-    "@univerjs/docs" "1.7.0-alpha.0"
-    "@univerjs/drawing" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/icons" "1.51.0"
-    "@univerjs/protocol" "1.7.0-alpha.0"
-    "@univerjs/ui" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/design" "1.7.0"
+    "@univerjs/docs" "1.7.0"
+    "@univerjs/drawing" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/icons" "1.53.0"
+    "@univerjs/protocol" "1.7.0"
+    "@univerjs/ui" "1.7.0"
 
-"@univerjs/docs@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/docs/-/docs-1.7.0-alpha.0.tgz#d9de1dd0f889578712d6a9be5dbc36811c680f52"
-  integrity sha512-zUGZbZwoVKOPvfHe4SNn5onrQVFpdc7RR9dVE739fBN3Aw0ua3nT8M0ALvfzYDauBGp7GrUGQFIA9Zy1ksSXjA==
+"@univerjs/docs@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/docs/-/docs-1.7.0.tgz#8e4586898a461fb6866feb7d9da0db023deb8795"
+  integrity sha512-2vEM3d+JZGXcMG2Q9ukXcqGTfGyezlybN7JTbfvNJ5rsEnlYbyui61GVLS9GGsNd19TlBNLSNFv5KxM8us2Ezg==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/protocol" "1.7.0-alpha.0"
-    "@univerjs/rpc" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/protocol" "1.7.0"
+    "@univerjs/rpc" "1.7.0"
 
-"@univerjs/drawing@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/drawing/-/drawing-1.7.0-alpha.0.tgz#27a0ca39c0a9c1a708081b29cea474740cf4c3a5"
-  integrity sha512-rreASUezpjOIklE74v6jFC9zzQPTqcYRm6WyNsE2wR3P1ecKFrYWM5BBOZ/kRQDHDL9FQCa/GgPXOwptn8iPAA==
+"@univerjs/drawing@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/drawing/-/drawing-1.7.0.tgz#fdb592c39e718b01fa13d2b96cc2d89494c1ba2f"
+  integrity sha512-5nD84oF8eLT2LU8GXUp7vymlglw48fD2Mwxvah26ygmGmClG4E2FoJ1ASL2CBUb/MKn0io8rGPOw1G5Z32C/ag==
   dependencies:
-    "@noble/hashes" "1.8.0"
-    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
 
-"@univerjs/engine-formula@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/engine-formula/-/engine-formula-1.7.0-alpha.0.tgz#2333db39e6e5726040b5327a4d56cb63b17e9a75"
-  integrity sha512-YXvCQIU0x7xc6Oj/dDtOMNi0G1wECEMnbAx7boDFdowfq7DKfRugc3ZW+rwORFv0GBxiqrwhmZNn/Cymlv5ogA==
+"@univerjs/engine-formula@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/engine-formula/-/engine-formula-1.7.0.tgz#3288c17e5cab14f4b603511c5a59e3468c2f175f"
+  integrity sha512-bWNb2IsUi1cITv5DY4jG7dgwOR2XsbigovuT9AfXkGuPS1MkiP4LBgQShGKezFvT67y1bYuiNJ4fh2UwNji1LA==
   dependencies:
-    "@flatten-js/interval-tree" "1.1.3"
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/rpc" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/rpc" "1.7.0"
     decimal.js "^10.6.0"
 
-"@univerjs/engine-render@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/engine-render/-/engine-render-1.7.0-alpha.0.tgz#4513b4f460f83650d41741643f1530e7c32dc162"
-  integrity sha512-U44TSa7/jd8p/QK4vwYCgE16R3vYGDzg/bHiGrtbhA3zvpSChCisfb147XZdx4IA8OVDQMT249Z0V0Eg7ur9kg==
+"@univerjs/engine-render@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/engine-render/-/engine-render-1.7.0.tgz#d8763cf2e9efd83be73dd1f3d75ec5ee768132ef"
+  integrity sha512-84Apzg6xETZfxJAKISkEDhMTaBfwM00yt1Sf6xGcQGatxVCHs5cPwId3+V5eWpVxQL6gE4flLvUieS8hTP8PAg==
   dependencies:
     "@floating-ui/dom" "^1.8.0"
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/icons-svg" "1.51.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/icons-svg" "1.53.0"
     franc-min "^6.2.0"
 
-"@univerjs/icons-svg@1.51.0":
-  version "1.51.0"
-  resolved "https://registry.npmmirror.com/@univerjs/icons-svg/-/icons-svg-1.51.0.tgz#1ce9f761b851d8c2392f966d9798edcb05393a94"
-  integrity sha512-h946y0ylL/ldFmDBTPVWB11wbhd/XSDyynujHSIfO7SwDkOU5riHj7Az1s0qaIjAJUCFlRUmdXiyDS+wa5LC1w==
+"@univerjs/icons-svg@1.53.0":
+  version "1.53.0"
+  resolved "https://registry.npmmirror.com/@univerjs/icons-svg/-/icons-svg-1.53.0.tgz#ee63b8e03baaeb73bedffd5c27606d109fd01c31"
+  integrity sha512-j4o+P7IaYfvSvQUmVTTmIFZI3zHAeOM+/4HQzfET0J5jfYLmTgGVxGtG7BNoJBAXAmlayypV+tW5kugA+TyKvw==
 
-"@univerjs/icons@1.51.0":
-  version "1.51.0"
-  resolved "https://registry.npmmirror.com/@univerjs/icons/-/icons-1.51.0.tgz#8fe0c77d116b1242cc678ad132f1e4c2f4c431c8"
-  integrity sha512-M/zYr3oABV0t+U0MK4RtuxiRV6RTBJXvQlgtcJ7vg7FCuwqDfgrek+WnYyJez1d/wLI2JToQyBE4dyc1ghuCBw==
+"@univerjs/icons@1.53.0":
+  version "1.53.0"
+  resolved "https://registry.npmmirror.com/@univerjs/icons/-/icons-1.53.0.tgz#75642e088616dfa05a0ea2a39ba0d2e237c0b743"
+  integrity sha512-XmSn7O+EXW7n2ekE6q6N0WJrd35rwOPH1BZGmHyU+aORX+JJXuJJQgST+9mJdbcAAAO4d1W1lgnOSe/coc4B6w==
 
-"@univerjs/network@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/network/-/network-1.7.0-alpha.0.tgz#e197ce1ebebb56e1c677f40c7fb12d52e0ae2f47"
-  integrity sha512-RTdpkX2x4FZYQRWAbPBwTIQz+9o2pouBYBjlgVi6HCMvfK2leTZCYybl6COTx+motNzNWeKfxXrlJkhDUDRfkA==
+"@univerjs/network@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/network/-/network-1.7.0.tgz#35028fc6f057524ecdca75625d45b9e9e8caf6d2"
+  integrity sha512-Kcvj7kW3IaIhOh7h6hrx3RZAuiqrQfJJpfum4dY8BTgyXcCYuaJaksFyg2Q2lFtyZ2ObHhGzEVqfuvGFR7hezw==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
 
-"@univerjs/preset-sheets-core@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/preset-sheets-core/-/preset-sheets-core-1.7.0-alpha.0.tgz#eb587df2ceec1a97a07b8a2c69612abb0ee17fb4"
-  integrity sha512-Y6+hh+lmknsXXT7UnHNDzHTUfCX0fL15upKSk88RxKntRB4ybEOek8Tfz2iy8MY1XyqVXiyYfgsubSlLPGOKaQ==
+"@univerjs/preset-sheets-core@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/preset-sheets-core/-/preset-sheets-core-1.7.0.tgz#0977f66b8a1ed94f20736e689f1755f8bd756e91"
+  integrity sha512-xIsVsjeaLwLml6CjJ3gu+gBo5x3hcEpXmL0+DIo18cAE9AVbHc45/2CXhW5UGULu83ucdALKA43izj93yqOusw==
   dependencies:
-    "@univerjs/design" "1.7.0-alpha.0"
-    "@univerjs/docs" "1.7.0-alpha.0"
-    "@univerjs/docs-ui" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/network" "1.7.0-alpha.0"
-    "@univerjs/rpc" "1.7.0-alpha.0"
-    "@univerjs/sheets" "1.7.0-alpha.0"
-    "@univerjs/sheets-formula" "1.7.0-alpha.0"
-    "@univerjs/sheets-formula-ui" "1.7.0-alpha.0"
-    "@univerjs/sheets-numfmt" "1.7.0-alpha.0"
-    "@univerjs/sheets-numfmt-ui" "1.7.0-alpha.0"
-    "@univerjs/sheets-ui" "1.7.0-alpha.0"
-    "@univerjs/ui" "1.7.0-alpha.0"
+    "@univerjs/design" "1.7.0"
+    "@univerjs/docs" "1.7.0"
+    "@univerjs/docs-ui" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/network" "1.7.0"
+    "@univerjs/rpc" "1.7.0"
+    "@univerjs/sheets" "1.7.0"
+    "@univerjs/sheets-formula" "1.7.0"
+    "@univerjs/sheets-formula-ui" "1.7.0"
+    "@univerjs/sheets-numfmt" "1.7.0"
+    "@univerjs/sheets-numfmt-ui" "1.7.0"
+    "@univerjs/sheets-ui" "1.7.0"
+    "@univerjs/ui" "1.7.0"
 
-"@univerjs/presets@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/presets/-/presets-1.7.0-alpha.0.tgz#5867267c591d11b7e966cca01f3fd989fbf3cdb5"
-  integrity sha512-5RDGqY8e35DYKkzEINxWuoMgxTtIM5jwXMDt0MYa7t+GpShF+4pKekZvlw29GE5POfyHIx6G0LAYN/T+FkinmA==
+"@univerjs/presets@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/presets/-/presets-1.7.0.tgz#edd424719ba28a9b76eaa19485be0202dede4320"
+  integrity sha512-wKkvyjjxpFB8YdGVruFntcfkzh5GcHW3q6RxEth4jgu/8v0aADEz27Gyud+fyelXHf1dDdJf+rSvwjDfUhYing==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/drawing" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/network" "1.7.0-alpha.0"
-    "@univerjs/protocol" "1.7.0-alpha.0"
-    "@univerjs/rpc" "1.7.0-alpha.0"
-    "@univerjs/telemetry" "1.7.0-alpha.0"
-    "@univerjs/themes" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/drawing" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/network" "1.7.0"
+    "@univerjs/protocol" "1.7.0"
+    "@univerjs/rpc" "1.7.0"
+    "@univerjs/telemetry" "1.7.0"
+    "@univerjs/themes" "1.7.0"
 
-"@univerjs/protocol@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/protocol/-/protocol-1.7.0-alpha.0.tgz#f1f8ea01e7f57f5142df9d11de2a8fab32d34699"
-  integrity sha512-KxtlJj/sj0gg6rra+zQ2YKTdiTHTwgjHg8pRHsnVkoKqNx91xJj+IHegoRTbUzao5FAKEWbLsKFein3uebEr/A==
+"@univerjs/protocol@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/protocol/-/protocol-1.7.0.tgz#140be2e52d00577746ed56fd86165eaa4e24d715"
+  integrity sha512-xMi2sGwLTuLqpTpMr/V+x46wzxnh/2hHuY3j0I6NhYFgDw2H634ocHyyNKw3AEpsycjVewFICkqcwn7rggBu7A==
   dependencies:
     "@grpc/grpc-js" "^1.14.4"
 
-"@univerjs/rpc@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/rpc/-/rpc-1.7.0-alpha.0.tgz#b9b158f465f9caf4ade51c502b548763717d2b55"
-  integrity sha512-fKEhAFfNB1IioolXi9G703ljnrbgRviD67IpsB2eg4qyO43T5fWaL8a0MVEyivktjv0XoaJRsxPoiCuvBBKB3g==
+"@univerjs/rpc@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/rpc/-/rpc-1.7.0.tgz#4308ced76fbf608c89db6ab52655ec338c57c175"
+  integrity sha512-dZwXK0HFW/qtMdwmuEO6IjLplnIloYEQ9R4RcfDrs8zqqt3KeJT1KR4AkpQyw2IdeKF6xFhr4mUrsUW54mErYw==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
 
-"@univerjs/sheets-formula-ui@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula-ui/-/sheets-formula-ui-1.7.0-alpha.0.tgz#d7b8f81ce0692f98159750f2c02327ae496cea04"
-  integrity sha512-YFMD7vkQaYZxvlg/d1BhX2HLweUl16ks7djiQGu8B264No11sZlS6d7aZpniuwT4uREJdLsSc5Mtp/8cl9F6dg==
+"@univerjs/sheets-formula-ui@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula-ui/-/sheets-formula-ui-1.7.0.tgz#d9803e4afaf80581e379f2fbcf3207f7903a19f5"
+  integrity sha512-dbKaCd6i1w2VNZDHOlvV623ngs90p94/MUAxojMV2jBrWGzB5wpjnPLKe8K57ZfGATtU8nXdR6YoYq0wRSJUEQ==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/design" "1.7.0-alpha.0"
-    "@univerjs/docs" "1.7.0-alpha.0"
-    "@univerjs/docs-ui" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/icons" "1.51.0"
-    "@univerjs/sheets" "1.7.0-alpha.0"
-    "@univerjs/sheets-formula" "1.7.0-alpha.0"
-    "@univerjs/sheets-ui" "1.7.0-alpha.0"
-    "@univerjs/ui" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/design" "1.7.0"
+    "@univerjs/docs" "1.7.0"
+    "@univerjs/docs-ui" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/icons" "1.53.0"
+    "@univerjs/sheets" "1.7.0"
+    "@univerjs/sheets-formula" "1.7.0"
+    "@univerjs/sheets-ui" "1.7.0"
+    "@univerjs/ui" "1.7.0"
 
-"@univerjs/sheets-formula@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula/-/sheets-formula-1.7.0-alpha.0.tgz#8fc868b4fd412ab739dc499e88a505a4bd4b7efa"
-  integrity sha512-Dq5cp5OAyz1N5iatFxmsEP8T1za+d3TyPN+TCNz+TXSbb8uWauO6/H31QDBiy2JDU1KvPG0Sqpu5Bz81cEddIw==
+"@univerjs/sheets-formula@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-formula/-/sheets-formula-1.7.0.tgz#9b82692da247946c7dc80599148a1266e04dd26c"
+  integrity sha512-rS0XfWje3OAYE5H42pxZzZV2FdVtcl3ABJBXat7mBi81lKaQk4dAIZDkKv+b2GPJTIYxGj/7FMUhh6fLQ8Z3mw==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/docs" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/rpc" "1.7.0-alpha.0"
-    "@univerjs/sheets" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/docs" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/rpc" "1.7.0"
+    "@univerjs/sheets" "1.7.0"
 
-"@univerjs/sheets-numfmt-ui@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt-ui/-/sheets-numfmt-ui-1.7.0-alpha.0.tgz#748ec207e3b73d0cfe3752f39ceb638534c1f07c"
-  integrity sha512-HIQoxi3kDbXM8F2VLO7XKMLxkd44vJjEHduXccV3bg4RGRo/gWZsoLUNoCaztR5demqEVuIoY1AqK9HzjjdsUg==
+"@univerjs/sheets-numfmt-ui@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt-ui/-/sheets-numfmt-ui-1.7.0.tgz#38cac60e9ffaabc602147919cfda72540b04be60"
+  integrity sha512-740Akcf5HyASKIsWE2Df7glYVdkyj1fBJ66InZo2VYjcnU0pWtlMkCV4IaAPHufOU/AKRu9O6j6+iN9nPkz2/g==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/design" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/icons" "1.51.0"
-    "@univerjs/sheets" "1.7.0-alpha.0"
-    "@univerjs/sheets-numfmt" "1.7.0-alpha.0"
-    "@univerjs/sheets-ui" "1.7.0-alpha.0"
-    "@univerjs/ui" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/design" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/icons" "1.53.0"
+    "@univerjs/sheets" "1.7.0"
+    "@univerjs/sheets-numfmt" "1.7.0"
+    "@univerjs/sheets-ui" "1.7.0"
+    "@univerjs/ui" "1.7.0"
 
-"@univerjs/sheets-numfmt@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt/-/sheets-numfmt-1.7.0-alpha.0.tgz#1982a5a09c2d0414451b47c5a438777f23a15c4b"
-  integrity sha512-QPIQJqm26ywodmgrbu9sMDDROfxTdDHEsYToP1+RrXjQsXCOhHqPt8evvsAI07oUPAMPq9akfaqpIZy1id4dfg==
+"@univerjs/sheets-numfmt@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-numfmt/-/sheets-numfmt-1.7.0.tgz#946584a64408c747f8685b4a805763a14eac828c"
+  integrity sha512-jANr9gWDbXstHhq2p9tfBa9ggPa1cf4ynpXV0sMyJVuyM9Xv+erRLKkP8X9p3UN0+/0bGL7CLiF9XHlCOZJVyQ==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/sheets" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/sheets" "1.7.0"
 
-"@univerjs/sheets-ui@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets-ui/-/sheets-ui-1.7.0-alpha.0.tgz#710020e5c677818cb4997b01b437b1d330627675"
-  integrity sha512-kXCaZ+WOoTzvDwi2OEtes1r/yqW2keV2p4/GFFp737K6F5s9ftKRUWZ55QRGAJwrM7vVB5ZIKYGMILKWje+BbQ==
+"@univerjs/sheets-ui@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets-ui/-/sheets-ui-1.7.0.tgz#cd8c38072eb62279b92cec1f9cc4b660adeb482a"
+  integrity sha512-nYKvGrWhqmtqmPgsmZxVfbGPR/R/mNzFC7w1bvNQHgk3O7IgNbtxG9rDIjzCZNsd2Cg07vJBCuESqh8uPDL6mw==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/design" "1.7.0-alpha.0"
-    "@univerjs/docs" "1.7.0-alpha.0"
-    "@univerjs/docs-ui" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/icons" "1.51.0"
-    "@univerjs/protocol" "1.7.0-alpha.0"
-    "@univerjs/sheets" "1.7.0-alpha.0"
-    "@univerjs/telemetry" "1.7.0-alpha.0"
-    "@univerjs/ui" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/design" "1.7.0"
+    "@univerjs/docs" "1.7.0"
+    "@univerjs/docs-ui" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/icons" "1.53.0"
+    "@univerjs/protocol" "1.7.0"
+    "@univerjs/sheets" "1.7.0"
+    "@univerjs/telemetry" "1.7.0"
+    "@univerjs/ui" "1.7.0"
 
-"@univerjs/sheets@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/sheets/-/sheets-1.7.0-alpha.0.tgz#eaffe10b6930185356b6b3915754cac983934ce5"
-  integrity sha512-4UlbnUMpdpeVwvMsG+RvVMUQqvFsbh0i1G8KXqam0YgHhhFsfTeKgKR4WjDqRYLLRP7ytd4m6/pWvsg6Co/6tQ==
+"@univerjs/sheets@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/sheets/-/sheets-1.7.0.tgz#8479a0027a3fc7480b62fa5760c73254c349a527"
+  integrity sha512-a2JKZEyGx8VVjsk6Di+gKfo5v1NCoXWrkbsOJuqDqwIM0UXlJgIL9aUqFpQC//MXvln8ug9WaY96ielMN3rweA==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/engine-formula" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/protocol" "1.7.0-alpha.0"
-    "@univerjs/rpc" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/engine-formula" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/protocol" "1.7.0"
+    "@univerjs/rpc" "1.7.0"
 
-"@univerjs/telemetry@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/telemetry/-/telemetry-1.7.0-alpha.0.tgz#026266f98ddc7b3469a943d4e570830c0735c4c4"
-  integrity sha512-OGMPfnW1JResgYV9xQnfJeavoQWh19Ori6AcpKbisXpPSCvuZy0Ma+XecIvd3xgYGKjgJteyHFQkzwgxlvZbWA==
+"@univerjs/telemetry@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/telemetry/-/telemetry-1.7.0.tgz#fba5f502b7e3dd0249cf8e971ac908fb21c670ab"
+  integrity sha512-EN1yGJT2uv750EoHItutAr5IIHFjjnVlsq8rmdcg2wa6zgd1h3JunWlBttn7nJ4h5VTMtNX4fGfY73aZ2b3E5Q==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
 
-"@univerjs/themes@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/themes/-/themes-1.7.0-alpha.0.tgz#210e100f6416028977d173ddb01ed740fef04c56"
-  integrity sha512-wguWBTf2bNK852TbUNpqa0RJbToI8MOD5RalQWjezZaxJX9FmTzPB7kP+fnReXMEL8Wk9WDRpWxsn9kyNrywcw==
+"@univerjs/themes@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/themes/-/themes-1.7.0.tgz#c4cbed264018d323725a0aec401fb8a4d2903eba"
+  integrity sha512-ZOy8B4HAoFA3plNgmCsxbbEfAxe9+31tkVbzq1+GlxR5AwrnqP/jmsZPg8YURnEF5/fcWOpadIDAGWCPz3yc0w==
 
-"@univerjs/ui@1.7.0-alpha.0":
-  version "1.7.0-alpha.0"
-  resolved "https://registry.npmmirror.com/@univerjs/ui/-/ui-1.7.0-alpha.0.tgz#0585d5ecbcf028291902311f99b02805716c8eb9"
-  integrity sha512-5AF47KyOFErzdhtFPfOI03L7vU75RWpio19pHZf7Po6zlVpDnfI3dzQk7tJ1+t8od+DbA0iTTlp6QAyw3ElshA==
+"@univerjs/ui@1.7.0":
+  version "1.7.0"
+  resolved "https://registry.npmmirror.com/@univerjs/ui/-/ui-1.7.0.tgz#4030d7caaa585ad7900315ca9fba91fef54d461e"
+  integrity sha512-HxH++Vb7HbfhYb7E2SlMRyCGovhFX3uBURltJ1qWl4Ie1aWnb2tvEtcaV5UmtqYEtJ6ePZ3h1Oj5MfWer7OrNQ==
   dependencies:
-    "@univerjs/core" "1.7.0-alpha.0"
-    "@univerjs/design" "1.7.0-alpha.0"
-    "@univerjs/engine-render" "1.7.0-alpha.0"
-    "@univerjs/icons" "1.51.0"
-    "@univerjs/protocol" "1.7.0-alpha.0"
+    "@univerjs/core" "1.7.0"
+    "@univerjs/design" "1.7.0"
+    "@univerjs/engine-render" "1.7.0"
+    "@univerjs/icons" "1.53.0"
+    "@univerjs/protocol" "1.7.0"
     "@wendellhu/redi" "1.1.3"
 
 "@upsetjs/venn.js@^2.0.0":
@@ -2199,9 +2189,9 @@ dom-align@^1.12.4:
   integrity sha512-R8LUSEay/68zE5c8/3BDxiTEvgb4xZTF0RKmAHfiEVN3klfIpXfi2/QCoiWPccVQ0J/ZGdz9OjzL4uJEP/MRAw==
 
 dompurify@^3.3.3:
-  version "3.5.1"
-  resolved "https://registry.npmmirror.com/dompurify/-/dompurify-3.5.1.tgz#554f0ec067e61a0952c4d922e4a89b0809331558"
-  integrity sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==
+  version "3.5.2"
+  resolved "https://registry.npmmirror.com/dompurify/-/dompurify-3.5.2.tgz#073edeb7f76f6d6ad5a3a0c55acfb11efe5cf27e"
+  integrity sha512-RvrJuC66vrhoj+qX7KJCM8b4831WYkav0NakRZhnAT283CIBYTfl87wAkqO6r9OPKJDoaNcMexNQRIDW94azOg==
   optionalDependencies:
     "@types/trusted-types" "^2.0.7"
 
@@ -2656,16 +2646,16 @@ preact@^11.3.0:
   integrity sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg==
 
 prosemirror-changeset@^2.4.4:
-  version "2.4.7"
-  resolved "https://registry.npmmirror.com/prosemirror-changeset/-/prosemirror-changeset-2.4.7.tgz#2e6014f7c8e8d2425f6596ef1d5e46856c2c76bb"
-  integrity sha512-wuLDAOplnfuxc6Xo9AOiRdyIol3ccFS3Ys9jv+1u8osnqdMjgmK8BljtT77wDB0m/c7qVN3AOg5Tu0fo7bsfYg==
+  version "2.5.0"
+  resolved "https://registry.npmmirror.com/prosemirror-changeset/-/prosemirror-changeset-2.5.0.tgz#c06a8310cfbc31f4cd867abd6116fcdc17c95784"
+  integrity sha512-CdYVroZq6MKkq7levKkGFIfOkU8ZnpOXyX1oUjkTJhbmWM11ikkhFqdKlwZ1rJa8e3FSTHrP9wFUGLTeCdjMew==
   dependencies:
     prosemirror-transform "^1.0.0"
 
 prosemirror-commands@^1.7.2:
-  version "1.7.2"
-  resolved "https://registry.npmmirror.com/prosemirror-commands/-/prosemirror-commands-1.7.2.tgz#cbef3b0d722dc51e71cc936c87c4ca27d81df3a6"
-  integrity sha512-q6Q6szxqdu9Xd6EcdKsqXghu5nQdZTpB4Q9yd04WRc7/jt763e/rT60Owh0L1GYY+T46o5rD+9lEN36dZS43tw==
+  version "1.7.3"
+  resolved "https://registry.npmmirror.com/prosemirror-commands/-/prosemirror-commands-1.7.3.tgz#093fc7c01422a421298e11ec8217d17d8f2a0f39"
+  integrity sha512-0qasJJL5b8qa12ofih8FNsEHHGND83CxKHTYqnkyBB0jZXyeoZCnknJW/TjSs9Tv3l5aHWTnCaPeYI8BdpCIJQ==
   dependencies:
     prosemirror-model "^1.0.0"
     prosemirror-state "^1.0.0"
@@ -2721,10 +2711,10 @@ prosemirror-keymap@^1.0.0, prosemirror-keymap@^1.2.3:
     prosemirror-state "^1.0.0"
     w3c-keyname "^2.2.0"
 
-prosemirror-model@^1.0.0, prosemirror-model@^1.21.0, prosemirror-model@^1.25.11, prosemirror-model@^1.25.12, prosemirror-model@^1.25.4:
-  version "1.25.13"
-  resolved "https://registry.npmmirror.com/prosemirror-model/-/prosemirror-model-1.25.13.tgz#6ef470cb833b7cdbb0670260dd6b9c4c22faa73d"
-  integrity sha512-MlDMWGjYXaYOeCiO17jcybntCOzPnN+97U0809ke2QsgPtxW3n5/sD6ZKyJONUgMw1iP93ohZTjeKjnRJ7L6kQ==
+prosemirror-model@^1.0.0, prosemirror-model@^1.25.11, prosemirror-model@^1.25.12, prosemirror-model@^1.25.4, prosemirror-model@^1.26.0:
+  version "1.26.0"
+  resolved "https://registry.npmmirror.com/prosemirror-model/-/prosemirror-model-1.26.0.tgz#72f7580f1102f3cf5211e085b9cd8af3cfc1d4eb"
+  integrity sha512-nCbqZZj862Szny6XpxDHRObBxENtGAX598t0bOecSJA0HznoeQ3fDRJAWZ2HYzdydexnnYgJBVBk9h9qLPCz1Q==
   dependencies:
     orderedmap "^2.0.0"
 
@@ -2758,16 +2748,16 @@ prosemirror-tables@^1.8.5:
     prosemirror-view "^1.41.4"
 
 prosemirror-transform@^1.0.0, prosemirror-transform@^1.1.0, prosemirror-transform@^1.10.2, prosemirror-transform@^1.10.5, prosemirror-transform@^1.12.1, prosemirror-transform@^1.12.2, prosemirror-transform@^1.13.0, prosemirror-transform@^1.7.3:
-  version "1.13.0"
-  resolved "https://registry.npmmirror.com/prosemirror-transform/-/prosemirror-transform-1.13.0.tgz#8e04c8a2079399f4e3e89a3f8a6746d1391994d5"
-  integrity sha512-vWI7Z5+bhUhc7Ntx4zLAUKKUMTMBEFtDXLU33fiWqOcyq3TMZhB0TRtQwWVVJPf45rGAB6DRxc26EJa+PaGdAA==
+  version "1.13.1"
+  resolved "https://registry.npmmirror.com/prosemirror-transform/-/prosemirror-transform-1.13.1.tgz#cf08765d31750878909919ceb360e02b296f6047"
+  integrity sha512-51Zo6e7ZdZw6VQh1TS3HMHgEbUWmEDm8bXsytl8ZEIGy2yffhHHd6ztB6RP43KXMC+jWCXuZFqOJurty2A8eFw==
   dependencies:
-    prosemirror-model "^1.21.0"
+    prosemirror-model "^1.26.0"
 
 prosemirror-view@^1.0.0, prosemirror-view@^1.1.0, prosemirror-view@^1.27.0, prosemirror-view@^1.31.0, prosemirror-view@^1.41.4, prosemirror-view@^1.42.5, prosemirror-view@^1.42.6:
-  version "1.44.4"
-  resolved "https://registry.npmmirror.com/prosemirror-view/-/prosemirror-view-1.44.4.tgz#d579a56cd8de9098f0b926255f701112070dc86d"
-  integrity sha512-en23VTenVnc5O2Mes9akMWcwuzVBSP32RLqRVH9n/aHqiVuz1dkQdDBPuE+S20HLVe7C2n66rrCgFBoHzJ7fOg==
+  version "1.45.0"
+  resolved "https://registry.npmmirror.com/prosemirror-view/-/prosemirror-view-1.45.0.tgz#cea83ef22354e8acdcf299caa7aa6986557f1167"
+  integrity sha512-QjM9xIIls7k/76hKTsXowdUw+YiJLWhSkcjrDIJw6EQre/8zpF1Ni3iRBRqP56nI0QemZNlAECucdqtmeglQ1A==
   dependencies:
     prosemirror-model "^1.25.12"
     prosemirror-state "^1.0.0"
@@ -3014,10 +3004,10 @@ temporal-utils@1.0.5:
   resolved "https://registry.npmmirror.com/temporal-utils/-/temporal-utils-1.0.5.tgz#638a40dc3c582039d8d75a98e14c044d8d1051a0"
   integrity sha512-8gRTzLbYDO3e4riWZ+wbKQ70Q8A5j8EI7fpSPgni151f/dDg26mPwfin1d/xk0TssDGuPE3hNfUwWsZf9DZi3A==
 
-three@^0.187.0:
-  version "0.187.0"
-  resolved "https://registry.npmmirror.com/three/-/three-0.187.0.tgz#face29ee2de9bcc31a1b573a76f224e35e0b2894"
-  integrity sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA==
+three@^0.188.0:
+  version "0.188.0"
+  resolved "https://registry.npmmirror.com/three/-/three-0.188.0.tgz#879daea3c8c4236dc03ad440dc9cb06702d70b43"
+  integrity sha512-GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==
 
 through2@^3.0.1:
   version "3.0.2"
@@ -3028,9 +3018,9 @@ through2@^3.0.1:
     readable-stream "2 || 3"
 
 tinyexec@^1.3.1:
-  version "1.5.1"
-  resolved "https://registry.npmmirror.com/tinyexec/-/tinyexec-1.5.1.tgz#e82b1a23469fd53ea259c55b0c3fca77c539f234"
-  integrity sha512-ncVVchJeBcLMSNzA59tp8kx2Z6KYoQxMexzwWxBAA5NctPBN2iJxAlfRAgIGAnnTCevY3MPO0MA2aPE070LYfw==
+  version "1.6.0"
+  resolved "https://registry.npmmirror.com/tinyexec/-/tinyexec-1.6.0.tgz#aad3cc5d35fd1e02730d4d4f85452122dba22984"
+  integrity sha512-0NVlXz0MHQ2c6UkCEgasj3w0M8hMj3KBF1Gy35yH0yJtOowfcoRj3pei9jZYJz5a4Z4MMLL/S7/5d2Tg0fX4Cw==
 
 to-regex-range@^5.0.1:
   version "5.0.1"
