@@ -59,6 +59,9 @@ UNTITLED_DRAFT = "未命名商品"
 class FengjingProductCapture(Document):
 	def validate(self):
 		before = self.get_doc_before_save()
+		for field in ("push_scheduled_at", "push_completed_at", "push_schedule_domain", "push_retry_state"):
+			if (before and self.has_value_changed(field)) or (not before and self.get(field)):
+				frappe.throw("Shopify 推送计划与完成时间由工作台维护。")
 		if (before or self.upload_complete) and self.has_value_changed("upload_complete") and not self.flags.capture_upload:
 			frappe.throw("上传完成状态由采集接口写入。")
 		if before:
@@ -995,6 +998,7 @@ def list_captures(search=None, platform=None, page=1, include_drafts=0):
 	rows = frappe.get_list(
 		DOCTYPE, fields=["name", "source_title", "source_title_zh", "platform", "market", "source_product_id", "product_category",
 			"shopify_category_id", "captured_at", "push_status", "push_requested_at", "push_task", "shopify_state", "image_groups",
+			"push_scheduled_at", "push_completed_at", "push_retry_state",
 			"upload_complete", "workbench_draft"],
 		filters=filters, or_filters=or_filters, limit_start=(page - 1) * 30, limit_page_length=31,
 		order_by="creation desc, name desc", run=not search_drafts,
@@ -1015,8 +1019,10 @@ def list_captures(search=None, platform=None, page=1, include_drafts=0):
 	for row in page_rows:
 		row.shopify_push_label = shopify_push_label(row)
 		row.pop("shopify_state", None)
+		row.update(push_times(row))
 		row.pop("push_requested_at", None)
 		row.pop("push_task", None)
+		row.pop("push_retry_state", None)
 		main = (frappe.parse_json(row.pop("image_groups") or "{}").get("main") or [])
 		row.thumbnail = next((files[name].file_url for name in main
 			if name in files and files[name].attached_to_name == row.name), None)
@@ -1102,6 +1108,7 @@ def _capture_data(doc):
 		return {"record": record, "sku_rows": manual_sku_rows(doc), "image_groups": _manual_image_groups(doc)}
 	record["shopify_locked"] = bool(active_shopify_links(doc))
 	record["shopify_push_label"] = shopify_push_label(doc)
+	record.update(push_times(doc))
 	record["can_delete"] = capture_can_delete(doc) and doc.has_permission("delete")
 	if doc.push_status in PUSH_BUSY and not push_active(doc):
 		record.update(push_status="失败", push_message="上次推送超时，可以重新推送。")
@@ -1252,7 +1259,23 @@ def workbench_options(workbench=DEFAULT_WORKBENCH):
 	return {"stores": shopify_stores(), "models": models, "settings": settings}
 
 
+def push_times(doc):
+	planned = doc.push_scheduled_at if doc.push_status == "排队中" else None
+	completed = doc.push_completed_at
+	retry = json.loads(doc.push_retry_state or "{}")
+	legacy = doc.push_requested_at if doc.push_status == "成功" and not completed else None
+	return {
+		"push_retry_count": retry.get("count", 0),
+		"push_retry_store": retry.get("store") if retry.get("failed_on") and doc.push_status == "失败" else None,
+		"push_scheduled_at": str(planned)[:19] if planned else None,
+		"push_completed_at": str(completed)[:19] if completed else None,
+		"push_legacy_at": str(legacy)[:19] if legacy else None,
+	}
+
+
 def push_active(doc):
+	if doc.push_status == "排队中" and doc.get("push_scheduled_at"):
+		return True
 	if doc.push_status not in PUSH_BUSY:
 		return False
 	if doc.push_requested_at and get_datetime(doc.push_requested_at) > now_datetime() - PUSH_STALE_AFTER:
@@ -1267,7 +1290,11 @@ def active_shopify_links(doc):
 
 def shopify_push_label(doc):
 	if push_active(doc):
+		if doc.push_status == "排队中" and doc.get("push_retry_state"):
+			return "等待重试"
 		return doc.push_status
+	if doc.push_status == "失败" and doc.get("push_retry_state"):
+		return "推送失败"
 	state = json.loads(doc.shopify_state or "{}")
 	if any(link.get("pending_publish") for link in state.values()):
 		return "发布失败"

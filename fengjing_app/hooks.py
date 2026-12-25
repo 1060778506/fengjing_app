@@ -343,6 +343,7 @@ doctype_js = {
 # 各平台后台调度入口
 scheduler_events = {
     "all": [
+        "fengjing_app.fengjing_business.device_service.cleanup_expired",
         "fengjing_app.fengjing_business.doctype.fengjing_product_capture.shopify_push.resume_waiting_shopify_pushes",
         "fengjing_app.hooks.run_tiktok_sync",
         "fengjing_app.hooks.run_amazon_rankings",
@@ -368,6 +369,7 @@ scheduler_events = {
         "fengjing_app.fengjing_business.doctype.fengjin_calendar_weather_forecast.weather_sync.sync_selected_weather",
     ],
     "daily": [
+        "fengjing_app.fengjing_business.device_service.purge_audit",
         "fengjing_app.fengjing_business.doctype.amazon_rank_sku_log.amazon_rank_sku_log.清理过期排名日志",
         "fengjing_app.fengjing_business.doctype.fengjin_calendar_holiday.holiday_sync.sync_selected_holidays",
     ]

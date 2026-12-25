@@ -22,6 +22,7 @@ from .fengjing_product_capture import (
 	DOCTYPE, MANUAL_PLATFORM, MAX_IMAGES, _amount, _images, _uploaded_images, active_shopify_links,
 	manual_sku_rows, push_active, require_editable_capture, require_idle_workbench_for_shopify, shopify_video_file,
 )
+from . import shopify_schedule
 from .shopify_taxonomy import ai_category_candidates, category_lineage, category_page, category_paths
 
 
@@ -950,6 +951,7 @@ def _push_manual(client, doc, rows, image_ids, attached, state, store, linked, i
 
 @frappe.whitelist(methods=["POST"])
 def queue_push(name, store, image_ids, modified, location="", publish_all=0):
+	shopify_schedule.lock_queue()
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
 	if cint(publish_all):
@@ -980,15 +982,22 @@ def queue_push(name, store, image_ids, modified, location="", publish_all=0):
 		state.setdefault(store, {})["pending_publish"] = {
 			"domain": _domain(shop.shop_domain), "image_ids": ids, "location": location,
 		}
+		return shopify_schedule.schedule(doc, store, state)
 	return _enqueue_push(doc, shop, store, ids, location, state)
 
 
 @frappe.whitelist(methods=["POST"])
 def retry_shopify_publication(name, store):
+	shopify_schedule.lock_queue()
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	doc.check_permission("write")
 	state = json.loads(doc.shopify_state or "{}")
 	pending = state.get(store, {}).get("pending_publish")
+	retry = json.loads(doc.push_retry_state or "{}")
+	if not pending and retry.get("store") == store and retry.get("failed_on") and doc.push_status == "失败":
+		if retry["modified"] != str(doc.modified):
+			frappe.throw("商品内容已更改，请重新选择推送。")
+		pending = retry
 	if doc.workbench_draft or not pending or push_active(doc) or set(active_shopify_links(doc)) - {store}:
 		frappe.throw("该商品目前没有可重试的 Shopify 发布任务。")
 	shop = _store(store)
@@ -1007,6 +1016,7 @@ def _enqueue_push(doc, shop, store, image_ids, location, state):
 	frappe.db.set_value(DOCTYPE, doc.name, {
 		"push_task": task, "push_status": "排队中", "push_requested_at": now_datetime(), "push_message": None,
 		"push_video_resume": None, "shopify_state": json.dumps(state),
+		"push_scheduled_at": None, "push_schedule_domain": _domain(shop.shop_domain), "push_retry_state": None,
 	}, update_modified=False)
 	frappe.enqueue(
 		run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT if shopify_video_file(doc, for_push=True) else TIMEOUT,
@@ -1024,9 +1034,10 @@ def resume_waiting_shopify_pushes():
 	for row in waiting:
 		frappe.enqueue(run_push, queue="long", timeout=VIDEO_PUSH_TIMEOUT, job_id=f"product-capture-{row.push_task}",
 			deduplicate=True, name=row.name, task=row.push_task, resume_video=True)
+	shopify_schedule.dispatch_due()
 
 
-def run_push(name, task, store=None, domain=None, image_ids=None, location="", *, resume_video=False):
+def run_push(name, task, store=None, domain=None, image_ids=None, location="", *, resume_video=False, scheduled=False):
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
 	if doc.push_task != task:
 		return
@@ -1038,10 +1049,10 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 		video_resume = json.loads(doc.push_video_resume)
 		frappe.set_user(video_resume["user"])
 		store, domain, image_ids, location = (video_resume[key] for key in ("store", "domain", "image_ids", "location"))
-	elif doc.push_status != "排队中":
+	elif doc.push_status != "排队中" or bool(doc.push_scheduled_at) != scheduled:
 		return
 	frappe.db.set_value(DOCTYPE, name, {
-		"push_status": "推送中", "push_requested_at": now,
+		"push_status": "推送中", "push_requested_at": now, "push_scheduled_at": None,
 	}, update_modified=False)
 	frappe.db.commit()
 	next_resume = None
@@ -1104,6 +1115,11 @@ def run_push(name, task, store=None, domain=None, image_ids=None, location="", *
 		status, message = "失败", "推送失败，请重试。"
 	if frappe.db.get_value(DOCTYPE, name, "push_task", for_update=True) == task:
 		updates = {"push_status": status, "push_message": message, "push_video_resume": next_resume}
+		if status == "成功":
+			updates["push_completed_at"] = now_datetime()
+			updates["push_retry_state"] = None
+		elif status == "失败":
+			updates.update(shopify_schedule.after_failure(doc, store, domain, image_ids, location, message, now_datetime()))
 		if next_resume:
 			updates["push_requested_at"] = now_datetime()
 		if published:

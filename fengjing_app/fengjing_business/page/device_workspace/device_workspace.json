@@ -1,0 +1,13 @@
+{
+ "doctype": "Page",
+ "name": "device_workspace",
+ "page_name": "device_workspace",
+ "module": "Fengjing Business",
+ "standard": "Yes",
+ "title": "电脑管理工作台",
+ "roles": [
+  {
+   "role": "Desk User"
+  }
+ ]
+}

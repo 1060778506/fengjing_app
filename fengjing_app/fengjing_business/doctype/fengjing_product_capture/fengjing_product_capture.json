@@ -305,8 +305,41 @@
   },
   {
    "fieldname": "push_requested_at",
-   "label": "推送时间",
+   "label": "推送请求时间",
    "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_scheduled_at",
+   "label": "计划推送时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "search_index": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_completed_at",
+   "label": "推送成功时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "search_index": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_schedule_domain",
+   "label": "任务店铺域名",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "search_index": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "push_retry_state",
+   "label": "Shopify 自动重试记录",
+   "fieldtype": "Long Text",
+   "hidden": 1,
    "read_only": 1,
    "no_copy": 1
   },
@@ -391,6 +424,10 @@
   "push_status",
   "push_task",
   "push_requested_at",
+  "push_scheduled_at",
+  "push_completed_at",
+  "push_schedule_domain",
+  "push_retry_state",
   "push_message",
   "push_video_resume",
   "capture_search_text",

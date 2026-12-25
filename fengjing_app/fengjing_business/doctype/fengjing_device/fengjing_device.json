@@ -1,0 +1,157 @@
+{
+ "doctype": "DocType",
+ "name": "Fengjing Device",
+ "module": "Fengjing Business",
+ "engine": "InnoDB",
+ "autoname": "field:device_uuid",
+ "allow_rename": 0,
+ "track_changes": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "fields": [
+  {
+   "fieldname": "device_uuid",
+   "label": "设备 UUID",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "device_name",
+   "label": "设备名称",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "account",
+   "label": "所属用户",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "remark",
+   "label": "自定义备注",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "client_version",
+   "label": "客户端版本",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "registered_at",
+   "label": "首次登记时间",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_seen",
+   "label": "最后连接时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "enabled",
+   "label": "启用",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "default": "1"
+  },
+  {
+   "fieldname": "binding",
+   "label": "授权状态",
+   "fieldtype": "Select",
+   "read_only": 1,
+   "options": "Pending\nBound\nRevoked\nUnbound",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "credential_hash",
+   "label": "设备凭证摘要",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "permlevel": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "pair_until",
+   "label": "确认截止时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "next_expiry",
+   "label": "下次清理时间",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "hidden": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "capabilities",
+   "label": "功能支持与异常",
+   "fieldtype": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "hardware",
+   "label": "已共享电脑信息",
+   "fieldtype": "JSON",
+   "read_only": 1,
+   "permlevel": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "hardware_at",
+   "label": "资料更新时间",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sessions_json",
+   "label": "会话元数据",
+   "fieldtype": "JSON",
+   "read_only": 1,
+   "hidden": 1,
+   "permlevel": 1
+  }
+ ],
+ "field_order": [
+  "device_uuid",
+  "device_name",
+  "account",
+  "remark",
+  "client_version",
+  "registered_at",
+  "last_seen",
+  "enabled",
+  "binding",
+  "credential_hash",
+  "pair_until",
+  "next_expiry",
+  "capabilities",
+  "hardware",
+  "hardware_at",
+  "sessions_json"
+ ],
+ "permissions": [
+  {
+   "role": "Desk User",
+   "read": 1,
+   "if_owner": 1
+  }
+ ],
+ "actions": [],
+ "links": [],
+ "states": []
+}

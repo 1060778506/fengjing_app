@@ -526,3 +526,13 @@
 	.pcap-list { max-height: 32dvh; }
 	.pcap-manual .pcap-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Daily Shopify publication plan */
+.pcap .pcap-push-time { font-size: 12px; color: var(--capture-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pcap .pcap-push-time:empty, .pcap [data-push-now][hidden], .pcap [data-retry-shopify-publication][hidden], .pcap [data-push][hidden] { display: none; }
+.pcap-row .pcap-push-label[data-push-label="等待重试"], .pcap-row .pcap-push-label[data-push-label="排队中"], .pcap [data-push-time]:has(+ [data-push-now]:not([hidden])) {
+	color: var(--orange-700, #a25c06);
+}
+.pcap-row .pcap-push-label[data-push-label="排队中"] { background: var(--orange-50, #fff7e7); border-color: var(--orange-200, #f8d9a1); }
+
+.pcap .pcap-push-failed { color: var(--red-600, #b42318); }

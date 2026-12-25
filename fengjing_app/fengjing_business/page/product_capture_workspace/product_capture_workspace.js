@@ -29,6 +29,7 @@ class ProductCaptureWorkspace {
 		this.workbenchRedrawApi = "fengjing_app.fengjing_business.doctype.fengjing_capture_redraw_task.fengjing_capture_redraw_task.";
 		this.redrawPolls = new Map();
 		this.pushApi = base + "shopify_push.queue_push";
+		this.pushNowApi = base + "shopify_schedule.push_now";
 		this.root = $('<div class="pcap"></div>').appendTo(page.main);
 		this.page = 1;
 		this.listRequest = 0;
@@ -337,6 +338,7 @@ class ProductCaptureWorkspace {
 			this.markDirty(this.editorFor(select));
 		});
 		this.root.on("click", "[data-push]", () => this.push());
+		this.root.on("click", "[data-push-now]", () => this.pushScheduledNow());
 		this.root.on("click", "[data-verify-shopify]", () => this.verifyShopifyLinks());
 		this.root.on("click", "[data-download-product-images]", event => void this.downloadProductImages(event.currentTarget));
 		this.root.on("click", "[data-copy-image]", event => {
@@ -1118,10 +1120,10 @@ class ProductCaptureWorkspace {
 				args: { search: this.root.find("[data-search]").val(), page: this.page, include_drafts: 1 },
 			});
 			if (request !== this.listRequest) return;
-			if (message.rows.some(row => ["排队中", "推送中"].includes(row.shopify_push_label))) {
+			if (message.rows.some(row => ["排队中", "等待重试", "推送中"].includes(row.shopify_push_label))) {
 				this.listPoll = setTimeout(() => {
 					if (this.root[0].getClientRects().length) this.loadList(true);
-				}, 5000);
+				}, message.rows.some(row => ["排队中", "推送中"].includes(row.shopify_push_label) && !row.push_scheduled_at) ? 5000 : 30000);
 			}
 			if (statusOnly) {
 				for (const row of message.rows) this.setListPushLabel(row);
@@ -1140,6 +1142,7 @@ class ProductCaptureWorkspace {
 							${row.workbench_draft ? '<small class="text-muted">草稿</small>' :
 								`<small class="pcap-push-label" data-push-label="${this.esc(row.shopify_push_label)}">${this.esc(row.shopify_push_label)}</small>`}
 						</span>
+						<small class="pcap-push-time" data-list-push-time>${this.esc(this.pushTime(row))}</small>
 					</span>
 				</button>`
 			).join(""));
@@ -1152,8 +1155,9 @@ class ProductCaptureWorkspace {
 	}
 
 	setListPushLabel(record) {
-		this.root.find("[data-record]").filter((_, row) => row.dataset.record === record.name)
-			.find("[data-push-label]").attr("data-push-label", record.shopify_push_label).text(record.shopify_push_label);
+		const item = this.root.find("[data-record]").filter((_, row) => row.dataset.record === record.name);
+		item.find("[data-push-label]").attr("data-push-label", record.shopify_push_label).text(record.shopify_push_label);
+		item.find("[data-list-push-time]").text(this.pushTime(record));
 	}
 
 	async loadRecord(name, keepSelection = false) {
@@ -1196,9 +1200,19 @@ class ProductCaptureWorkspace {
 		}
 	}
 
+	pushTime(record) {
+		if (record.push_scheduled_at && record.push_retry_count) return `重试 ${record.push_retry_count}/3 · ${record.push_scheduled_at}`;
+		if (record.push_scheduled_at) return `计划推送 ${record.push_scheduled_at}`;
+		if (record.push_completed_at) return `已推送 ${record.push_completed_at}`;
+		if (record.push_legacy_at) return `推送请求 ${record.push_legacy_at}`;
+		return "";
+	}
+
 	shopifyConnection() {
 		return `<div class="pcap-actions" data-shopify-connection hidden>
 			<strong data-shopify-lock></strong>
+			<span class="pcap-push-time" data-push-time></span>
+			<button type="button" class="btn btn-primary btn-sm" data-push-now hidden>立即推送</button>
 			<span data-shopify-link></span>
 			<button type="button" class="btn btn-default btn-sm" data-verify-shopify>核验 Shopify 状态</button>
 			<button type="button" class="btn btn-default btn-sm" data-download-product-images disabled>下载全部图片</button>
@@ -3377,6 +3391,7 @@ class ProductCaptureWorkspace {
 			this.collectionChoices.delete(record.shopify_collection_store);
 			this.loadCollections();
 		}
+		for (const key of ["push_scheduled_at", "push_completed_at", "push_legacy_at", "push_retry_count", "push_retry_store"]) record[key] = message.record[key];
 		this.data.record.push_status = message.record.push_status;
 		this.data.record.push_message = message.record.push_message;
 		this.data.record.shopify_locked = message.record.shopify_locked;
@@ -3402,22 +3417,48 @@ class ProductCaptureWorkspace {
 		this.root.find("[data-copy-shopify-link]").prop("hidden", !linkedStore).attr("data-copy-shopify-link", linkedStore || "");
 		const deleted = Object.values(links).some(link => link.deleted_at);
 		const pending = Object.keys(links).find(id => links[id].pending_publish);
-		this.root.find("[data-shopify-connection]").prop("hidden", !this.data?.record.name);
+		const record = this.data?.record;
+		const scheduled = record?.push_status === "排队中" && Boolean(record.push_scheduled_at);
+		const retryStore = pending || record?.push_retry_store;
+		this.root.find("[data-shopify-connection]").prop("hidden", !record?.name);
+		this.root.find("[data-push-time]").text(record ? this.pushTime(record) : "");
+		this.root.find("[data-push-now]").prop("hidden", !scheduled || Boolean(record?.push_retry_count));
+		this.root.find("[data-detail] [data-push]").prop("hidden", Boolean(scheduled));
 		this.root.find("[data-verify-shopify]").prop("hidden", !active.length);
-		this.root.find("[data-retry-shopify-publication]").attr("data-retry-shopify-publication", pending || "")
-			.prop("hidden", !pending || this.data?.record.push_status !== "失败");
-		this.root.find("[data-shopify-lock]").prop("hidden", !pending && !active.length && !deleted)
-			.text(pending ? "待完成上架发布" : active.length
+		this.root.find("[data-retry-shopify-publication]").attr("data-retry-shopify-publication", retryStore || "")
+			.text("手动重试")
+			.prop("hidden", !retryStore || record?.push_status !== "失败");
+		this.root.find("[data-shopify-lock]").toggleClass("pcap-push-failed", Boolean(record?.push_retry_store))
+			.prop("hidden", !retryStore && !active.length && !deleted)
+			.text(record?.push_retry_store ? "推送失败" : scheduled ? record.push_retry_count ? "等待重试" : "排队中" : pending ? "待完成上架发布" : active.length
 			? this.data.verificationUnknown ? "已推送 · 状态待核实" : "已推送 · 只读"
 			: deleted ? "Shopify 已删除 · 可编辑" : "");
 		this.updateButtons();
+	}
+
+	async pushScheduledNow() {
+		const record = this.data?.record;
+		if (this.working || this.dirty || !record?.push_scheduled_at || record.push_retry_count || record.push_status !== "排队中") return;
+		this.working = true;
+		this.updateButtons();
+		try {
+			await frappe.xcall(this.pushNowApi, { name: record.name });
+			frappe.show_alert({ message: "已提交立即推送，剩余商品按顺序重新排期。", indicator: "green" });
+		} finally {
+			this.working = false;
+			this.updateButtons();
+			if (this.selected === record.name) await this.loadRecord(record.name, true);
+			await this.loadList();
+		}
 	}
 
 	retryShopifyPublication(button) {
 		const { record } = this.data;
 		const store = button.dataset.retryShopifyPublication;
 		if (this.working || this.dirty || record.push_status !== "失败" || !store) return;
-		frappe.confirm("继续将该商品上架并发布到原店铺的全部销售渠道？", async () => {
+		const prompt = this.data.shopify?.[store]?.pending_publish
+			? "继续将该商品上架并发布到原店铺的全部销售渠道？" : "重新推送到原店铺的 Shopify 草稿？";
+		frappe.confirm(prompt, async () => {
 			if (this.working || this.dirty || this.selected !== record.name) return;
 			this.working = true;
 			this.updateButtons();
@@ -3487,7 +3528,7 @@ class ProductCaptureWorkspace {
 			["排队中", "推送中"].includes(this.data?.record.push_status));
 		detail.find("[data-download-product-images]").prop("disabled",
 			this.working || !detail.find(".pcap-images img[data-preview]").length);
-		this.root.find("[data-retry-shopify-publication]").prop("disabled", this.working || this.dirty);
+		this.root.find("[data-retry-shopify-publication], [data-push-now]").prop("disabled", this.working || this.dirty);
 		detail.find("[data-push]").prop("disabled", this.working || readonly || !store);
 		detail.find("[data-delete-product]").prop({ disabled: this.working, hidden: !this.data?.record.can_delete });
 		const draft = this.drafts.get(this.activeDraft);
@@ -3508,7 +3549,7 @@ class ProductCaptureWorkspace {
 		const batchBlock = this.shopifyBatchBlockReason();
 		if (batchBlock && !this.working) this.clearShopifyPushConfirmation();
 		this.root.find("[data-save-and-push]").prop("disabled", cannotSave || unavailable || !store || Boolean(batchBlock))
-			.attr("title", batchBlock);
+			.attr("title", batchBlock || "按当前顺序排队，每家店铺每天随机时间自动上架一个商品");
 		this.root.find("[data-ai-prepare]").prop("disabled",
 			this.working || drawing || Boolean(activeRun) || unavailable || !store || !model || !this.aiEditors().some(editor => this.canStartAi(editor)))
 			.text(activeRun?.type === "fill" ? `AI填写 ${activeRun.done}/${activeRun.total}` : "AI填写");
@@ -3560,7 +3601,7 @@ class ProductCaptureWorkspace {
 		if (["排队中", "推送中"].includes(this.data?.record.push_status)) {
 			this.poll = setTimeout(() => {
 				if (this.root[0].getClientRects().length) this.loadRecord(this.selected, true);
-			}, 3000);
+			}, this.data.record.push_scheduled_at ? 15000 : 3000);
 		}
 	}
 
@@ -3707,7 +3748,7 @@ class ProductCaptureWorkspace {
 				}
 			}
 			for (const [index, product] of saved.entries()) {
-				button.text(`正在提交推送 ${index + 1}/${saved.length}`);
+				button.text(`正在安排推送 ${index + 1}/${saved.length}`);
 				try {
 					await this.queueProductPush(product, store, product.image_ids, location, true);
 					queued++;
@@ -3716,7 +3757,7 @@ class ProductCaptureWorkspace {
 				}
 			}
 			frappe.show_alert({
-				message: `已保存 ${saved.length} 个商品，${queued} 个进入推送队列${queued < saved.length ? `，${saved.length - queued} 个未入队` : ""}。`,
+				message: `已保存 ${saved.length} 个商品，${queued} 个进入每日推送队列，每天自动上架一个${queued < saved.length ? `，${saved.length - queued} 个未入队` : ""}。`,
 				indicator: queued === saved.length ? "green" : "orange",
 			});
 		} finally {
